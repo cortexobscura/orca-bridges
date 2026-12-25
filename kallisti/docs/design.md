@@ -6,6 +6,7 @@ each claim below has one of these marks:
 
 - **[tested]**: seen in a live run on 2026-12-25, orca 1.4.322, macos, go 1.27.5.
 - **[read]**: from the cli help, the bundled guides, or the installed orca or kallisti source. not run.
+- **[reported]**: tested by the coordinator of this work against the real server, not by the probe.
 - **[not tested]**: an assumption or a plan.
 
 ## the orca path
@@ -86,6 +87,40 @@ five test messages were sent, all to one new chat. none went to the home chat or
 - **webhook.** `orca webhooks list` answers `webhooks_unavailable` on this mac. **[tested]** it needs orca cloud, so chat text would leave the machine. **[read]** not useful.
 - **`orca agent send` and `agent wait`.** a possible second path with no mailbox terminal. **[not tested]**, the five messages were used. it is not the first choice for two reasons **[read]**: the message arrives as a person's message, so chat text would look like the owner typed it; and the text is a command argument, which other local processes can see.
 
+## the kallisti path
+
+the bridge uses the kallisti agent api: normal https requests with a personal access token. it does not use the websocket, whose sign-in refuses these tokens. **[reported]** the guide is `docs/agent-api.md` in the kallisti repository.
+
+| call | use | state |
+|---|---|---|
+| `GET /api/agent/channels` | check at the start that the configured channel is visible | **[reported]** works |
+| `GET /api/agent/events` | server-sent events; the first event is `ready` | **[reported]** works |
+| `GET /api/agent/channels/{id}/messages` | read missed messages after a break | **[read]** |
+| `POST /api/agent/channels/{id}/messages` | post the answer, with `reply` and `nonce` | **[read]**, not tested |
+| `POST .../messages/{message}/reactions` | show that a question was received | **[read]**, not tested |
+
+posting needs a token that was made with "may post". it is not confirmed that the present token has it; a read-only token gets http 403.
+
+facts from the server code that shape the bridge **[read]**:
+
+- **events are not kept, and the server ends slow streams.** open the stream first, then read the history back to the last seen message id, then drop duplicates by id. a missed message older than 10 minutes is not sent to the bot. on the first start, the newest message id is the start point, so old messages never run.
+- **a post is safe to repeat.** the same nonce, account and channel give the stored message again for 24 hours. a nonce has at most 64 bytes. save the nonce before the first attempt.
+- **limits:** 5 requests each second with bursts of 10, and 4 streams for each account. http 429 means wait, also for slow mode.
+- a keep-alive line comes each 25 seconds. no data for 60 seconds means the stream is dead: connect again, with a growing delay.
+- http 401, or 403 on a read, means the token ended or the account is banned: stop, and do not try again in a loop.
+- a message has at most 2000 characters. the server can also apply word replacements, so do not compare the stored text with the sent text.
+
+## the kallisti client
+
+**a small client with the go standard library, and no shared module.** the agent api makes a larger client unnecessary.
+
+- the http client follows no redirects, so that the token never goes to another host.
+- a message id is marked as seen before work starts, and an answer stays stored until its post is confirmed.
+- the configuration is read strictly: an unknown field is refused.
+- the first version has one open question, so one small json state file, replaced atomically, is enough.
+
+tests for the client can use a local `httptest` server: a broken stream, a duplicate event, a missed message, 401, 403, 429, and a post whose answer is lost.
+
 ## security design
 
 all of this section is **[not tested]** unless marked. the bridge does not exist yet.
@@ -94,11 +129,11 @@ all of this section is **[not tested]** unless marked. the bridge does not exist
 
 the bot runs as the owner. orca tells it that the question comes from "your owner's agent", "for your owner". **[tested]** so each allowed chat user has, in effect, the reach of that bot on this mac. this is the main risk.
 
-- the only gate is an allowlist of registered user ids. a message passes when `verified` is true, `authorId` is present, and that id is in the list. names are never compared.
+- the only gate is an allowlist of registered user ids. a message passes when `verified` is true, `authorId` is present, and that id is in the list. names are never compared. the guide does not list `authorId`, but the server sends it. **[reported]** a missing `authorId` must be a refusal and never the id 0, so decode it as a pointer.
 - default is deny. an empty allowlist, an id of 0 by omission, or an unknown config field stops the start.
 - **a server admin or moderator role gives no access.** the bridge does not read roles.
-- **messages from other bots are dropped, so no reply loop can start.** three rules: the bridge's own id is dropped; `bot` or `webhook` messages are dropped; all others are dropped by the allowlist. the `bot` mark is set only for posts made with an access token. a bot that signs in with a password has no mark. **[read]** so a bot's id must never be in the allowlist.
-- one configured channel. all other channels and direct messages are dropped before any orca call.
+- **messages from other bots are dropped, so no reply loop can start.** the bridge drops its own id, and the allowlist drops all others. a post with a `webhook` id is dropped too. the `bot` mark is set only for posts made with a token, and a bot can also post without one. **[reported]** so the bridge can drop marked posts, but it must not depend on the mark, and a bot's id must never be in the allowlist. the bridge's own answers have the mark.
+- one configured channel. the event stream has events for all chats that the account can read, also direct messages, so the bridge drops all others before any orca call.
 - a message must mention `@kali`. a mention in a quote or in code does not count.
 
 ### text is data
@@ -139,18 +174,19 @@ the bridge trusts the kallisti server, and the tls connection to it, for three f
 | answer | 6000 characters in 3 messages, with a note when cut |
 
 - logs have ids, sizes, times and error codes. they have no message text, answer text, names or credentials. log only the `code` of an orca error; its message can repeat input.
-- the password is in a file that only the user can read, or in the keychain. the state database has mode 0600.
+- the access token is in a file outside the repository that only the user can read. its path comes from the configuration, and the bridge refuses a file that others can read. the token goes only in the `Authorization` header, over https, to the configured host. it is never in a log, in a message to the bot, or in the environment of the cli.
+- the state file has mode 0600.
 - orca itself keeps the questions and answers in its chat history and its mail database. the bridge cannot prevent that.
 
 ## smallest first version
 
 one go binary, started by hand, with:
 
-1. config: server, credential file, one channel, allowlist, bot id, mailbox terminal handle.
-2. a small kallisti client, and the gate above.
+1. config: server, token file, one channel, allowlist, bot id, mailbox terminal handle.
+2. a small agent api client, and the gate above.
 3. one orca chat for all questions, made with `--chat new` on the first question; its id is stored.
 4. one open question at a time. save the chat message id before the send, and the orca question id after it.
-5. wait, match by both ids, post the answer as a reply with no ping.
+5. wait, match by both ids, save the answer with a nonce for each part, post it as a reply. a retry uses the same nonce. a reaction on the question can show that it was received.
 6. on `runtime_unavailable`, a short "bot is offline" reply. no automatic second send.
 
 after a restart, `check --all` lists earlier mail without marking it **[read]**, so an answer that arrived during a crash can be found by its `thread_id`.
@@ -165,8 +201,9 @@ for the owner:
 2. which registered ids are allowed? recommended: only the owner's id.
 3. is an always-open orca terminal acceptable? the bridge needs it.
 4. is it acceptable that chat text and answers stay in orca's history?
+5. does the access token have "may post"? the bridge cannot answer without it.
 
-to test next, before a service is built:
+to test next, before a service is built (a post needs the owner's approval first):
 
 1. the same path from a real launchd service.
 2. an orca restart and update: does the terminal handle stay valid?
@@ -174,6 +211,7 @@ to test next, before a service is built:
 4. a permission prompt in the bot's chat while a chat user waits.
 5. does `--retry-request` with an id chosen by the bridge make a send safe to repeat?
 6. the largest answer that arrives complete.
+7. a post, a repeated post with the same nonce, and a reaction with the access token.
 
 ## run the probe
 
