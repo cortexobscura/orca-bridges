@@ -11,6 +11,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/cortexobscura/kali/internal/orca"
 )
 
 type question struct {
@@ -87,7 +89,7 @@ func preview(s string) string {
 
 func run(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("orca-probe", flag.ContinueOnError)
-	bin := fs.String("orca", "/Applications/Orca.app/Contents/Resources/bin/orca", "path of the orca cli")
+	bin := fs.String("orca", orca.DefaultBin, "path of the orca cli")
 	bot := fs.String("bot", "", "bot id, without the bot: prefix")
 	terminal := fs.String("terminal", "", "handle of a terminal that belongs to the probe")
 	chatID := fs.String("chat", "", "new, or the id of a chat an earlier run started")
@@ -101,32 +103,30 @@ func run(ctx context.Context, args []string) error {
 	if !ok {
 		return errors.New("unknown scenario")
 	}
-	if !uuid.MatchString(*bot) {
+	if !orca.ValidID(*bot) {
 		return errors.New("-bot must be a bot id")
 	}
 	// Without this, the CLI picks any open terminal and reads its mail.
-	if !strings.HasPrefix(*terminal, "term_") {
+	if !orca.ValidTerminal(*terminal) {
 		return errors.New("-terminal must name the probe's own terminal")
 	}
-	if *chatID == "new" && len(questions) > 1 {
+	if *chatID == orca.NewChat && len(questions) > 1 {
 		return errors.New("this scenario needs an existing chat")
 	}
-	dump := func(name string, raw []byte) {
-		if *rawDir != "" && raw != nil {
+	c := orca.New(*bin)
+	if *rawDir != "" {
+		c.Dump = func(name string, raw []byte) {
 			path := fmt.Sprintf("%s/%s-%d.json", *rawDir, name, time.Now().UnixNano())
 			if err := os.WriteFile(path, raw, 0o600); err != nil {
 				fmt.Fprintln(os.Stderr, "cannot write raw result")
 			}
 		}
 	}
-
-	c := client{bin: *bin, env: serviceEnv(os.Getenv), dir: "/"}
-	before, raw, err := c.chats(ctx, *bot)
-	dump("chats-before", raw)
+	chats, err := c.Chats(ctx, *bot)
 	if err != nil {
 		return err
 	}
-	if err = checkChat(*chatID, before); err != nil {
+	if err = orca.CheckChat(*chatID, chats); err != nil {
 		return err
 	}
 
@@ -134,22 +134,12 @@ func run(ctx context.Context, args []string) error {
 	sent := make([]time.Time, len(questions))
 	for i, q := range questions {
 		sent[i] = time.Now()
-		id, raw, err := c.send(ctx, *terminal, *bot, *chatID, "bridge test "+q.name, q.body)
-		dump("send", raw)
+		question, err := c.Send(ctx, *terminal, *bot, *chatID, "bridge test "+q.name, q.body)
 		if err != nil {
 			return err
 		}
-		out.Outcomes = append(out.Outcomes, outcome{Name: q.name, Question: id, SendSeconds: time.Since(sent[i]).Seconds()})
-	}
-	if *chatID == "new" {
-		after, raw, err := c.chats(ctx, *bot)
-		dump("chats-after", raw)
-		if err == nil {
-			out.Chat, err = newChat(before, after)
-		}
-		if err != nil {
-			return fmt.Errorf("cannot name the new chat: %w", err)
-		}
+		out.Chat = question.Chat
+		out.Outcomes = append(out.Outcomes, outcome{Name: q.name, Question: question.ID, SendSeconds: time.Since(sent[i]).Seconds()})
 	}
 
 	deadline := time.Now().Add(*wait)
@@ -158,8 +148,7 @@ func run(ctx context.Context, args []string) error {
 		if left < time.Second {
 			break
 		}
-		messages, raw, err := c.check(ctx, *terminal, min(left, time.Minute))
-		dump("check", raw)
+		messages, err := c.Wait(ctx, *terminal, min(left, time.Minute))
 		if err != nil {
 			return err
 		}
@@ -167,17 +156,16 @@ func run(ctx context.Context, args []string) error {
 			matched := false
 			for i := range out.Outcomes {
 				o := &out.Outcomes[i]
-				if o.Answer != "" || !answerFor(m, o.Question, out.Chat) {
+				if o.Answer != "" || !orca.AnswerFor(m, o.Question, out.Chat) {
 					continue
 				}
 				o.Answer, o.Type, o.From = m.ID, m.Type, m.From
 				o.RoundTrip = time.Since(sent[i]).Seconds()
 				o.Via = "mail"
-				if endedWithoutReply(m) {
-					entries, raw, err := c.transcript(ctx, out.Chat)
-					dump("transcript", raw)
+				if orca.EndedWithoutReply(m) {
+					entries, err := c.Transcript(ctx, out.Chat)
 					if err == nil {
-						m.Body, err = transcriptAnswer(entries, o.Question)
+						m.Body, err = orca.TranscriptAnswer(entries, o.Question)
 					}
 					if err != nil {
 						return err

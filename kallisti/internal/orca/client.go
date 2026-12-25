@@ -1,0 +1,167 @@
+// Package orca asks an Orca bot questions through the Orca CLI.
+package orca
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// DefaultBin is where the macOS app keeps its CLI.
+const DefaultBin = "/Applications/Orca.app/Contents/Resources/bin/orca"
+
+// maxOutput bounds what is read from one CLI call.
+const maxOutput = 4 << 20
+
+// Env is the whole environment the CLI gets. It is an allowlist: every ORCA_*
+// variable of the calling session is absent, so the caller cannot borrow that
+// session's identity.
+func Env(getenv func(string) string) []string {
+	env := []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
+	for _, name := range []string{"HOME", "USER", "TMPDIR"} {
+		if v := getenv(name); v != "" {
+			env = append(env, name+"="+v)
+		}
+	}
+	return env
+}
+
+// Client runs the Orca CLI with argument arrays, never through a shell.
+type Client struct {
+	Bin string
+	Env []string
+	// Dump, when set, gets each raw result. Results hold message text.
+	Dump func(name string, raw []byte)
+}
+
+// New returns a client with the environment a service needs.
+func New(bin string) *Client { return &Client{Bin: bin, Env: Env(os.Getenv)} }
+
+type limitedBuffer struct {
+	bytes.Buffer
+	overflow bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.Len()+len(p) > maxOutput {
+		b.overflow = true
+		return 0, errors.New("orca output exceeds limit")
+	}
+	return b.Buffer.Write(p)
+}
+
+func (c *Client) run(ctx context.Context, name, stdin string, args ...string) ([]byte, error) {
+	// #nosec G204 -- the binary is operator configuration and arguments are an array.
+	cmd := exec.CommandContext(ctx, c.Bin, args...)
+	cmd.Env = c.Env
+	cmd.Dir = "/"
+	cmd.WaitDelay = 5 * time.Second
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	var out limitedBuffer
+	cmd.Stdout = &out
+	cmd.Stderr = io.Discard
+	err := cmd.Run()
+	if out.overflow {
+		return nil, errors.New("orca output exceeds limit")
+	}
+	if out.Len() > 0 {
+		// The CLI reports failures as JSON on stdout too; the parser decides.
+		if c.Dump != nil {
+			c.Dump(name, out.Bytes())
+		}
+		return out.Bytes(), nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("orca %s: %w", name, err)
+	}
+	return nil, errors.New("orca printed nothing")
+}
+
+// sendArgs builds the send call. The body goes through stdin; only
+// program-owned values are arguments.
+func sendArgs(terminal, bot, chat, subject string) []string {
+	return []string{
+		"orchestration", "send",
+		"--from", terminal,
+		"--to", "bot:" + bot,
+		"--chat", chat,
+		"--type", "question",
+		"--subject", subject,
+		"--body-file", "-",
+		"--json", "--full",
+	}
+}
+
+func waitArgs(terminal string, wait time.Duration) []string {
+	return []string{
+		"orchestration", "check",
+		"--terminal", terminal,
+		"--wait", "--timeout-ms", strconv.FormatInt(wait.Milliseconds(), 10),
+		"--json", "--full",
+	}
+}
+
+// Chats lists all chats of a bot, closed ones too.
+func (c *Client) Chats(ctx context.Context, bot string) ([]Chat, error) {
+	raw, err := c.run(ctx, "chats", "", "bot", "chats", "--bot", bot, "--all", "--json")
+	if err != nil {
+		return nil, err
+	}
+	return parseChats(raw)
+}
+
+// Send asks the bot a question in the given chat, or in a new one.
+func (c *Client) Send(ctx context.Context, terminal, bot, chat, subject, body string) (Sent, error) {
+	raw, err := c.run(ctx, "send", body, sendArgs(terminal, bot, chat, subject)...)
+	if err != nil {
+		return Sent{}, err
+	}
+	return parseSent(raw)
+}
+
+// Wait returns new mail, and marks it as read. No mail in time is no error.
+func (c *Client) Wait(ctx context.Context, terminal string, wait time.Duration) ([]Message, error) {
+	ctx, cancel := context.WithTimeout(ctx, wait+15*time.Second)
+	defer cancel()
+	raw, err := c.run(ctx, "wait", "", waitArgs(terminal, wait)...)
+	if err != nil {
+		return nil, err
+	}
+	return parseMessages(raw)
+}
+
+// All returns recent mail, also mail that Wait returned before.
+func (c *Client) All(ctx context.Context, terminal string) ([]Message, error) {
+	raw, err := c.run(ctx, "all", "", "orchestration", "check", "--terminal", terminal, "--all", "--json", "--full")
+	if err != nil {
+		return nil, err
+	}
+	return parseMessages(raw)
+}
+
+// Transcript returns the newest entries of a chat.
+func (c *Client) Transcript(ctx context.Context, chat string) ([]Entry, error) {
+	raw, err := c.run(ctx, "transcript", "", "agent", "read", "orca_session_id:"+chat, "--limit", "100", "--json")
+	if err != nil {
+		return nil, err
+	}
+	return parseTranscript(raw)
+}
+
+// CheckTerminal reports whether the mailbox terminal is open.
+func (c *Client) CheckTerminal(ctx context.Context, terminal string) error {
+	raw, err := c.run(ctx, "terminal", "", "terminal", "show", "--terminal", terminal, "--json")
+	if err != nil {
+		return err
+	}
+	return parseTerminal(raw)
+}
