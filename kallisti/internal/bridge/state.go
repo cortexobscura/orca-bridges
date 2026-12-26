@@ -145,7 +145,7 @@ func openStore(c Config) (*store, error) {
 		return nil, fmt.Errorf("state file: %w", err)
 	}
 	// #nosec G304 -- the path is operator configuration.
-	lock, err := os.OpenFile(c.StateFile+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := os.OpenFile(c.StateFile+".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("state file: %w", err)
 	}
@@ -166,6 +166,9 @@ func openStore(c Config) (*store, error) {
 		_ = lock.Close()
 		return nil, errors.New("state file: is not a regular file")
 	}
+	// It has message text. A save makes a file with this mode, but the first one
+	// can be far away. A wrong mode does not stop the start.
+	_ = os.Chmod(c.StateFile, 0o600)
 	if err = lock.Truncate(0); err == nil {
 		_, err = lock.WriteAt([]byte(strconv.Itoa(os.Getpid())), 0)
 	}
