@@ -21,6 +21,8 @@ const DefaultBin = "/Applications/Orca.app/Contents/Resources/bin/orca"
 // maxOutput bounds what is read from one CLI call.
 const maxOutput = 4 << 20
 
+var errTooLarge = errors.New("orca output exceeds limit")
+
 // Env is the whole environment the CLI gets. It is an allowlist: every ORCA_*
 // variable of the calling session is absent, so the caller cannot borrow that
 // session's identity.
@@ -55,7 +57,7 @@ type limitedBuffer struct {
 func (b *limitedBuffer) Write(p []byte) (int, error) {
 	if b.buf.Len()+len(p) > maxOutput {
 		b.overflow = true
-		return 0, errors.New("orca output exceeds limit")
+		return 0, errTooLarge
 	}
 	return b.buf.Write(p)
 }
@@ -76,7 +78,7 @@ func (c *Client) run(ctx context.Context, name, stdin string, args ...string) ([
 	cmd.Stderr = io.Discard
 	err := cmd.Run()
 	if out.overflow {
-		return nil, errors.New("orca output exceeds limit")
+		return nil, errTooLarge
 	}
 	if out.buf.Len() > 0 {
 		// The CLI reports failures as JSON on stdout too; the parser decides.
@@ -145,8 +147,15 @@ func (c *Client) Wait(ctx context.Context, terminal string, wait time.Duration) 
 }
 
 // All returns recent mail, also mail that Wait returned before.
+//
+// Orca gives the newest 100 mails, and one mail can have almost 1 MiB. Some
+// large ones would make each later call fail, so then this asks for fewer. The
+// inbox command has the same rows, newest first, and marks nothing as read.
 func (c *Client) All(ctx context.Context, terminal string) ([]Message, error) {
 	raw, err := c.run(ctx, "all", "", "orchestration", "check", "--terminal", terminal, "--all", "--json", "--full")
+	for rows := 50; rows > 0 && errors.Is(err, errTooLarge); rows /= 2 {
+		raw, err = c.run(ctx, "all", "", "orchestration", "inbox", "--terminal", terminal, "--limit", strconv.Itoa(rows), "--json", "--full")
+	}
 	if err != nil {
 		return nil, err
 	}
