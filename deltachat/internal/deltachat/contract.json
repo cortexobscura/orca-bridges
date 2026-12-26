@@ -7,6 +7,7 @@
     "get_chat_securejoin_qr_code": {"params": ["accountId uint32", "chatId uint32?"], "result": "string"},
     "get_contact_encryption_info": {"params": ["accountId uint32", "contactId uint32"], "result": "string"},
     "get_message": {"params": ["accountId uint32", "msgId uint32"], "result": "Message"},
+    "get_config": {"params": ["accountId uint32", "key string"], "result": "string?"},
     "get_message_ids": {"params": ["accountId uint32", "chatId uint32", "infoOnly boolean", "addDaymarker boolean"], "result": "[]uint32"},
     "get_next_event_batch": {"params": [], "result": "[]Event"},
     "is_configured": {"params": ["accountId uint32"], "result": "boolean"},

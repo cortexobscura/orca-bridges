@@ -3,8 +3,12 @@
 package deltachat
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/color/palette"
+	"image/gif"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -185,5 +189,104 @@ func TestCoreOffline(t *testing.T) {
 	c.Kill()
 	if ids, err := open().AccountIDs(ctx); err != nil || !slices.Equal(ids, []uint32{account}) {
 		t.Errorf("after a kill: %v, %v", ids, err)
+	}
+}
+
+// movie is an animated GIF. noise fills it, so that it gets large.
+func movie(t *testing.T, side, frames int, noise bool) []byte {
+	t.Helper()
+	g := gif.GIF{}
+	x := uint32(1)
+	for n := range frames {
+		p := image.NewPaletted(image.Rect(0, 0, side, side), palette.Plan9)
+		for i := range p.Pix {
+			if p.Pix[i] = uint8(n * 40); noise {
+				x = x*1664525 + 1013904223
+				p.Pix[i] = uint8(x >> 24)
+			}
+		}
+		g.Image, g.Delay = append(g.Image, p), append(g.Delay, 10)
+	}
+	var b bytes.Buffer
+	if err := gif.EncodeAll(&b, &g); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// Core sends its own copy of the avatar. A small animated GIF must stay as it
+// is, and the limits must be the ones that the bridge warns about.
+func TestCoreKeepsAnAnimatedAvatar(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Start(coreBinary(t), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Kill)
+	account, err := c.AddAccount(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	small := movie(t, 64, 4, false)
+	for name, x := range map[string]struct {
+		file        []byte
+		same, fails bool
+	}{
+		"small":         {small, true, false},
+		"512 pixels":    {movie(t, 512, 3, false), true, false},
+		"513 pixels":    {movie(t, 513, 3, false), false, false},
+		"60000 bytes":   {append(slices.Clone(small), make([]byte, 60_000-len(small))...), true, false},
+		"60001 bytes":   {append(slices.Clone(small), make([]byte, 60_001-len(small))...), false, false},
+		"much noise":    {movie(t, 200, 3, true), false, false},
+		"only a header": {small[:20], false, true},
+		"not an image":  {[]byte("hello"), false, true},
+	} {
+		path := filepath.Join(t.TempDir(), "a picture ü.gif")
+		if err := os.WriteFile(path, x.file, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := c.SetConfig(t.Context(), account, "selfavatar", path)
+		if x.fails {
+			if _, ok := errors.AsType[*RPCError](err); !ok {
+				t.Errorf("%s: got %v", name, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		copied, err := c.Config(t.Context(), account, "selfavatar")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(copied)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if same := bytes.Equal(got, x.file); same != x.same {
+			t.Errorf("%s: core kept the file: %v", name, same)
+		}
+		if now, err := os.ReadFile(path); err != nil || !bytes.Equal(now, x.file) {
+			t.Errorf("%s: core changed the file of the owner: %v", name, err)
+		}
+	}
+	if err := c.UnsetConfig(t.Context(), account, "selfavatar"); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"selfavatar", "selfstatus"} { // core has no text of its own
+		if v, err := c.Config(t.Context(), account, key); v != "" || err != nil {
+			t.Errorf("%s is %q, %v", key, v, err)
+		}
+	}
+	bio := "erste zeile ü\n\n-- 𝚣𝚠𝚎𝚒"
+	if err := c.SetConfig(t.Context(), account, "selfstatus", bio); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := c.Config(t.Context(), account, "selfstatus"); v != bio || err != nil {
+		t.Errorf("the bio is %q, %v", v, err)
 	}
 }

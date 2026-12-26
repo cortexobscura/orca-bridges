@@ -124,6 +124,26 @@ func (c *Client) SetConfig(ctx context.Context, account uint32, key, value strin
 	return c.do(ctx, "set_config", account, key, value)
 }
 
+// UnsetConfig takes the value of a config key away.
+func (c *Client) UnsetConfig(ctx context.Context, account uint32, key string) error {
+	return c.do(ctx, "set_config", account, key, nil)
+}
+
+// Config reads one config key. It is "" when the key has no value. The
+// selfavatar is the path of the copy that core made.
+func (c *Client) Config(ctx context.Context, account uint32, key string) (string, error) {
+	const method = "get_config"
+	raw, err := c.call(ctx, c.callDeadline, method, account, key)
+	if err != nil || string(raw) == "null" {
+		return "", err
+	}
+	var value string
+	if err := decode(raw, &value); err != nil {
+		return "", fmt.Errorf("%s: %w", method, err)
+	}
+	return value, nil
+}
+
 // AddTransport makes the address on the relay that the account link names, and
 // goes online. Set the config "bot" before it.
 func (c *Client) AddTransport(ctx context.Context, account uint32, link string) error {

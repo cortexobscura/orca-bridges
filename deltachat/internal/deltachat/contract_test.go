@@ -275,6 +275,8 @@ var calls = map[string]func(context.Context, *Client) error{
 	"AccountIDs":      func(x context.Context, c *Client) error { _, err := c.AccountIDs(x); return err },
 	"AddAccount":      func(x context.Context, c *Client) error { _, err := c.AddAccount(x); return err },
 	"IsConfigured":    func(x context.Context, c *Client) error { _, err := c.IsConfigured(x, 1); return err },
+	"Config":          func(x context.Context, c *Client) error { _, err := c.Config(x, 1, "displayname"); return err },
+	"UnsetConfig":     func(x context.Context, c *Client) error { return c.UnsetConfig(x, 1, "selfavatar") },
 	"SetConfig":       func(x context.Context, c *Client) error { return c.SetConfig(x, 1, "bot", "1") },
 	"AddTransport":    func(x context.Context, c *Client) error { return c.AddTransport(x, 1, "x") },
 	"StartIO":         func(x context.Context, c *Client) error { return c.StartIO(x, 1) },
