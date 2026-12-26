@@ -108,10 +108,9 @@ logs have ids, sizes, times and error codes, and no message text. `-v` also logs
 ## development
 
 ```
-gofmt -l cmd internal
-go vet ./...
-go test -race ./...
-govulncheck ./...
+make check
 ```
+
+this runs `build`, `test`, `lint`, `gosec` and `vuln`, the same targets as ci. the last two need the tools and versions that `.github/workflows/check.yml` installs.
 
 `cmd/orca-probe` sends real test messages to a bot; see the design.
