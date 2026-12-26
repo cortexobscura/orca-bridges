@@ -3,6 +3,7 @@ package orca
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -59,6 +60,8 @@ func Env(getenv func(string) string) []string {
 type Client struct {
 	Bin string
 	Env []string
+	// AllLimit bounds each program call of All. Zero means 30 seconds.
+	AllLimit time.Duration
 	// Dump, when set, gets each raw result. Results hold message text.
 	Dump func(name string, raw []byte)
 }
@@ -170,10 +173,16 @@ func (c *Client) Wait(ctx context.Context, terminal string, wait time.Duration) 
 // Orca gives the newest 100 mails, and one mail can have almost 1 MiB. Some
 // large ones would make each later call fail, so then this asks for fewer. The
 // inbox command has the same rows, newest first, and marks nothing as read.
+// Each call has its own limit: a program that hangs must not hold the caller.
 func (c *Client) All(ctx context.Context, terminal string) ([]Message, error) {
-	raw, err := c.run(ctx, "all", "", "orchestration", "check", "--terminal", terminal, "--all", "--json", "--full")
+	run := func(args ...string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(ctx, cmp.Or(c.AllLimit, 30*time.Second))
+		defer cancel()
+		return c.run(ctx, "all", "", args...)
+	}
+	raw, err := run("orchestration", "check", "--terminal", terminal, "--all", "--json", "--full")
 	for rows := 50; rows > 0 && errors.Is(err, errTooLarge); rows /= 2 {
-		raw, err = c.run(ctx, "all", "", "orchestration", "inbox", "--terminal", terminal, "--limit", strconv.Itoa(rows), "--json", "--full")
+		raw, err = run("orchestration", "inbox", "--terminal", terminal, "--limit", strconv.Itoa(rows), "--json", "--full")
 	}
 	if err != nil {
 		return nil, err
