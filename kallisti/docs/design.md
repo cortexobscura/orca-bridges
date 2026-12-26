@@ -315,8 +315,9 @@ the bridge trusts the kallisti server, and the tls connection to it, for three f
 
 - logs have ids, roles, sizes, times and error codes. they have no message text, answer text, names or credentials. log only the `code` of an orca error; its message can repeat input.
 - the access token is in a file outside the repository that only the user can read. its path comes from the configuration, and the bridge refuses a file that others can read. the token goes only in the `Authorization` header, over https, to the configured host. it is never in a log, in a message to the bot, or in the environment of the cli.
-- the state file has mode 0600. it keeps at most 5000 ids of handled messages, and always those that count for the rate.
+- the state file has mode 0600.
 - orca itself keeps the questions and answers in its chat history and its mail database. the bridge cannot prevent that.
+- the state file keeps at most 5000 ids of handled messages, and always those that count for the rate.
 
 ## first version
 
