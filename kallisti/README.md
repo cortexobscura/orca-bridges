@@ -152,6 +152,66 @@ to go back to a version from before `unaddressed_messages`, remove that field an
 
 the log is `~/Library/Logs/kali/kali.log`. at 1 mib it moves to `kali.log.1`, and three old files stay. the report of a program crash goes to `kali.log.crash`.
 
+## move to another mac
+
+only one bridge can run for one chat account. two bridges do not see each other, and both answer. so the old one ends before the new one starts.
+
+1. **prepare the new mac.** orca runs there, with the bot, and has the folder for `mailbox_workspace` as a workspace. build the program there, as in step 3 of [start at login](#start-at-login), from the same version as on the old mac or a newer one. the program and the state file belong together: an older version refuses a state file with fields that it does not know, for example `warned` in `outage`.
+2. **wait until no work is open on the old mac.** `~/.local/bin/kali status` must say `questions: 0 waiting, 0 with the bot. messages not posted yet: 0`. with a new installation of orca, the answer to an open question is lost.
+3. **end the bridge on the old mac:**
+
+   ```
+   ~/.local/bin/kali uninstall
+   ~/.local/bin/kali status
+   ```
+
+   it must say `bridge: not running` and `automatic start: not installed`. if a bridge still runs in a terminal, stop it with `~/.local/bin/kali stop`.
+4. **copy three files to the new mac:** the configuration, the token, and the file in `state_file`. do not copy `state.json.lock` and the folder `state.json.post`. with "remote login" on at the new mac, and all three files in `~/.config/kali`:
+
+   ```
+   ssh <new mac> 'mkdir -p ~/.config/kali && chmod 700 ~/.config/kali'
+   cd ~/.config/kali && scp -p config.json token state.json <new mac>:.config/kali/
+   ssh <new mac> 'cd ~/.config/kali && chmod 600 config.json token state.json'
+   ```
+
+   the token is a secret: do not send it by chat or mail.
+5. **change the configuration on the new mac:**
+
+   | field | orca is a new installation | orca has the data of the old mac |
+   |---|---|---|
+   | `bot_id` | the new id, from `orca bot list` | look with the same command; it can stay |
+   | `chat_id` | `new` | it can stay |
+   | `mailbox_terminal` | `""`: the bridge makes a new terminal | `""` too |
+   | `mailbox_workspace` | a folder that orca has as a workspace there | the same, if the folder is there |
+   | `token_file`, `state_file`, `orca_bin` | change the paths when the user name or a folder is another one | the same |
+
+   `server`, `username`, `channel_id`, `users` and the token stay. the state file belongs to this server and this channel.
+6. **start it on the new mac,** and look at the last lines of the log in the status:
+
+   ```
+   ~/.local/bin/kali -config ~/.config/kali/config.json -check-config
+   ~/.local/bin/kali install
+   ~/.local/bin/kali status
+   ```
+
+   the check does not ask orca. if the log says `orca is not ready`, it also says why.
+7. **write one test question** in the channel, such as `kali, are you there?`. one answer must come, and not two.
+8. **delete the state file and the token on the old mac,** so that no old copy can be used again.
+
+messages from the time between step 3 and step 6 get an answer only when they are not older than `missed_message_seconds`, 10 minutes by default.
+
+**never put an old copy of the state file back.** a test showed that the bot then gets the same order two times. so there is no automatic backup of it.
+
+**without a state file the bridge starts new.** it makes a new chat in orca when `chat_id` is `new`, it knows nothing of open questions and of answers that are not posted yet, and a reply to an old answer needs a mention. messages from before the start are not answered. this is safe, so when you are not sure about a state file, start without one.
+
+**after a restart of the mac,** the bridge starts only when you log in. with filevault, someone must type the password at the mac first.
+
+**after an update of orca,** run the probe one time, in the folder of this repository. it sends one harmless message to the bot, in a new chat, and must end with `pong` as `answer_preview`. it needs a terminal of its own and not the one of the bridge, because it reads the mail of that terminal: make it as in step 3 of the [setup](#setup) with the title `kali-probe`, and close it after.
+
+```
+go run ./cmd/orca-probe -bot <bot id> -terminal <handle of kali-probe> -chat new
+```
+
 ## linux
 
 the bridge also builds and runs on linux, amd64 and arm64. it runs natively, next to the orca that it uses. the steps of the [setup](#setup) are the same, with these differences:
