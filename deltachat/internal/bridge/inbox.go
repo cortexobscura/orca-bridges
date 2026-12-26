@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cortexobscura/kali-delta/internal/deltachat"
 )
@@ -22,7 +23,8 @@ const (
 
 	sayTextOnly = "I can read text only. Please send it as text."
 	sayOld      = "This message is more than a day old, so I did not use it. Please send it again if you still need it."
-	sayOldMore  = "This message and the ones before it with no 👀 are more than a day old, so I did not use them. Please send again what you still need."
+	sayOldMore  = "This message and some before it are more than a day old, so I did not use them. Please send again what you still need."
+	sayLong     = "Your message is too long for me. Please make it shorter."
 	sayUnread   = "I could not read one of your messages. Please send it again."
 )
 
@@ -195,23 +197,19 @@ func (b *Bridge) looked(f found, own []uint32) error {
 			old = append(old, m.id)
 		case text == "":
 			s.enqueue(m.id, now, sayTextOnly)
+		case utf8.RuneCountInString(text) > maxChars:
+			s.enqueue(m.id, now, sayLong)
 		default:
 			q := message{ID: m.id, Text: text, Sent: m.Timestamp, Got: now, Forwarded: m.IsForwarded, Partial: partial || m.ViewType != "Text"}
 			if m.Quote != nil {
-				q.Quote = m.Quote.Text
+				q.Quote = begin(m.Quote.Text, quoteChars)
 			}
 			s.Queue = append(s.Queue, q)
 			s.react(m.id, now, received)
 			b.log.Info("message taken", "message", m.id)
 		}
 	}
-	switch len(old) {
-	case 0:
-	case 1:
-		s.enqueue(old[0], now, sayOld)
-	default:
-		s.enqueue(old[len(old)-1], now, sayOldMore)
-	}
+	s.tooOld(old, now)
 	for _, id := range f.bad {
 		if b.inbox.fails[id]++; b.inbox.fails[id] < maxReads {
 			wait(id)

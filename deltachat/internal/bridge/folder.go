@@ -86,7 +86,7 @@ func (f *Folder) open(ctx context.Context) (c Core, account uint32, configured b
 // Setup downloads core and makes the account of the bot, one time. After a stop
 // halfway it goes on with the same account.
 func (f *Folder) Setup(ctx context.Context, out io.Writer) error {
-	unlock, err := f.lock()
+	unlock, err := f.lock("")
 	if err != nil {
 		return err
 	}
@@ -152,7 +152,7 @@ func firstLook(ctx context.Context, events <-chan deltachat.Event, wait time.Dur
 // Pair finds the owner and saves it. An owner from before stays until the new
 // code was right. terminal gets the link and the code, and out all else.
 func (f *Folder) Pair(ctx context.Context, terminal, out io.Writer) error {
-	unlock, err := f.lock()
+	unlock, err := f.lock("")
 	if err != nil {
 		return err
 	}
@@ -221,10 +221,10 @@ func (f *Folder) Status(ctx context.Context, out io.Writer) (ready bool, err err
 	}
 	say("relay", "%s", f.config.Relay)
 	say("name", "%s", f.config.DisplayName)
-	if f.config.Bot == "" {
-		say("orca bot", "not set. it is not needed yet")
+	if what := f.config.missing(); what != "" {
+		say("orca", "not ready for run: %s", what)
 	} else {
-		say("orca bot", "set. it is not used yet")
+		say("orca", "the settings are there")
 	}
 	s, stateErr := f.loadState()
 	if stateErr != nil {
@@ -232,13 +232,23 @@ func (f *Folder) Status(ctx context.Context, out io.Writer) (ready bool, err err
 	}
 	if s.Owner != nil {
 		say("waiting", "%d for the bot, %d for the owner", len(s.Queue), len(s.Outbox))
+		if s.Open != nil {
+			say("open", "the bot has a question since %s", when(s.Open.Sent))
+		}
+		if s.Outage != nil {
+			say("outage", "the bot cannot be reached since %s", when(s.Outage.Since))
+		}
 		say("last in", "%s", when(s.LastMessage))
 		say("last out", "%s", when(s.LastDelivery))
 		if s.GivenUp > 0 {
 			say("lost", "%d for the owner that could not be delivered", s.GivenUp)
 		}
 	}
-	unlock, lockErr := f.lock()
+	unlock, lockErr := f.lock("")
+	if errors.Is(lockErr, errActive) {
+		say("bridge", "it runs now. the account and the key of the owner are checked at each start of it")
+		return s.Owner != nil && f.config.missing() == "", err
+	}
 	if errors.Is(lockErr, errRunning) {
 		say("account", "not checked, because another kali-delta works in this folder now")
 		return false, err

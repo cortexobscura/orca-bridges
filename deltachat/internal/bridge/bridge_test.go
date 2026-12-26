@@ -196,6 +196,7 @@ type fixture struct {
 	out      bytes.Buffer
 	log      safeLog
 	stop     func() // ends the running bridge
+	orca     *fakeOrca
 }
 
 const configJSON = `{"relay": "relay.example.org", "display_name": "test bot"}`
@@ -499,9 +500,9 @@ func TestStatus(t *testing.T) {
 		if err := x.pair(t.Context(), text(111, 11, "CODE")); err != nil {
 			t.Fatal(err)
 		}
-		check(true, "paired")
+		check(true, "paired, and")
 
-		unlock, err := x.lock()
+		unlock, err := x.lock("")
 		if err != nil {
 			t.Fatal(err)
 		}

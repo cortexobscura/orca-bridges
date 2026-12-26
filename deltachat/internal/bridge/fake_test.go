@@ -252,6 +252,11 @@ func paired(t *testing.T) *fixture {
 	t.Helper()
 	x := newFixture(t)
 	x.setup(t)
+	x.orca = newOrca()
+	// Without an answer of their own, the tests are about the side of the owner,
+	// and Orca does not run.
+	x.orca.offline = true
+	x.config.Bot, x.config.Workspace, x.config.OrcaBin = botID, workspace, "/bin/false"
 	d := x.db
 	d.seen, d.emoji, d.broken = map[uint32]bool{}, map[uint32]string{}, map[uint32]error{}
 	d.last = 19
@@ -294,6 +299,10 @@ func (x *fixture) running(t *testing.T, change func(b *Bridge), f func()) error 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	x.stop = cancel
+	b.orca = x.orca
+	if x.orca.offline {
+		b.state.Outage = &outage{Since: b.now(), Told: true}
+	}
 	if change != nil {
 		change(b)
 	}

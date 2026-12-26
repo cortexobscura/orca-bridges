@@ -13,13 +13,24 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/cortexobscura/kali-delta/internal/orca"
 )
 
 // Config is config.json. It holds no secret.
 type Config struct {
 	Relay       string `json:"relay"`        // the host name of a chatmail relay
 	DisplayName string `json:"display_name"` // what the owner sees as the name of the bot
-	Bot         string `json:"bot_id"`       // the Orca bot. Setup and pairing do not need it
+	// Only run needs the rest.
+	Bot string `json:"bot_id"`
+	// Chat is the chat of the bot, or "new" for one of the bridge's own.
+	Chat string `json:"chat_id"`
+	// Terminal is the terminal in Orca that gets the answers. Workspace is a
+	// folder that Orca has as a workspace: the bridge makes a terminal there when
+	// it has none.
+	Terminal  string `json:"mailbox_terminal"`
+	Workspace string `json:"mailbox_workspace"`
+	OrcaBin   string `json:"orca_bin"`
 }
 
 func readLimited(path string, limit int64) ([]byte, error) {
@@ -93,7 +104,7 @@ func foldName(name string) string {
 }
 
 func loadConfig(dir string) (Config, error) {
-	var c Config
+	c := Config{Chat: orca.NewChat, OrcaBin: orca.DefaultBin()}
 	b, err := readLimited(filepath.Join(dir, "config.json"), 64<<10)
 	if err != nil {
 		return c, fmt.Errorf("config: %w", err)
@@ -104,10 +115,7 @@ func loadConfig(dir string) (Config, error) {
 	return c, c.validate()
 }
 
-var (
-	hostName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$`)
-	uuid     = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
-)
+var hostName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$`)
 
 func (c Config) validate() error {
 	if len(c.Relay) > 253 || !hostName.MatchString(c.Relay) {
@@ -117,8 +125,33 @@ func (c Config) validate() error {
 		strings.ContainsFunc(c.DisplayName, func(r rune) bool { return !unicode.IsPrint(r) }) {
 		return errors.New(`config.json: "display_name" must be the name of the bot in Delta Chat, one line with at most 64 characters`)
 	}
-	if c.Bot != "" && !uuid.MatchString(c.Bot) {
-		return errors.New(`config.json: "bot_id" must be the id of the Orca bot, without "bot:". it can be left out for now`)
+	if c.Bot != "" && !orca.ValidID(c.Bot) {
+		return errors.New(`config.json: "bot_id" must be the id of the Orca bot, without "bot:"`)
+	}
+	if c.Chat != orca.NewChat && !orca.ValidID(c.Chat) {
+		return errors.New(`config.json: "chat_id" must be the id of a chat of the bot, or "new". it can be left out`)
+	}
+	if c.Terminal != "" && !orca.ValidTerminal(c.Terminal) {
+		return errors.New(`config.json: "mailbox_terminal" must be the handle of a terminal in Orca, such as term_ and an id. it can be left out`)
+	}
+	if c.Workspace != "" && !filepath.IsAbs(c.Workspace) {
+		return errors.New(`config.json: "mailbox_workspace" must be the absolute path of a folder that Orca has as a workspace`)
+	}
+	if c.OrcaBin != "" && !filepath.IsAbs(c.OrcaBin) {
+		return errors.New(`config.json: "orca_bin" must be the absolute path of the orca program. it can be left out`)
 	}
 	return nil
+}
+
+// missing says what run still needs, or "".
+func (c Config) missing() string {
+	switch {
+	case c.Bot == "":
+		return `"bot_id" is not set in config.json`
+	case c.Terminal == "" && c.Workspace == "":
+		return `"mailbox_workspace" is not set in config.json`
+	case c.OrcaBin == "":
+		return `the orca program was not found. set "orca_bin" in config.json`
+	}
+	return ""
 }

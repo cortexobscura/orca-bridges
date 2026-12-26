@@ -27,6 +27,21 @@ type state struct {
 	// owner.
 	Queue  []message `json:"queue,omitempty"`
 	Outbox []item    `json:"outbox,omitempty"`
+	// Open is the question that the bot works on, one at a time. Late has the
+	// ones that took too long; their answers still count for a day.
+	Open *question  `json:"open,omitempty"`
+	Late []question `json:"late,omitempty"`
+	// Reactions of the owner go to the bot with the next message.
+	Reactions []ownerEmotion `json:"reactions,omitempty"`
+	Outage    *outage        `json:"outage,omitempty"`
+	// Bot and Chat are where the last question went. The chat is used again as
+	// long as it is open.
+	Bot  string `json:"bot_id,omitempty"`
+	Chat string `json:"chat_id,omitempty"`
+	// Mailbox is a terminal that the bridge made, because the one of the
+	// configuration, MailboxFor, was gone. A new configuration ends its use.
+	Mailbox    string `json:"mailbox,omitempty"`
+	MailboxFor string `json:"mailbox_for,omitempty"`
 	// For the status: the last message of the owner, the last one of the bridge
 	// that the relay took, and how many it never took.
 	LastMessage  time.Time `json:"last_message,omitzero"`
@@ -53,6 +68,45 @@ type message struct {
 	Forwarded bool      `json:"forwarded,omitempty"`
 	// Partial is true when it has more than its text, such as a file.
 	Partial bool `json:"partial,omitempty"`
+}
+
+// question is one or more messages of the owner that go to the bot together. It
+// is open or late.
+type question struct {
+	// Reply is the newest message of it, and gets the answer.
+	Reply uint32 `json:"reply"`
+	// Messages and Reactions are in the state only until the question is sent.
+	Messages  []message      `json:"-"`
+	Reactions []ownerEmotion `json:"-"`
+	// Sent is when the send started, and then when orca had it.
+	Sent time.Time `json:"sent"`
+	// ID and Chat are Orca's. Without them, the result of the send is unknown.
+	ID   string `json:"question_id,omitempty"`
+	Chat string `json:"chat_id,omitempty"`
+	// Mailbox is the terminal that sent it, so the answer goes there.
+	Mailbox string `json:"mailbox,omitempty"`
+	// Ended is true after a turn of the bot that ended with no answer. The owner
+	// was told, but a later answer still counts.
+	Ended bool `json:"ended,omitempty"`
+}
+
+// ownerEmotion is a reaction of the owner. It is information, never an order.
+type ownerEmotion struct {
+	ID    uint32 `json:"message"`
+	Emoji string `json:"emoji"`
+	// To is the begin of the message, and Own is true when the bot wrote it.
+	To  string `json:"to_message"`
+	Own bool   `json:"message_was_yours"`
+}
+
+// outage is a time in which the bot cannot be reached. It is in the state file,
+// so that a restart does not tell the owner again.
+type outage struct {
+	Since time.Time `json:"since"`
+	// Told is true when the owner knows that Orca does not run, and Warned when
+	// the owner knows that something is wrong with the bridge or the bot.
+	Told   bool `json:"told,omitempty"`
+	Warned bool `json:"warned,omitempty"`
 }
 
 // item is one message or reaction for the owner. A message stays until the relay
@@ -99,11 +153,13 @@ func (s *state) raise(pending uint32) {
 	}
 }
 
-// enqueue adds messages for the owner, all as replies to one message, or to none
-// when reply is 0.
+// enqueue adds messages for the owner. The first one is a reply to a message, or
+// to none when reply is 0. This is the only way for a text to the owner, so the
+// filter for secrets is here too.
 func (s *state) enqueue(reply uint32, now time.Time, texts ...string) {
 	for _, t := range texts {
-		s.Outbox = append(s.Outbox, item{Key: rand.Text(), Text: t, Reply: reply, At: now})
+		s.Outbox = append(s.Outbox, item{Key: rand.Text(), Text: redact(t), Reply: reply, At: now})
+		reply = 0
 	}
 }
 
@@ -122,6 +178,51 @@ func (s *state) item(key string) *item {
 
 func (s *state) remove(key string) {
 	s.Outbox = slices.DeleteFunc(s.Outbox, func(i item) bool { return i.Key == key })
+}
+
+// tooOld tells the owner about messages that waited for too long.
+func (s *state) tooOld(ids []uint32, now time.Time) {
+	switch len(ids) {
+	case 0:
+	case 1:
+		s.enqueue(ids[0], now, sayOld)
+	default:
+		s.enqueue(ids[len(ids)-1], now, sayOldMore)
+	}
+}
+
+// sent returns the questions that Orca has and that still need an answer.
+func (s *state) sent() []question {
+	var qs []question
+	if s.Open != nil && s.Open.ID != "" {
+		qs = append(qs, *s.Open)
+	}
+	return append(qs, s.Late...)
+}
+
+// find returns the sent question with this Orca id, open or late.
+func (s *state) find(id string) *question {
+	if id == "" {
+		return nil
+	}
+	if s.Open != nil && s.Open.ID == id {
+		return s.Open
+	}
+	for i := range s.Late {
+		if s.Late[i].ID == id {
+			return &s.Late[i]
+		}
+	}
+	return nil
+}
+
+// settle removes a question that needs nothing more from Orca.
+func (s *state) settle(id string) {
+	if s.Open != nil && s.Open.ID == id {
+		s.Open = nil
+		return
+	}
+	s.Late = slices.DeleteFunc(s.Late, func(q question) bool { return q.ID == id })
 }
 
 // adopt saves the result of a pairing. Another owner gets nothing of the one
@@ -190,20 +291,34 @@ func (f *Folder) saveState(s state) error {
 	return nil
 }
 
-var errRunning = errors.New("another kali-delta works in this folder now")
+var (
+	errRunning = errors.New("another kali-delta works in this folder now")
+	errActive  = errors.New("kali-delta run is active in this folder now. stop it first")
+)
+
+const lockOfRun = "run"
 
 // lock keeps a second kali-delta out of the folder, until unlock. The kernel
-// ends the lock of a process that dies.
-func (f *Folder) lock() (unlock func(), err error) {
+// ends the lock of a process that dies. The one who has it writes what it does
+// in the file, for the text of the other one.
+func (f *Folder) lock(what string) (unlock func(), err error) {
 	file, err := os.OpenFile(filepath.Join(f.dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { // #nosec G115 -- a small number
-		_ = file.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			err = errRunning
+	if err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil { // #nosec G115 -- a small number
+		if err = file.Truncate(0); err == nil {
+			_, err = file.WriteAt([]byte(what), 0)
 		}
+	} else if errors.Is(err, syscall.EWOULDBLOCK) {
+		err = errRunning
+		text := make([]byte, len(lockOfRun))
+		if n, _ := file.ReadAt(text, 0); string(text[:n]) == lockOfRun {
+			err = errActive
+		}
+	}
+	if err != nil {
+		_ = file.Close()
 		return nil, err
 	}
 	return func() { _ = file.Close() }, nil

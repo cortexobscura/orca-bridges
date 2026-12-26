@@ -7,9 +7,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"syscall"
 
 	"github.com/cortexobscura/kali-delta/internal/bridge"
@@ -18,6 +20,7 @@ import (
 const usage = `usage:
   kali-delta setup  [-dir folder]   download core and make the account of the bot
   kali-delta pair   [-dir folder]   show an invite link and a code, and wait for the owner
+  kali-delta run    [-dir folder]   connect the owner with the Orca bot, until ctrl-c
   kali-delta status [-dir folder]   say what is there; exit code 1 when something is missing
 the folder must have a config.json, see README.md. the default is ~/.config/kali-delta`
 
@@ -35,7 +38,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	if len(args) == 0 || args[0] != "setup" && args[0] != "pair" && args[0] != "status" {
+	if len(args) == 0 || !slices.Contains([]string{"setup", "pair", "run", "status"}, args[0]) {
 		return errors.New(usage)
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
@@ -73,6 +76,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		defer func() { _ = terminal.Close() }()
 		return f.Pair(ctx, terminal, out)
+	case "run":
+		return f.Run(ctx, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	}
 	ready, err := f.Status(ctx, out)
 	if err == nil && !ready {

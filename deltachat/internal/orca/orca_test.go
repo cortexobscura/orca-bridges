@@ -136,14 +136,15 @@ func TestAnswerFor(t *testing.T) {
 	if !AnswerFor(good, "msg_1", testChat) {
 		t.Fatal("refused the answer")
 	}
-	otherThread, otherSender, run, noThread, cleared, otherRequest := good, good, good, good, good, good
+	otherThread, otherSender, run, noThread, cleared, otherRequest, null := good, good, good, good, good, good, good
 	cleared.Payload = ""
 	otherRequest.Payload = `{"requestId":"msg_9","botAnswer":{}}`
+	null.Payload = `{"requestId":"msg_1","botAnswer": null}`
 	run.From = "run:run_1"
 	otherThread.ThreadID = "msg_9"
 	otherSender.From = "orca_session_id:" + homeChat
 	noThread.ThreadID = ""
-	for _, m := range []Message{otherThread, otherSender, run, noThread, cleared, otherRequest} {
+	for _, m := range []Message{otherThread, otherSender, run, noThread, cleared, otherRequest, null} {
 		if AnswerFor(m, "msg_1", testChat) {
 			t.Errorf("accepted %+v", m)
 		}
@@ -352,10 +353,10 @@ func TestParseTurn(t *testing.T) {
 		raw  []byte
 		want Turn
 	}{
-		"done":            {raw("done", asked("msg_1", "a"), say), Turn{Text: "pong", Done: true}},
-		"done, no text":   {raw("done", asked("msg_1", "a")), Turn{Done: true}},
-		"still working":   {raw("working", asked("msg_1", "a"), say), Turn{Text: "pong", Working: true}},
-		"unknown state":   {raw("", asked("msg_1", "a"), say), Turn{Text: "pong"}},
+		"done":            {raw("done", asked("msg_1", "a"), say), Turn{Text: "pong", Found: true, Done: true}},
+		"done, no text":   {raw("done", asked("msg_1", "a")), Turn{Found: true, Done: true}},
+		"still working":   {raw("working", asked("msg_1", "a"), say), Turn{Text: "pong", Found: true, Working: true}},
+		"unknown state":   {raw("", asked("msg_1", "a"), say), Turn{Text: "pong", Found: true}},
 		"not arrived yet": {raw("done", asked("msg_0", "a"), say), Turn{}},
 	} {
 		if got, err := parseTurn(c.raw, "msg_1"); err != nil || got != c.want {
@@ -394,6 +395,21 @@ func TestDefaultBin(t *testing.T) {
 		}
 		if got := defaultBin("linux"); got != path {
 			t.Errorf("got %q, want %q", got, path)
+		}
+	}
+}
+
+// The form of an entry that waits for a person, as orca 1.4.323 writes it.
+func TestParseTurnWithAnOpenApproval(t *testing.T) {
+	for entry, working := range map[string]bool{
+		`{"kind":"approval","text":"run it?","pending":true}`:    true,
+		`{"kind":"question","text":"which one?","pending":true}`: true,
+		`{"kind":"approval","text":"run it?","pending":false}`:   false,
+		`{"kind":"tool","name":"Bash","state":"running"}`:        false,
+	} {
+		got, err := parseTurn([]byte(`{"ok":true,"result":{"entries":[`+entry+`]}}`), "msg_1")
+		if want := (Turn{Working: working}); err != nil || got != want {
+			t.Errorf("%s: got %+v, %v", entry, got, err)
 		}
 	}
 }

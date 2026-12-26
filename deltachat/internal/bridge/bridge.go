@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/cortexobscura/kali-delta/internal/deltachat"
+	"github.com/cortexobscura/kali-delta/internal/orca"
 )
 
 const (
@@ -23,6 +24,22 @@ const (
 	// A tick that comes this late means that the machine slept.
 	slept = 15 * time.Second
 )
+
+// Run connects the owner with the bot until ctx ends. The log gets ids and
+// states, but no text of a message, no address and no key.
+func (f *Folder) Run(ctx context.Context, log *slog.Logger) error {
+	unlock, err := f.lock(lockOfRun)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	b, err := newBridge(f, log)
+	if err != nil {
+		return err
+	}
+	log.Info("kali-delta runs", "core", deltachat.Version())
+	return b.run(ctx)
+}
 
 // Stop is an error that a new start cannot repair, so a service must not try.
 type Stop struct{ error }
@@ -59,6 +76,9 @@ type Bridge struct {
 
 	inbox  inbox
 	outbox outbox
+
+	orca Orca
+	bot  bot
 }
 
 func newBridge(f *Folder, log *slog.Logger) (*Bridge, error) {
@@ -69,12 +89,17 @@ func newBridge(f *Folder, log *slog.Logger) (*Bridge, error) {
 	if s.Owner == nil {
 		return nil, Stop{errors.New("there is no owner yet: run kali-delta pair")}
 	}
+	if what := f.config.missing(); what != "" {
+		return nil, Stop{errors.New(what)}
+	}
 	return &Bridge{
 		folder: f, log: log, state: s, save: f.saveState,
 		// The wall clock, because the other one can stand still while a machine
 		// sleeps.
 		now:     func() time.Time { return time.Now().Round(0) },
 		results: make(chan func() error),
+		orca:    orca.New(f.config.OrcaBin),
+		bot:     bot{recheck: true, noticed: map[string]*look{}},
 		inbox:   inbox{fails: map[uint32]int{}, since: map[uint32]time.Time{}},
 	}, nil
 }
@@ -130,6 +155,9 @@ func (b *Bridge) run(ctx context.Context) (err error) {
 	ticks := time.NewTicker(tick)
 	defer ticks.Stop()
 	b.lastTick = b.now()
+	if err := b.begin(); err != nil {
+		return err
+	}
 	for {
 		b.launch(ctx)
 		var done <-chan struct{}
@@ -151,6 +179,7 @@ func (b *Bridge) run(ctx context.Context) (err error) {
 			b.ended()
 		case <-ticks.C:
 			b.clock(ctx)
+			err = b.expire()
 		}
 		if err != nil {
 			return err
@@ -169,6 +198,7 @@ func (b *Bridge) launch(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
+	b.work(ctx)
 	if b.core == nil {
 		if !b.connecting && !now.Before(b.connectAfter) {
 			b.connect(ctx)
@@ -257,6 +287,7 @@ func (b *Bridge) clock(ctx context.Context) {
 	}
 	// A clock that was set back would make each wait longer.
 	b.connectAfter, b.inbox.after, b.outbox.after = now, now, now
+	b.bot.askAfter, b.bot.checkAfter = now, now
 	if b.core == nil {
 		return
 	}
@@ -272,8 +303,12 @@ func (b *Bridge) clock(ctx context.Context) {
 	})
 }
 
-// event uses an event only as a sign to look now.
+// event uses the event of a message only as a sign to look now.
 func (b *Bridge) event(ctx context.Context, e deltachat.Event) {
+	if e.Kind == deltachat.IncomingReaction && b.core != nil &&
+		e.ContactID == b.state.Owner.Contact && e.ChatID == b.state.Owner.Chat {
+		b.reacted(ctx, e.MsgID, e.Reaction)
+	}
 	if e.Kind != deltachat.IncomingMsg {
 		return
 	}
