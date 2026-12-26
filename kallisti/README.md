@@ -148,7 +148,7 @@ a stop waits for a send to orca that has begun, for a minute at most.
 
 for a new version: `kali stop`, build to the same path, `kali start`. an older version cannot read a state file with the new mailbox fields or `own_messages`.
 
-to go back to a version from before `unaddressed_messages`, remove that field and the two `unaddressed_*` limits from the configuration. the state file needs a change only when a question is in it: then remove `first_message_id`, `unaddressed`, `last` and `said` from each entry in `queue`, `open` and `late`.
+to go back to a version from before `unaddressed_messages`, remove that field and the two `unaddressed_*` limits from the configuration. the state file needs a change only when a question is in it: then remove `first_message_id`, `unaddressed`, `last`, `said` and `ended` from each entry in `queue`, `open` and `late`.
 
 the log is `~/Library/Logs/kali/kali.log`. at 1 mib it moves to `kali.log.1`, and three old files stay. the report of a program crash goes to `kali.log.crash`.
 

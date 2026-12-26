@@ -42,6 +42,10 @@ type question struct {
 	// Mailbox is the terminal that sent it, so the answer goes there. Without
 	// one it is the terminal of the configuration.
 	Mailbox string `json:"mailbox,omitempty"`
+	// Ended is true after a turn of the bot that ended with no answer. The
+	// channel gets no more words of the bridge about it, but a later answer
+	// still counts.
+	Ended bool `json:"ended,omitempty"`
 }
 
 // post is one chat message that still has to be stored by the server.
@@ -202,7 +206,12 @@ func Running(stateFile string) (pid int, running bool, err error) {
 // Work counts what a state file holds, for a status command.
 func Work(c Config) (waiting, open, unposted int, err error) {
 	s, err := loadState(c)
-	return len(s.Queue), len(s.sent()), len(s.Outbox), err
+	for _, q := range s.sent() {
+		if !q.Ended {
+			open++
+		}
+	}
+	return len(s.Queue), open, len(s.Outbox), err
 }
 
 func (s *store) close() {

@@ -52,6 +52,11 @@ the bridge runs the cli with an argument array and no shell. `$ORCA` is `/Applic
 
    take the last assistant text in the turn that the question started. treat `NO_REPLY` as no answer.
 
+   **the notice can come before the answer.** seen live on 2026-12-26: orca gave a chat one question, and 2 seconds later two more, which the bot took into the running turn. at that moment orca sent the notice for the first question. the bot answered all three 9 seconds later. **[tested]** orca sends this notice one time for each question, and marks a later answer with "this answer supersedes the earlier notice". **[read]** so a notice never closes a question:
+
+   - for a message with no clear address, the bridge says nothing and keeps the question for a late answer.
+   - for a clear question, it looks at the chat until two looks, 5 seconds apart, find that it does not work. `state` in the result is `working` while a turn runs. **[read]** only then it posts the text from the chat, or "the bot ended its turn without an answer". after that last text a real answer still counts, for one day.
+
    **orca clears that payload later.** when the bot replies after the notice, orca sets the payload of the notice to null in its database. **[read]** a later `check --all` then shows mail with the thread of the question, the sender of the chat and no mark, and its body is orca's own text and not the bot's. so the bridge takes mail for an answer only when its payload has `botAnswer` and its `requestId` is the question. orca uses the same test. **[read]**
 
 ### the mailbox terminal
@@ -190,7 +195,7 @@ fixed rules missed messages such as `what is the status, kali?`. a second model 
 
 - **only owners.** the gate is after all others, and `launch` looks at the role again. a member's message with no address is dropped as before.
 - **not for the bot:** a text that starts with `@` and another name, and a reply to a message that the bridge did not post, when it has no clear address. the reply data has no author id, so a reply of an owner to their own message is dropped too.
-- **the answer has two exact forms** in the text of the reply command: `KALI_SILENT`, and `KALI_REACT`, one space and one emoji of the fixed list `reactions`. white space around them does not count. for a message with no clear address, an answer with one of the two words in any other form is silent, and so are an empty answer, `NO_REPLY` and a turn with no mailed answer. the text that the bot wrote only in its own chat is not posted then.
+- **the answer has two exact forms** in the text of the reply command: `KALI_SILENT`, and `KALI_REACT`, one space and one emoji of the fixed list `reactions`. white space around them does not count. for a message with no clear address, an answer with one of the two words in any other form is silent, and so are an empty answer, `NO_REPLY` and a turn with no mailed answer, but an answer that comes later still counts. the text that the bot wrote only in its own chat is not posted then.
 - **the two words never get to the channel.** `split`, which all texts of the bot go through, removes them from each text. a clear question whose answer has nothing else gets "the bot ended its turn without an answer".
 - **a reaction can answer a clear question too.** if the server refuses it, the emoji is posted as text.
 - **a failure is silent.** `tell` is the one place that posts what the bridge says about a question that went wrong, and it says nothing for these. the log has each failure.

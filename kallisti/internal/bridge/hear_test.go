@@ -23,8 +23,11 @@ func (w *world) logs(n int, part string) {
 	w.eventually(fmt.Sprintf("%d times %q in the log", n, part), func() bool { return strings.Count(w.log.String(), part) >= n })
 }
 
-// settled reports whether no question is open, late or waiting.
-func (w *world) settled() bool { return w.idle() && len(w.saved().Late) == 0 }
+// settled reports whether no question is open, late or waiting. One whose turn
+// ended stays for a late answer.
+func (w *world) settled() bool {
+	return w.idle() && !slices.ContainsFunc(w.saved().Late, func(q question) bool { return !q.Ended })
+}
 
 // asked is the JSON part of a question.
 type asked struct {

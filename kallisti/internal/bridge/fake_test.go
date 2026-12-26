@@ -74,6 +74,8 @@ type orcaWorld struct {
 	NoWorkspace bool     `json:"no_workspace"`
 	// State is what a chat says about its newest turn.
 	State string `json:"state"`
+	// NoText leaves the text of the bot out of the chat.
+	NoText bool `json:"no_text"`
 	// Answers replaces the text of the first answers.
 	Answers []string `json:"answers"`
 	// Reads counts the looks at a chat.
@@ -167,9 +169,11 @@ func fakeOrca(dir string, args []string) int {
 		case "agent read":
 			text := "[Reply: orca orchestration reply --id msg_q" + strconv.Itoa(len(w.Questions)) + " --body '...']"
 			w.Reads++
-			out = map[string]any{"state": w.State, "entries": []map[string]any{
-				{"kind": "message", "role": "user", "text": "x\n" + text}, {"kind": "message", "role": "assistant", "text": "from the transcript"},
-			}}
+			entries := []map[string]any{{"kind": "message", "role": "user", "text": "x\n" + text}}
+			if !w.NoText {
+				entries = append(entries, map[string]any{"kind": "message", "role": "assistant", "text": "from the transcript"})
+			}
+			out = map[string]any{"state": w.State, "entries": entries}
 		case "orchestration send":
 			w.Questions = append(w.Questions, stdin)
 			w.Env = strings.Join(os.Environ(), "\n")

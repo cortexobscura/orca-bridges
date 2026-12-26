@@ -256,7 +256,8 @@ func fromChat(m Message, question, chat string) bool {
 // NoticeFor reports whether m is Orca's notice that the turn for this question
 // ended with no mailed answer. Orca sends it from the address the question had,
 // which is a run when the chat belongs to one. That does not prove who wrote
-// it, so a notice only starts a read of the chat, and its text is never used.
+// it, and Orca can send it while the bot still works on the question. So a
+// notice only starts a look at the chat, and its text is never used.
 // Mail from the chat that says nothing about itself is handled the same way: it
 // is a notice that Orca cleared, or an answer that Orca did not mark.
 func NoticeFor(m Message, question, chat string) bool {
@@ -289,23 +290,32 @@ func parseTranscript(raw []byte) ([]Entry, error) {
 	return *r.Entries, nil
 }
 
+// Turn is what a chat says about a question.
+type Turn struct {
+	// Text is the last thing the bot said in the turn of the question, or "".
+	Text string
+	// Done is true when the chat has the question and its newest turn ended
+	// well. Working is true while a turn runs. Orca gives a state only when it
+	// knows one, so both can be false: after a failed turn, for example.
+	Done, Working bool
+}
+
 // parseTurn reads the state of the newest turn and the answer to a question.
-// Orca gives a state only when it knows one, and only "done" means an end.
-func parseTurn(raw []byte, question string) (string, bool, error) {
+func parseTurn(raw []byte, question string) (Turn, error) {
 	entries, err := parseTranscript(raw)
 	if err != nil {
-		return "", false, err
+		return Turn{}, err
 	}
 	var r struct {
 		State string `json:"state"`
 	}
 	if err = parseResult(raw, &r); err != nil {
-		return "", false, err
+		return Turn{}, err
 	}
 	asked := slices.ContainsFunc(entries, func(e Entry) bool { return asks(e, question) })
 	// No text is no error here: the caller sees that the turn ended.
 	text, _ := TranscriptAnswer(entries, question)
-	return text, asked && r.State == "done", nil
+	return Turn{Text: text, Done: asked && r.State == "done", Working: r.State == "working"}, nil
 }
 
 // asks reports whether an entry is the delivery of a question.

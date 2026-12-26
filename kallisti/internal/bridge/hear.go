@@ -148,7 +148,7 @@ func (s *state) waiting(unsure bool) int {
 func (s *state) unanswered(since time.Time) int {
 	n := 0
 	for _, q := range s.Late {
-		if q.Unsure && q.Sent.After(since) {
+		if q.Unsure && !q.Ended && q.Sent.After(since) {
 			n++
 		}
 	}

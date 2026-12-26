@@ -349,19 +349,17 @@ func TestParseTurn(t *testing.T) {
 	}
 	say := Entry{Kind: "message", Role: "assistant", Text: "pong"}
 	for name, c := range map[string]struct {
-		raw   []byte
-		text  string
-		ended bool
+		raw  []byte
+		want Turn
 	}{
-		"done":            {raw("done", asked("msg_1", "a"), say), "pong", true},
-		"done, no text":   {raw("done", asked("msg_1", "a")), "", true},
-		"still working":   {raw("working", asked("msg_1", "a"), say), "pong", false},
-		"unknown state":   {raw("", asked("msg_1", "a"), say), "pong", false},
-		"not arrived yet": {raw("done", asked("msg_0", "a"), say), "", false},
+		"done":            {raw("done", asked("msg_1", "a"), say), Turn{Text: "pong", Done: true}},
+		"done, no text":   {raw("done", asked("msg_1", "a")), Turn{Done: true}},
+		"still working":   {raw("working", asked("msg_1", "a"), say), Turn{Text: "pong", Working: true}},
+		"unknown state":   {raw("", asked("msg_1", "a"), say), Turn{Text: "pong"}},
+		"not arrived yet": {raw("done", asked("msg_0", "a"), say), Turn{}},
 	} {
-		text, ended, err := parseTurn(c.raw, "msg_1")
-		if err != nil || text != c.text || ended != c.ended {
-			t.Errorf("%s: got %q, %v, %v", name, text, ended, err)
+		if got, err := parseTurn(c.raw, "msg_1"); err != nil || got != c.want {
+			t.Errorf("%s: got %+v, %v", name, got, err)
 		}
 	}
 }

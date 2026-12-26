@@ -171,12 +171,12 @@ func (c *Client) Transcript(ctx context.Context, chat string) ([]Entry, error) {
 	return parseTranscript(raw)
 }
 
-// Turn returns what the bot said in the turn of a question, and whether that
-// turn has ended. It needs no mail, so it also works when the mailbox is gone.
-func (c *Client) Turn(ctx context.Context, chat, question string) (string, bool, error) {
+// Turn returns what the chat says about a question. It needs no mail, so it also
+// works when the mailbox is gone.
+func (c *Client) Turn(ctx context.Context, chat, question string) (Turn, error) {
 	raw, err := c.run(ctx, "transcript", "", "agent", "read", "orca_session_id:"+chat, "--limit", "100", "--json")
 	if err != nil {
-		return "", false, err
+		return Turn{}, err
 	}
 	return parseTurn(raw, question)
 }

@@ -78,7 +78,8 @@ type Bridge struct {
 	pending int
 
 	sending, posting, checking bool
-	reading                    map[string]bool
+	// noticed has the clear questions with a notice of Orca, by their Orca id.
+	noticed map[string]*look
 	// recheck makes the next mail check read old mail too. Mail can be marked
 	// as read and lost: at a restart, after a failed check, or when an answer
 	// comes before the id of its question.
@@ -119,7 +120,7 @@ func New(c Config, token string, log *slog.Logger, dry bool) (*Bridge, error) {
 	return &Bridge{
 		cfg: c, server: server, orca: orca.New(c.OrcaBin), log: log, dry: dry,
 		mailWait: 30 * time.Second, retryMin: time.Second, retryMax: time.Minute, tick: time.Second, makeWait: time.Minute, quiet: quiet, longest: longest,
-		results: make(chan func() error), dead: make(chan struct{}), reading: map[string]bool{}, reacting: map[string]bool{}, recheck: true,
+		results: make(chan func() error), dead: make(chan struct{}), noticed: map[string]*look{}, reacting: map[string]bool{}, recheck: true,
 		members: newMemberDesk(), desk: postDesk{requests: make(chan postRequest)},
 	}, nil
 }
@@ -519,6 +520,7 @@ func (b *Bridge) launch(ctx context.Context) error {
 	if !b.checking && !now.Before(b.checkAfter) && (s.Open != nil && s.Open.ID != "" || len(s.Late) > 0) {
 		b.readMail(ctx)
 	}
+	b.readChats(ctx)
 	b.launchMembers(ctx)
 	return nil
 }
@@ -754,6 +756,14 @@ func (b *Bridge) readMail(ctx context.Context) {
 				if b.store.find(t.q.ID) == nil || t.text == "" && time.Since(t.q.Sent) < time.Minute {
 					continue
 				}
+				if t.q.Ended {
+					// No mail can come to its mailbox any more.
+					b.store.settle(t.q.ID)
+					if err := b.store.save(); err != nil {
+						return err
+					}
+					continue
+				}
 				if t.q.Unsure {
 					t.text = ""
 				}
@@ -785,11 +795,11 @@ func (b *Bridge) readLost(ctx context.Context, boxes []string, lost []question) 
 		}
 	}
 	for _, q := range lost {
-		text, done, err := b.orca.Turn(ctx, q.Chat, q.ID)
+		t, err := b.orca.Turn(ctx, q.Chat, q.ID)
 		if err != nil {
 			failed = err
-		} else if done {
-			ended = append(ended, turn{q, text})
+		} else if t.Done {
+			ended = append(ended, turn{q, t.Text})
 		}
 	}
 	return mail, ended, failed
@@ -817,35 +827,94 @@ func (b *Bridge) answer(ctx context.Context, m orca.Message) error {
 		b.log.Debug("mail for no open question", "mail", m.ID)
 		return nil
 	}
-	if q.Unsure {
-		// Text that the bot wrote only in its own chat is not for the channel.
-		return b.deliver(*q, "")
-	}
-	if b.reading[q.ID] || ctx.Err() != nil {
+	// Orca sends a notice one time, at the end of the turn that got the question.
+	// When more questions come into a running turn, that is before the bot
+	// answers, and the answer follows. So a notice never closes a question.
+	switch {
+	case q.Ended:
 		return nil
+	case q.Unsure:
+		// Text that the bot wrote only in its own chat is not for the channel.
+		return b.unanswered(*q)
+	case b.noticed[q.ID] == nil:
+		b.log.Info("orca says that a turn ended with no answer", "message", q.Message, "question", q.ID)
+		b.noticed[q.ID] = &look{}
 	}
-	// The bot may have answered in its chat and not by mail.
-	open := *q
-	b.reading[open.ID] = true
-	b.start(func() func() error {
-		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		entries, err := b.orca.Transcript(rctx, open.Chat)
-		return func() error {
-			delete(b.reading, open.ID)
-			if err != nil {
-				b.mailFailed(ctx, err)
-				return nil
-			}
-			if b.store.find(open.ID) == nil {
-				return nil
-			}
-			// No text there gives an empty answer, which deliver explains.
-			text, _ := orca.TranscriptAnswer(entries, open.ID)
-			return b.deliver(open, text)
-		}
-	})
 	return nil
+}
+
+// look is the state of the looks at a chat after a notice.
+type look struct {
+	next time.Time
+	busy bool
+	// idle is true when the last look found that the chat does not work.
+	idle  bool
+	fails int
+}
+
+// readChats looks at the chat of each clear question that has a notice. The bot
+// has ended when two looks, with a pause, find that it does not work: a next
+// turn can begin between them, and an answer that is on its way arrives.
+func (b *Bridge) readChats(ctx context.Context) {
+	for id, l := range b.noticed {
+		q := b.store.find(id)
+		if q == nil {
+			delete(b.noticed, id)
+			continue
+		}
+		if l.busy || time.Now().Before(l.next) {
+			continue
+		}
+		l.busy = true
+		chat := q.Chat
+		b.start(func() func() error {
+			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			t, err := b.orca.Turn(ctx, chat, id)
+			return func() error {
+				l.busy = false
+				q := b.store.find(id)
+				if q == nil {
+					return nil // The answer came.
+				}
+				wasIdle := l.idle
+				l.idle = err == nil && !t.Working
+				if err != nil {
+					wait := b.backoff(l.fails)
+					l.fails++
+					l.next = time.Now().Add(wait)
+					b.log.Warn("a chat could not be read", "question", id, "error", err, "retry_in", wait)
+					return nil
+				}
+				l.fails, l.next = 0, time.Now().Add(5*b.tick)
+				if !l.idle || !wasIdle {
+					return nil
+				}
+				delete(b.noticed, id)
+				// The bot may have answered in its chat and not by mail.
+				if reaction(t.Text) == "" && len(split(t.Text, b.cfg.Limits.AnswerChars)) == 0 {
+					return b.unanswered(*q)
+				}
+				return b.deliver(*q, t.Text)
+			}
+		})
+	}
+}
+
+// unanswered notes that the bot ended its turn with no answer. The question
+// stays with the late ones, because an answer can still come.
+func (b *Bridge) unanswered(q question) error {
+	s := b.store
+	s.settle(q.ID)
+	q.Ended = true
+	s.Late = append(s.Late, q)
+	if q.Unsure {
+		b.log.Info("the bot stays silent", "message", q.Message, "question", q.ID)
+	} else {
+		b.log.Info("the bot ended with no answer", "message", q.Message, "question", q.ID)
+	}
+	b.tell(q, sayNothing)
+	return s.save()
 }
 
 // deliver closes a question and stores its answer in one save.
