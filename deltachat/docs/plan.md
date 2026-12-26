@@ -57,6 +57,7 @@ We never call `init_transports`. It lets the core add up to three public relays 
 ### events
 
 - `IncomingMsg` only means "look now". Its fields `chatId` and `msgId` are used in `pair` alone.
+- `ImapInboxIdle` means that the account is connected and has read its inbox. `pair` waits for it.
 - `IncomingReaction` (`chatId`, `contactId`, `msgId`, `reaction`) is the only source for the owner's reactions.
 
 The bridge ignores all other events. A lost event costs at most 30 seconds, because the bridge also reads the list by itself.
@@ -114,7 +115,7 @@ The lowest version we accept is v2.70.0. Since then the core drops unencrypted m
 ### pairing
 
 1. The operator stops the service and runs `kali-delta pair` on the Mac.
-2. It prints an invite link and a random code of 8 characters. Both are good for 10 minutes.
+2. It waits until core has read the inbox the first time (`ImapInboxIdle`), because a handshake that comes before that is lost. **[run]** Then it shows an invite link and a random code of 8 characters. Both are good for 10 minutes.
 3. The owner opens the link in Delta Chat, and sends the code as the first message.
 4. The contact that sent the right code, in a 1:1 chat, is the owner. The bridge saves this.
 5. The bridge withdraws the invite, also when the pairing failed.
@@ -243,14 +244,14 @@ All is in `~/.config/kali-delta/`, mode 0700:
 
 | path | content | secret |
 | --- | --- | --- |
-| `config.json` | the bot id, the workspace, limits | no |
+| `config.json` | the relay, the display name, the bot id; later the workspace and limits | no |
 | `state.json` | pairing, record, waiting texts | yes |
 | `accounts/` | the core's folder: private key, relay password, messages in plain text | **yes** |
 | `core/<version>/` | the pinned binary | no |
 
 Files have mode 0600. The core made its files with 0600 and its folder with 0700 under umask 077. **[run]** The bridge refuses to start when the folder is open to others.
 
-`kali-delta setup` makes the account one time, from `DCACCOUNT:cm.dctui.me`, with `bot=1`. Test accounts live in another folder.
+`kali-delta setup` makes the account one time, from `dcaccount:` and the relay of `config.json`, with `bot=1`. The relay and the names have no default. Test accounts live in another folder.
 
 **Backup.** Stop the service, copy the whole folder to an encrypted place, start it again. Never copy only the state or only the database. Do this after pairing and before each core update.
 

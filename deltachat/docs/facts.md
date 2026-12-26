@@ -195,5 +195,6 @@ Date: 2026-12-26.
 | Can an account move to another system? | Yes. Copies of stopped account folders from macOS worked on Linux, with the same keys. | E | Checked |
 | Does an update of core keep the accounts? | Accounts that v2.72.0 had used worked with v2.73.0 in the live test. | E | Checked |
 | Why did the handshake stop in two runs, with v2.72.0 and on GitHub with v2.73.0? | The other side of a new account was too fast. At the first connection of an account, core starts at the end of the inbox and never reads the mail that is there already. A request that comes before that is lost, and core does not send it again. | `src/imap/select_folder.rs:203`; E: two of two new accounts lost it when the link was used at once, and the server had one message at the first connection | Checked |
+| Is it fixed in core? | Yes, on its main branch: commit `41a4c51d3` of 2026-12-22, "fetch messages that arrived before the first SELECT of a folder". It is in no release yet. The wait below can stay after that. | upstream git | Source |
 | How to prevent it? | Show the link after the first `ImapInboxIdle` event. It came 0.8 s after the setup, and then the handshake worked. After this first time, mail that comes while the account is offline is read. | E | Checked |
 | How to repair it? | Open the same link again. The handshake was then complete after 2.2 s. | E | Checked |
