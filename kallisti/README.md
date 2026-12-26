@@ -85,7 +85,9 @@ you need go 1.27.5, a running orca, and a kallisti account for the bridge that s
 | `member` | the commands `help`, `status` and `prs`. nothing else: no question to the bot, no work, no private details |
 | each other id | nothing, and no reply |
 
-a role belongs to a registered user id. it changes only in the configuration file, and after a restart of the bridge. a name, a role on the chat server, or text in a message changes nothing. an unknown role, an id that is there two times, the id 0 or an empty list stops the start.
+**slow mode must be off in the channel when there are members.** it counts all posts of the bridge's account, so a reply to a member makes the next answer to an owner wait. when the server answers that there are too many posts (http 429), members get no replies for an hour. do not make the bridge's account a moderator to avoid slow mode: its token would get more power.
+
+a role belongs to a registered user id. it changes only in the configuration file, and after a restart of the bridge. a name, a role on the chat server, or text in a message changes nothing. an unknown role, an id or a field that is there two times, the id 0 or an empty list stops the start.
 
 ```json
 "users": [
