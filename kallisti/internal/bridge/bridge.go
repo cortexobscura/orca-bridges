@@ -101,6 +101,9 @@ type Bridge struct {
 	reacting map[string]bool
 
 	members memberDesk
+	desk    postDesk
+	// PostCommand is the command line that posts in the channel, for the bot.
+	PostCommand string
 }
 
 // New prepares a bridge. A dry run posts nothing, sends nothing to the bot,
@@ -117,7 +120,7 @@ func New(c Config, token string, log *slog.Logger, dry bool) (*Bridge, error) {
 		cfg: c, server: server, orca: orca.New(c.OrcaBin), log: log, dry: dry,
 		mailWait: 30 * time.Second, retryMin: time.Second, retryMax: time.Minute, tick: time.Second, makeWait: time.Minute, quiet: quiet, longest: longest,
 		results: make(chan func() error), dead: make(chan struct{}), reading: map[string]bool{}, reacting: map[string]bool{}, recheck: true,
-		members: newMemberDesk(),
+		members: newMemberDesk(), desk: postDesk{requests: make(chan postRequest)},
 	}, nil
 }
 
@@ -298,6 +301,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 			fatal <- err
 		}
 	}()
+	b.servePosts(ctx)
 	tick := time.NewTicker(b.tick)
 	defer tick.Stop()
 	for {
@@ -313,6 +317,8 @@ func (b *Bridge) Run(ctx context.Context) error {
 			return errors.Join(err, b.drain())
 		case m := <-messages:
 			err = b.accept(m)
+		case r := <-b.desk.requests:
+			b.acceptPost(ctx, r)
 		case apply := <-b.results:
 			b.pending--
 			err = apply()
@@ -638,6 +644,9 @@ func (b *Bridge) ask(ctx context.Context, q question) {
 func (b *Bridge) send(q question, p place) {
 	b.sending = true
 	body := questionBody(b.cfg.Channel, q, b.before(q)...)
+	if b.PostCommand != "" {
+		body = strings.Replace(body, postCommand, "`"+b.PostCommand+"`", 1)
+	}
 	b.start(func() func() error {
 		// A stop of the bridge must not cut a send in the middle.
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)

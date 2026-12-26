@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -26,6 +27,9 @@ const usage = `usage:
   kali stop      [-config <file>]   stop the bridge until the next login or start
   kali status    [-config <file>]   say what runs; exit code 1 when no bridge does
   kali plist     [-config <file>]   print the launchd file and change nothing
+  kali post      [-config <file>] [-file <text file>]
+                                    post a text in the channel, through the running bridge;
+                                    without -file it reads the text from stdin
 the default configuration of these commands is ~/.config/kali/config.json`
 
 var errNotRunning = errors.New("no bridge is running")
@@ -82,13 +86,62 @@ func serve(path string, log *slog.Logger, dry, asService bool) error {
 		return err
 	}
 	b.Service = asService
+	if b.PostCommand, err = postCommand(path); err != nil {
+		return err
+	}
 	return b.Run(ctx)
+}
+
+// postCommand is the line that runs kali post for this configuration, from any
+// folder.
+func postCommand(config string) (string, error) {
+	bin, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if config, err = filepath.Abs(config); err != nil {
+		return "", err
+	}
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	return quote(bin) + " post -config " + quote(config), nil
+}
+
+// post gives a text from a file, or from in, to the running bridge.
+func post(config, file string, in io.Reader, out io.Writer) error {
+	c, err := bridge.LoadConfig(config)
+	if err != nil {
+		return err
+	}
+	if file != "" {
+		// #nosec G304 G703 -- the caller names the file, with the caller's own rights.
+		f, err := os.Open(file)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		in = f
+	}
+	// The bridge refuses a text of this size, so a cut one is never posted.
+	text, err := io.ReadAll(io.LimitReader(in, 1<<20))
+	if err != nil {
+		return err
+	}
+	r, err := bridge.Post(c, string(text))
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "posted, message ids %v\n", r.Messages)
+	return err
 }
 
 func command(name string, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("kali "+name, flag.ContinueOnError)
 	config := fs.String("config", "", "path of the configuration file")
 	logPath := fs.String("log", "", "path of the log file, only for kali service")
+	file := new(string)
+	if name == "post" {
+		file = fs.String("file", "", "path of the text file; without it, the text comes from stdin")
+	}
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -102,6 +155,8 @@ func command(name string, args []string, out io.Writer) error {
 	switch name {
 	case "service":
 		return serveForLaunchd(a.Config, *logPath)
+	case "post":
+		return post(a.Config, *file, os.Stdin, out)
 	case "install":
 		return a.Install()
 	case "uninstall":

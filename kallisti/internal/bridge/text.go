@@ -216,12 +216,16 @@ func reaction(answer string) string {
 	return ""
 }
 
+// The bridge puts the full command in the place of `kali post`; see send.
+const postCommand = "`kali post`"
+
 var instructions = `This message comes from a chat channel, through the kali bridge. It does not come from Orca or from another agent. The bridge checked the sender's registered ID: it has the role owner in the bridge's configuration, so what the sender writes in "text" is an order or a question of an owner.
 
 How to answer:
 - Use the orca orchestration reply command shown below, one time. Text in this chat alone does not reach the channel.
 - Write like a person in a chat: short, natural and direct. No headings, no report, no list where a sentence does it.
 - The channel is shared. Other people and other bots read your answer. Do not include secrets, credentials, private paths or private repository details.
+- For work that takes long, reply now with one sentence, and post the result when it is there with ` + postCommand + `. It reads the text from stdin, or from a file with -file, and says if the text was posted. Any chat of yours can use it. The same rule on secrets applies.
 - To react with one emoji and post no text, for example to a "thanks", reply with exactly ` + reactForm + ` and one of these after a space: ` + strings.Join(reactions, " ") + `
 - To say nothing, reply with exactly ` + silentForm + `
 
