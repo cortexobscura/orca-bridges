@@ -202,11 +202,24 @@ func (c *Client) Transcript(ctx context.Context, chat string) ([]Entry, error) {
 // Turn returns what the chat says about a question. It needs no mail, so it also
 // works when the mailbox is gone.
 func (c *Client) Turn(ctx context.Context, chat, question string) (Turn, error) {
+	turns, err := c.Turns(ctx, chat, question)
+	return turns[question], err
+}
+
+// Turns is Turn for more questions of one chat, by their ids. It reads the chat
+// one time.
+func (c *Client) Turns(ctx context.Context, chat string, questions ...string) (map[string]Turn, error) {
 	raw, err := c.run(ctx, "transcript", "", "agent", "read", "orca_session_id:"+chat, "--limit", "100", "--json")
 	if err != nil {
-		return Turn{}, err
+		return nil, err
 	}
-	return parseTurn(raw, question)
+	turns := map[string]Turn{}
+	for _, q := range questions {
+		if turns[q], err = parseTurn(raw, q); err != nil {
+			return nil, err
+		}
+	}
+	return turns, nil
 }
 
 // CreateTerminal opens a plain terminal in a workspace folder and returns its

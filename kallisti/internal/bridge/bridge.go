@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -69,7 +70,7 @@ type Bridge struct {
 	store   *store
 
 	// Timing, which tests make short.
-	mailWait, retryMin, retryMax, tick, makeWait, faultWait, quiet, longest time.Duration
+	mailWait, lostWait, retryMin, retryMax, tick, makeWait, faultWait, quiet, longest time.Duration
 
 	results chan func() error
 	dead    chan struct{}
@@ -129,7 +130,7 @@ func New(c Config, token string, log *slog.Logger, dry bool) (*Bridge, error) {
 	}
 	return &Bridge{
 		cfg: c, server: server, orca: orca.New(c.OrcaBin), log: log, dry: dry,
-		mailWait: 30 * time.Second, retryMin: time.Second, retryMax: time.Minute, tick: time.Second, makeWait: time.Minute, faultWait: 2 * time.Minute, quiet: quiet, longest: longest,
+		mailWait: 30 * time.Second, lostWait: 10 * time.Second, retryMin: time.Second, retryMax: time.Minute, tick: time.Second, makeWait: time.Minute, faultWait: 2 * time.Minute, quiet: quiet, longest: longest,
 		results: make(chan func() error), dead: make(chan struct{}), noticed: map[string]*look{}, names: map[uint32]string{}, reacting: map[string]bool{}, recheck: true,
 		members: newMemberDesk(), desk: postDesk{requests: make(chan postRequest)},
 	}, nil
@@ -822,22 +823,40 @@ type turn struct {
 }
 
 // readLost looks for answers to questions whose mailbox is gone. One failure
-// does not hide the other results.
+// does not hide the other results, and one read that hangs leaves time for the
+// others. It reads each chat one time, because most questions share one.
 func (b *Bridge) readLost(ctx context.Context, boxes []string, lost []question) (mail []orca.Message, ended []turn, failed error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for _, box := range boxes {
-		old, err := b.orca.All(ctx, box)
+		one, done := context.WithTimeout(ctx, b.lostWait)
+		old, err := b.orca.All(one, box)
+		done()
 		mail = append(mail, old...)
 		if err != nil && !orca.Gone(err) {
 			failed = err
 		}
 	}
+	var chats []string
+	ids := map[string][]string{}
 	for _, q := range lost {
-		t, err := b.orca.Turn(ctx, q.Chat, q.ID)
+		if ids[q.Chat] == nil {
+			chats = append(chats, q.Chat)
+		}
+		ids[q.Chat] = append(ids[q.Chat], q.ID)
+	}
+	turns := map[string]orca.Turn{}
+	for _, chat := range chats {
+		one, done := context.WithTimeout(ctx, b.lostWait)
+		found, err := b.orca.Turns(one, chat, ids[chat]...)
+		done()
 		if err != nil {
 			failed = err
-		} else if t.Done {
+		}
+		maps.Copy(turns, found)
+	}
+	for _, q := range lost {
+		if t := turns[q.ID]; t.Done {
 			ended = append(ended, turn{q, t.Text})
 		}
 	}
