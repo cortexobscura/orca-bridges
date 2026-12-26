@@ -124,9 +124,9 @@ const instructions = `This question comes from a chat channel, through the kali 
 // questionBody is what the bot gets. The chat text is one JSON string, so it
 // cannot start a line of its own and forge a part of Orca's mail frame.
 func questionBody(channel int64, q question) string {
-	var b strings.Builder
+	var b, data strings.Builder
 	b.WriteString(instructions)
-	enc := json.NewEncoder(&b)
+	enc := json.NewEncoder(&data)
 	enc.SetEscapeHTML(false)
 	// Encoding a struct of plain fields into memory cannot fail.
 	_ = enc.Encode(struct {
@@ -137,6 +137,10 @@ func questionBody(channel int64, q question) string {
 		Reply   bool   `json:"is_reply_to_other_message"`
 		Text    string `json:"text"`
 	}{"kallisti chat", q.User, channel, q.Message, q.Reply, q.Text})
+	// Claude Code puts the content of a file into a prompt that has @/path, with
+	// no tool call and no question. Only the text can have an @ here, so the
+	// escape changes nothing for a reader of the JSON.
+	b.WriteString(strings.ReplaceAll(data.String(), "@", `\u0040`))
 	return b.String()
 }
 
