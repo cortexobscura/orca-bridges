@@ -6,58 +6,51 @@ The main idea against upstream changes: **use few calls, trust no event, and let
 
 Marks for each claim about Delta Chat:
 
-- **[run]**: checked with the official macOS arm64 binaries on 2026-12-26. The sha256 of each one matched its GitHub release.
+- **[run]**: seen in a test with the official macOS arm64 binary, or with core's own unit tests, on 2026-12-26. The details are in `facts.md`.
 - **[read]**: checked in the source. Without another name, it is `chatmail/core` v2.73.0.
-- **[assumed]**: not checked. The first milestone or an open question covers it.
-
-No live message was sent for this plan.
+- **[assumed]**: not checked.
 
 ## 1. architecture
 
-There are two processes:
-
-- `kali-delta`, the bridge, in Go. launchd or systemd starts it.
-- `deltachat-rpc-server`, the official core. It is a child of the bridge. It has the keys and the messages, and talks to the relay.
-
-The Orca CLI runs for a moment for each call, as in kali.
+There are two processes. `kali-delta` is the bridge, in Go. launchd or systemd starts it. `deltachat-rpc-server` is the official core, a child of the bridge. It has the keys and the messages, and talks to the relay. The Orca CLI runs for a moment for each call, as in kali.
 
 | package | work |
 | --- | --- |
-| `cmd/kali-delta` | the commands `run`, `setup`, `pair`, `status`, `post` and the service commands |
+| `cmd/kali-delta` | the commands `run`, `setup`, `pair`, `status` and the service commands |
 | `internal/deltachat` | starts the child, makes the rpc calls, has the contract |
 | `internal/orca` | the Orca CLI, copied from kali |
-| `internal/bridge` | the gate, the queue, the state, the texts |
+| `internal/bridge` | the gate, the queue, the state, the texts, the filter for secrets |
 | `internal/service` | the native service, copied from kali |
 
 **From the owner to the bot.** Phone, relay, core database. The bridge lists the message ids of the owner's chat and finds a new one. It reads the message and checks the sender. It saves the message in its state file, and reacts with 👀. Then it sends the text to the bot as an Orca question.
 
-**From the bot to the owner.** The bot replies to the question. The bridge reads the reply from its Orca mailbox. It cuts the text into parts and saves them in its outbox. It gives one part at a time to the core. The core encrypts and sends it, and tries again when the network is away.
+**From the bot to the owner.** The bot replies to the question. The bridge reads the reply from its Orca mailbox. It removes secrets, cuts the text into parts and saves them in its outbox. It gives one part at a time to the core. The core encrypts and sends it.
 
-One goroutine owns the state, as in kali. All others make one outside call and hand back the result.
+One goroutine owns the state, as in kali.
 
 ## 2. the rpc client
 
 ### methods
 
-Each parameter and result type of these methods is equal in the four releases. **[run]** Parameters go by position only. A call by name is refused. **[run]**
+The types of all parameters and results are equal in the four releases. Parameters go by position only. **[run]**
 
 | method | why | when a release drops it |
 | --- | --- | --- |
-| `get_system_info` | version at the start, then a sign of life | no upgrade |
 | `get_all_account_ids`, `is_configured` | find the one account | no upgrade |
 | `get_contact_encryption_info` | the key of the owner, see section 4 | no upgrade |
 | `create_chat_by_contact_id` | gives the 1:1 chat with the owner | no upgrade |
 | `start_io` | go online | no upgrade |
-| `get_message_ids` | **the source of truth for new messages** | no upgrade |
+| `get_message_ids` | **the source of truth for new messages**, and the sign of life | no upgrade |
 | `get_message` | read one message, and the state of our own | no upgrade |
 | `send_msg` | send text, as a reply | no upgrade |
+| `resend_messages` | repair an answer that the core keeps or gave up | no upgrade |
+| `get_chat_securejoin_qr_code`, `set_config_from_qr` | make and withdraw the invite link | no upgrade |
+| `maybe_network` | wake the connection after sleep | works, but can be deaf for 5 minutes |
 | `send_reaction` | 👀 and the bot's reactions | works with no reactions |
 | `get_next_event_batch` | wake up at once | works, but looks only each 30 seconds |
-| `get_connectivity` | show in `status` and the log if the relay is away | works, `status` says "unknown" |
 | `add_account`, `set_config`, `add_transport_from_qr` | setup only | the running bridge does not care |
-| `get_chat_securejoin_qr_code`, `set_config_from_qr` | make and withdraw the invite link | the running bridge does not care |
 
-"No upgrade" means: the contract check is red, and we stay on the pinned version until the code is changed. The pinned binary never changes, so nothing can go missing in a running bridge.
+"No upgrade" means: we stay on the pinned version until the code is changed. The checksum fixes the version, so nothing can go missing in a running bridge.
 
 We never call `init_transports`. It lets the core add up to three public relays by itself. **[read: configure.rs:247, autorelay.rs:24]** `add_transport_from_qr` adds only the relay that we name. **[read: qr.rs:762]**
 
@@ -66,56 +59,53 @@ We never call `init_transports`. It lets the core add up to three public relays 
 - `IncomingMsg` only means "look now". Its fields `chatId` and `msgId` are used in `pair` alone.
 - `IncomingReaction` (`chatId`, `contactId`, `msgId`, `reaction`) is the only source for the owner's reactions.
 
-The bridge ignores all other events. The core keeps 10,000 events and then drops the oldest. **[read: events.rs:30]** A lost event costs us at most 30 seconds, because the bridge also reads the list by itself.
+The bridge ignores all other events. A lost event costs at most 30 seconds, because the bridge also reads the list by itself.
 
-This also avoids `get_next_msgs` and `wait_next_msgs`. Both are deprecated since 2026-04. **[read: jsonrpc api.rs:642, 672]**
+This also avoids `get_next_msgs` and `wait_next_msgs`, which are deprecated. **[read: jsonrpc api.rs:642, 672]**
 
 ### fields
 
-- `Message`: `chatId`, `fromId`, `text`, `viewType`, `isInfo`, `isForwarded`, `downloadState`, `timestamp`, `state`, and `quote.text`. The types are equal in the four releases. **[run]**
-- `MessageData`, to send: `text`, `quotedMessageId`. Equal. **[run]**
-- `get_system_info`: `deltachat_core_version`.
+- `Message`: `chatId`, `fromId`, `text`, `viewType`, `isInfo`, `isForwarded`, `downloadState`, `timestamp`, `state`, and `quote.text`.
+- `MessageData`, to send: `text`, `quotedMessageId`.
 
-A missing required field is an error, never a zero value. The message is then not handled, and the bridge stops with a clear text. Only `quote` may be empty. Unknown fields, events and enum values are ignored.
+The types are equal in the four releases. **[run]** A missing required field is never read as a zero value: the bridge stops with a clear text. Only `quote` may be empty. Unknown fields, events and enum values are ignored.
 
-Config keys: `bot=1`, `displayname`. With `bot=1`, the core does not cut long texts that arrive. **[read: tools.rs:139]**
+Config keys: `bot=1`, `displayname`. With `bot=1`, the core does not cut long texts that arrive, and adds no chats of its own. **[run]**
 
 ### transport and limits
 
-- One JSON object for each line, on stdin and stdout. Logs go to stderr. **[read: rpc-server main.rs]**
+- One JSON object for each line, on stdin and stdout. Logs go to stderr. **[run]**
 - The server works on calls at the same time, so answers can come in another order. A waiting event call does not block others. **[run]** The client matches answers by id, and sends one message at a time.
 - Each call has a deadline of 30 seconds, except the event call.
-- One line can have at most 16 MiB. The client drops a longer line and goes on. The call for it then reaches its deadline. After three such tries the message counts as too large, and the owner is told.
+- One line can have at most 16 MiB. The client drops a longer line, and the call for it reaches its deadline.
+- **One rule for each error of `get_message`**, also a deadline: try again at the next look. When the id is gone from the list, the owner deleted the message, and the bridge skips it. After three errors it counts as handled, and the owner is told.
 - The child gets a small fixed environment, umask 077, and its own process group. Stderr goes to the log, cut to a fixed size.
 
 ### when the child dies or hangs
 
-- **It dies.** All waiting calls fail. The bridge starts it again after 1 second, then 2, up to 60. The state and the Orca side go on.
-- **It hangs.** `get_system_info` runs each 30 seconds. After two missed deadlines the bridge closes stdin, sends SIGTERM after 10 seconds, and SIGKILL after 10 more.
-- **The bridge dies.** The child sees the end of stdin and exits by itself. **[run]** So no orphan keeps the account.
-- **Two at once.** A second server on the same folder refuses to start. **[run]** The bridge then waits and tries again.
-- **Wrong checksum.** The bridge refuses to start the binary, and stops.
+- **It dies.** All waiting calls fail. The bridge starts it again after 1 second, then 2, up to 60.
+- **It hangs.** The look at the list runs each 30 seconds. After two missed deadlines the bridge stops the child.
+- **To stop it**, the bridge waits for an open `send_msg`, closes stdin, and sends SIGKILL after 10 seconds.
+- **The Mac slept.** When the clock jumped between two ticks, the bridge calls `maybe_network`. A message then came after 16 seconds, and after 312 without the call. **[run]** A connection that dies with no sleep can still cost about 5 minutes. `status` shows the time of the last message and the last delivery, because the core can say "connected" when it is not. **[run]**
+- **The bridge dies.** The child sees the end of stdin and exits by itself. **[run]**
+- **Two at once.** A second server on the same folder refuses to start. **[run]**
 
 ## 3. the contract check
 
-`internal/deltachat/contract.json` lists what section 2 names: methods with parameters and results, fields with types, events, enum values. We write it by hand.
+`internal/deltachat/contract.json` lists what section 2 names: methods with parameters and results, fields with types, events, enum values.
 
-`cmd/core-check` runs `deltachat-rpc-server --openrpc` and compares:
+One Go test runs `deltachat-rpc-server --openrpc` and compares. It is red when something of ours is gone, or when a type, the order or the number of parameters is different. It ignores the rest.
 
-- **red**: a method, field, event or enum value of ours is gone; a type, the order or the number of parameters is different.
-- **yellow**: the text of one of our methods now says "deprecated".
-- **ignored**: everything new that we do not use.
+`internal/deltachat/pin.json` has the version and one sha256 for each of the four platforms. It is built into the bridge. The bridge checks the binary against it at each start, and stops when it is another one.
 
-`internal/deltachat/pin.json` has the version and one sha256 for each of the four platforms. It is built into the bridge. The bridge checks the binary against it at each start.
-
-Two CI places use the check:
+Two CI places run the test:
 
 - Each pull request checks the pinned binary.
-- `core-watch.yml` runs each day. When there is a new release, it downloads the binary and checks the digest from GitHub. Then it runs the contract check and the tests of section 8 that need the real binary. It writes one issue for that release: green, yellow or red, the differences, and the "breaking" lines of the changelog. This job alone may write issues. It cannot write code.
+- `core-watch.yml` runs each day. When there is a new release, it downloads the binary and checks the digest from GitHub. Then it runs this test and the others of section 8 that need the real binary. It writes one issue for that release: green or red, the differences, and the "breaking" lines of the changelog. It may write issues, but no code.
 
-The schema cannot show a change in behaviour. That is why the watch job runs the real tests too.
+The watch job runs the live test too, because the schema cannot show a change in behaviour. One example: `resend_messages` takes a waiting message **[run]**, but its comment in the source says that it does not. **[read: jsonrpc api.rs:2336]**
 
-**How the pin changes.** `make pin VERSION=v2.x.y` writes the new version and digests. That is a normal pull request, and the owner merges it. Nothing updates by itself. Before the service takes a new core, the operator stops it and copies the data folder, because the database may not open in an older core. **[assumed]** We update about once a month, or at once for a security fix. The core had four releases between 15 and 21 December 2026.
+**How the pin changes.** `make pin VERSION=v2.x.y` writes the new version and digests. That is a normal pull request. Nothing updates by itself. Before the service takes a new core, the operator stops it and copies the data folder, because we found no way back to an older core. **[read: sql/migrations.rs]** We update about once a month, or at once for a security fix.
 
 The lowest version we accept is v2.70.0. Since then the core drops unencrypted messages. **[read: CHANGELOG 2.70.0]**
 
@@ -126,57 +116,57 @@ The lowest version we accept is v2.70.0. Since then the core drops unencrypted m
 1. The operator stops the service and runs `kali-delta pair` on the Mac.
 2. It prints an invite link and a random code of 8 characters. Both are good for 10 minutes.
 3. The owner opens the link in Delta Chat, and sends the code as the first message.
-4. The contact that sent the right code, in a 1:1 chat, is the owner. The bridge saves this and withdraws the link.
+4. The contact that sent the right code, in a 1:1 chat, is the owner. The bridge saves this.
+5. The bridge withdraws the invite, also when the pairing failed.
 
-The code is needed because the link alone is weak. Anyone who has the link can use it, more than once, until it is withdrawn. **[read: securejoin.rs, token.rs]** The code was only on the screen of the Mac. Five wrong codes end the pairing.
+The code is needed because the link alone is weak. Anyone who has the link can use it, more than once, until it is withdrawn. **[run]** The code was only on the screen of the Mac.
+
+**To withdraw, the bridge always makes a new link and withdraws that one.** This removes all invites of the account. A second withdrawal of the same link would open it again. **[run]** The bridge does this at the end of `pair` and at each start, so a crash in `pair` leaves no open invite.
 
 The link and the code go to the terminal only, never to the log.
 
 ### what identifies the owner
 
-The bridge saves three values:
-
-- the **contact id** of the owner in the core database;
-- the **key fingerprint** of the owner;
-- the **key fingerprint** of the bot's own account.
+The bridge saves the **contact id** of the owner in the core database, and the **key fingerprint** of the owner.
 
 **A message counts only when `fromId` is the owner's contact id, `chatId` is the 1:1 chat with that contact, and `isInfo` is false.** Name and address are never used.
 
 ### why another sender cannot fake it
 
-- The core drops a message that is not encrypted and signed. "Encrypted" means here: it also has a valid signature. **[read: receive_imf.rs:402, mimeparser.rs:997]**
-- The core finds the contact by the fingerprint of the key that made the signature, not by the address. **[read: receive_imf.rs:904-980, contact.rs:1043]** Another key gives another contact id, also with the same name and address.
-- One kind of message, for the invite handshake, may pass with no signature. It gets a contact with an empty fingerprint, so it is not the owner. **[read: receive_imf.rs:402, contact.rs:1043]**
+- The core drops a message that is not encrypted and signed. **[run]**
+- The core finds the contact by the fingerprint of the key that made the signature, not by the address. Another key with the owner's address got another contact id and another chat. **[run]**
+- Messages of the invite handshake may have no signature. The core never puts such a message in a chat. 20 forged ones, with the owner's address and public key, left nothing in the owner's chat. **[run]**
 
-So `isVerified` and `showPadlock` are not needed. Our code replaces the first, and the core itself does the work of the second.
+So `isVerified` and `showPadlock` are not needed.
 
-**One gap, and how we close it.** The contact id is a number in a local database. An earlier core update gave contacts new ids when it changed to keys. **[read: sql/migrations.rs:36, 621]** A new, empty database also starts to count again. So at each start the bridge asks for the encryption info of the saved contact, and compares both fingerprints. If one is different, it stops and asks for a new pairing. It takes only the hex blocks from that text, because the words can change.
-
-What stays: whoever has the owner's unlocked phone or key is the owner.
+**One gap, and how we close it.** The contact id is a number in a local database. An earlier core update gave contacts new ids when it changed to keys. **[read: sql/migrations.rs:36, 621]** A new, empty database also starts to count again. So at each start the bridge asks for the encryption info of the saved contact, and compares the fingerprint. If it is different, it stops and asks for a new pairing. It reads only the hex blocks of that text.
 
 ### other cases
 
 | case | what happens |
 | --- | --- |
 | a message from another person | no answer, no reaction, no question to the bot; one log line with the contact id |
-| the owner writes in a group with the bot | ignored, because the answer would go to the group |
-| an unencrypted message | the core drops it; the bridge never sees it |
+| the owner writes in a group with the bot | ignored, because the answer would go to the group **[run]** |
+| an unencrypted message | the core drops it; the bridge never sees it **[run]** |
 | a second device, or a restored backup, of the owner | same key, so nothing to do **[assumed]** |
 | the owner's address or relay changes | same key, so same contact **[read: receive_imf.rs:979]** |
 | a new account or a new key | a stranger; run `pair` again on the Mac |
 | the owner edits a message after the bridge took it | the edit is ignored |
 | a forwarded message | goes to the bot marked as "information, not an order" |
-| an image, file or voice | the text of it goes to the bot, with a note that a file was left out; with no text, the owner is told "text only" |
+| an image, file or voice | its text goes to the bot, with a note that a file was left out; with no text, the owner is told "text only" |
+| a download that is not complete after 5 minutes | the same: its text, with the note |
 
-Deletes, credentials and access changes need a confirmation in Orca. As in kali, this is a rule in the text that the bot gets. The bridge cannot enforce it.
+Deletes, credentials and access changes need a confirmation in Orca. This is a rule in the text for the bot, as in kali. The bridge cannot enforce it.
 
 ## 5. delivery
 
 ### the durable record
 
-`state.json` is written as in kali: a new file, sync, rename, sync of the folder. It has the pairing, the handled message ids, a floor, the queue, the open and late questions, and the outbox.
+`state.json` is written as in kali: a new file, sync, rename, sync of the folder. It has the pairing, the handled message ids with their `timestamp`, a floor, the queue, the open and late questions, and the outbox.
 
-New messages are the ids in the chat that are above the floor and not handled. Message ids only grow. **[read: sql/tables.sql, AUTOINCREMENT]** The code message of the pairing is the first floor. A message that is not fully downloaded waits for the next look.
+New messages are the ids in the chat that are above the floor and not handled. A late message gets a higher id, but an earlier place in the list, so the bridge always reads the whole list. **[run]** The code message of the pairing is the first floor. The floor never passes an id that is not handled. A message that is not fully downloaded waits for the next look.
+
+After a power cut, the core can give an old id to a new message. So after a start and after an event, the bridge compares the `timestamp` of a handled id too. Another time means a new message. An edit does not change it. **[read: chat.rs:2801]**
 
 ### a crash at each step
 
@@ -188,36 +178,46 @@ New messages are the ids in the chat that are above the floor and not handled. M
 | while the bot works | the bridge also reads old mail and the chat, and finds the answer |
 | after the answer is saved, before `send_msg` | it is in the outbox, and is sent |
 | during `send_msg` | see below |
-| after `send_msg` | the core has it in its own queue and sends it |
+| after `send_msg` | the core has it; the bridge calls `resend_messages` when it still waits |
 
-`send_msg` takes no id of ours, so a second call would send a second message. Before each call, the bridge saves the highest message id of the chat. After a crash it looks for its own message (`fromId` 1) with the same text above that id. If it is there, it was sent. If not, it is sent now.
+`send_msg` takes no id of ours, so a second call would send a second message. Before each call, the bridge saves the highest message id of the chat. After a crash it looks for its own message (`fromId` 1) with the same text above that id. If it is there, it was given to the core. If not, it is sent now. This was right in 3,901 of 3,901 tests. **[run]**
 
-The outbox keeps an item until its `state` is 26 or 28 (delivered or read). 24 means failed. The core gives up after about six tries on a working connection. **[read: smtp.rs:489]** Then the bridge logs an error and tries one more time after 10 minutes. This item can arrive two times. That is better than a lost answer.
+A `send_msg` that reaches its deadline can still finish later. So the bridge first stops the child, and then looks.
 
-Two small gaps stay. A power cut can lose the last write of the core, because it syncs less often than we do. **[read: sql.rs:765]** The check of `state` finds this. And a crash of the core between two of its own writes can leave a message that never goes out. `status` shows an item that waits for more than 10 minutes.
+**Given to the core is not sent.** About 8% of these stops left a message at `state` 20 with no send job, also with a normal end of stdin. The core never repairs this. **[run]** So:
+
+- `state` 26 or more: the relay has it. The item leaves the outbox. It does not prove that the owner has it.
+- `state` 20 after a start: the bridge calls `resend_messages` one time for this start. The message keeps its Message-ID, so the owner sees one copy. **[run]**
+- `state` 24: the core gave up, after six failed tries or a hard error. **[read: smtp.rs:311, 489]** The bridge calls `resend_messages` each 30 minutes for one day. Then it tells the operator in the log and in `status`.
+- The id is known, but the message is gone: a disappearing timer removed it. It counts as given to the core, and is not sent again. **[run]**
+
+**Known gaps:**
+
+- A power cut can take the last writes of the core, because it syncs less often than we do. **[read: sql.rs:765]** The core deletes a message from the relay after the download, so a message of the last seconds can be lost.
+- A crash in `send_msg`, in a chat with a disappearing timer, can give a double answer when the time is over before the look.
 
 ### when something is down
 
-- **The bridge or the Mac is down.** The relay keeps messages for 30 days, says its own info page. **[read: cm.dctui.me/info.html, 2026-12-26]** After the start, messages up to 24 hours old go to the bot as one bundle, with their times. For older ones the owner is told to send them again. Nothing is dropped in silence.
+- **The bridge or the Mac is down.** The relay keeps messages for 30 days, says its info page. After the start, messages up to 24 hours old go to the bot as one bundle, with their times. For older ones the owner is told to send them again.
 - **Orca is down.** As in kali: the owner is told one time, the messages wait, and then they go as one bundle.
-- **The relay is down.** The core tries again by itself. **[read: scheduler.rs:648]**
+- **The network is away.** The core waits and sends later. **[run]** When the relay answers with errors, `state` 24 comes after 10 to 32 minutes, and the rule above helps. **[read: scheduler.rs:652]**
 
 ### double answers
 
 - One question is open at a time. Each Orca question id is answered one time, and then removed in the same write that fills the outbox.
 - A late answer counts for one day.
-- A lock on the state file and the core's own lock stop a second bridge on one Mac. Nothing stops a copy on a second Mac. The move in section 7 covers that.
+- A lock on the state file and the core's own lock stop a second bridge on one Mac. Section 7 covers a second Mac.
 
 ### long answers and limits
 
-- An app cuts a text for display after 38 lines of 100 characters. **[read: constants.rs:132, tools.rs:79]** So a part has at most 3,000 characters and 30 such lines.
-- An answer has at most 5 parts. Then comes a note that it was cut. The first part is the reply to the question.
-- The relay software allows 60 messages a minute and 10 at once by default. A reaction is also a message. **[read: chatmail/relay 51f049c, config.py:31]** The values on cm.dctui.me are **[assumed]** to be the same.
-- The bridge sends at most one message each 2 seconds. Over the limit the relay says "450", and the core tries again. **[read: chatmail/filtermail, outbound.rs:76]**
+- An app cuts a text for display after 38 lines of 100 characters. **[run]** So a part has at most 3,000 characters and 30 such lines.
+- An answer has at most 5 parts. Then comes a note that it was cut.
+- The relay software allows 60 messages a minute and 10 at once by default. A reaction is also a message. **[read: chatmail/relay 51f049c, config.py:31]** We take the same values for cm.dctui.me. **[assumed]**
+- The bridge sends at most one message each 2 seconds, and no read receipts.
 
 ## 6. what comes from kali
 
-We copy from kali, and the commit message says so.
+We copy from a version of kali that has the fixes for outages and deadlines.
 
 | from kali | what we do |
 | --- | --- |
@@ -226,17 +226,16 @@ We copy from kali, and the commit message says so.
 | `internal/bridge/offline.go` | copy; one owner, no names |
 | `internal/bridge/bridge.go` | copy the loop, the target, the mail and the late answers; replace the server calls |
 | `internal/bridge/config.go` | copy the strict reader; new, smaller fields |
-| `internal/bridge/text.go` | copy the JSON body, the `@` escape, `KALI_SILENT` and `KALI_REACT`; new instructions for a private chat; new limits for parts |
-| `internal/bridge/post.go` | copy, as `kali-delta post` |
+| `internal/bridge/text.go` | copy the JSON body, the `@` escape, `KALI_SILENT`, `KALI_REACT` and `redact`; new instructions for a private chat; new limits for parts |
 | `internal/service/*` | copy; new label; add a systemd user unit for Linux |
-| the test files of these | copy, with a fake Delta Chat side |
+| the test files of these, with `secret_test.go` | copy, with a fake Delta Chat side |
 | `Makefile`, `.github/workflows/check.yml`, `release.yml` | copy; `release.yml` stays disabled |
 
-**Left out:** `internal/kallisti`, `internal/github`, `members.go`, most of `hear.go` (mentions, names, unaddressed messages), `cmd/orca-probe`, and the filter for calls to the whole channel. From `hear.go` we keep only the short wait that joins messages sent close together.
+**Left out:** `internal/kallisti`, `internal/github`, `members.go`, `hear.go`, `post.go`, `cmd/orca-probe`, and the filter for calls to the whole channel.
 
-**The token filter** is still in work in kali. We copy it when it is merged there. It does not block us, because this chat is private and encrypted. The bot is still told to send no secrets.
+**The filter for secrets** comes with the first answer of the bot. `redact` runs before a text is cut, so no secret is in two parts. It finds only secrets with a fixed form, and the bot is still told to send none.
 
-The bridge uses the same bot as kali, but its own chat and its own mailbox terminal in Orca. The two bridges share nothing.
+The bridge uses the same bot as kali, but its own chat and its own mailbox terminal in Orca.
 
 ## 7. accounts and data
 
@@ -251,20 +250,20 @@ All is in `~/.config/kali-delta/`, mode 0700:
 
 Files have mode 0600. The core made its files with 0600 and its folder with 0700 under umask 077. **[run]** The bridge refuses to start when the folder is open to others.
 
-`kali-delta setup` makes the account one time, from `DCACCOUNT:cm.dctui.me`, with `bot=1`. The test accounts live in another folder and never in this one.
+`kali-delta setup` makes the account one time, from `DCACCOUNT:cm.dctui.me`, with `bot=1`. Test accounts live in another folder.
 
-**Backup.** Stop the service, copy the whole folder to an encrypted place, start it again. The state and the database belong together, so we never copy only one. A copy of the files needs no rpc call. Do this after pairing and before each core update.
+**Backup.** Stop the service, copy the whole folder to an encrypted place, start it again. Never copy only the state or only the database. Do this after pairing and before each core update.
 
-**Move to another Mac.** Stop and uninstall the service on the old Mac. Copy the folder. Rename it on the old Mac, so that it cannot start there. Install on the new Mac, and set the new Orca workspace. No new pairing is needed. Two running copies would both answer.
+**Move to another Mac.** Uninstall the service on the old Mac. Copy the folder, and rename the old one, so that it cannot start there. Install on the new Mac, and set the new Orca workspace. No new pairing is needed. The ids stay the same in a copied folder. **[run]** Two running copies would split the messages. **[assumed]**
 
-**Unused accounts.** The relay software deletes an account with no login for 90 days by default. **[read: chatmail/relay 51f049c, config.py:37]** A bridge that is off for longer can lose its account.
+**Unused accounts.** The relay software deletes an account with no login for 90 days by default. **[read: chatmail/relay 51f049c, config.py:37]**
 
 ## 8. tests
 
-1. **Fake rpc server.** A small Go program on stdin and stdout. It can answer in another order, answer late, send a line that is too long, hang, die, and drop a field. It runs all rows of the crash table. It runs in each pull request.
-2. **Real binary, no network.** Start, version, contract, errors, lock, end of stdin, file modes. It runs in each pull request, on Linux. The macOS binary is checked by hand before a pin change.
-3. **Real binary with the relay.** Two new test accounts for each run: one is the bot, one plays the owner with `secure_join`. Pair, text, reply, reaction, a stranger, and a kill of the child and of the bridge. It runs in `core-watch.yml` and by hand with `make live`, never in a normal pull request. It has no stored password.
-4. **Interop with the owner's own client.** A list of about ten steps in `docs/interop.md`, done by hand by the owner: pair, text, long answer, reply, both ways of a reaction, an edit, a second device. We write down the client and its version. We do it before the first real use, and again when a core update is yellow or changes one of these paths.
+1. **Fake rpc server.** A small Go program on stdin and stdout. It can answer in another order, answer late, send a line that is too long, hang, die, drop a field, and lose a message. It runs all rows of the crash table and each rule for `state`. It runs in each pull request.
+2. **Real binary, no network.** Start, version, contract, errors, lock, end of stdin, file modes. It runs in each pull request, on Linux. We run it by hand on macOS before a pin change.
+3. **Real binary with the relay.** Two new test accounts for each run: one is the bot, one plays the owner with `secure_join`. Pair, text, reply, reaction, a stranger, `resend_messages`, and a kill of the child and of the bridge. It runs in `core-watch.yml` and by hand with `make live`, never in a normal pull request.
+4. **Interop with the owner's own client.** A list of about ten steps in `docs/interop.md`, done by hand by the owner: pair, text, long answer, reply, both ways of a reaction, an edit, a second device. We do it before the first real use, and again when a core update changes one of these paths.
 
 CI jobs as in kali: `build`, `test`, `lint`, `gosec`, `vuln`. New: `contract` (test 2) and `core-watch`.
 
@@ -272,47 +271,36 @@ CI jobs as in kali: `build`, `test`, `lint`, `gosec`, `vuln`. New: `contract` (t
 
 Each one is a small pull request. The owner merges it.
 
-1. **Prove the path.** The pin, the small client, and `cmd/delta-probe`. *Done means:* on cm.dctui.me, a test account pairs by link and code. A third account with the same name is ignored. Three messages sent while the child was killed arrive one time each. Text, reply and reaction arrive in the owner's real client. The result is in `docs/design.md`. **If the contact id or the list does not work as sections 4 and 5 say, we stop and change the plan.**
-2. **Contract and CI.** `contract.json`, `core-check`, the CI jobs, `core-watch.yml`. *Done means:* v2.73.0 is green, and a contract with a removed field such as `showPadlock` is red. The watch job wrote one issue in a test run.
-3. **Orca code.** Copy `internal/orca` and its tests. *Done means:* the tests pass, and a diff to kali shows only the module path.
-4. **Setup and pair.** The config, `setup`, `pair`, `status`, the check of the fingerprints. *Done means:* tests cover a wrong code, a late code, a stranger, a changed key and a new database.
-5. **Record and gate.** The state file and the list of new messages, with no bot yet. *Done means:* each crash row before the question passes with the fake server.
-6. **Question and answer.** The loop with Orca, the outbox, the parts, the 👀. *Done means:* all crash rows pass, and one real question gets one real answer.
-7. **Outages.** Orca away, child away, late messages, `kali-delta post`. *Done means:* each case of "when something is down" has a test.
-8. **Service.** launchd, systemd, the log, backup and move. *Done means:* it starts at login on macOS, and a reboot in the middle of a question loses nothing.
-9. **Interop and first real use.** *Done means:* the owner finished the list of test 4, and the bridge ran for one week with no lost and no double message.
+1. **Prove the path.** The pin, the small client, and `cmd/delta-probe`. *Done means:* on cm.dctui.me, a test account pairs by link and code. A third account with the same name is ignored. Three messages sent while the child was killed arrive one time each. An answer that a kill left at `state` 20 arrives one time after `resend_messages`. Text, reply and reaction arrive in the owner's real client. The result is in `docs/facts.md`. **If this does not work as sections 4 and 5 say, we stop and change the plan.**
+2. **Contract and CI.** `contract.json`, its test, the CI jobs, `core-watch.yml`. *Done means:* v2.73.0 is green, and a contract with a removed field such as `showPadlock` is red. The watch job wrote one issue in a test run.
+3. **Setup and pair.** The config, `setup`, `pair`, `status`, the check of the fingerprint. *Done means:* tests cover a wrong code, a late code, a stranger, a changed key, a new database, and a crash in `pair` that leaves no open invite.
+4. **The full loop.** `internal/orca`, the state file, the gate, the queue, the outbox, `redact`, outages and late answers. It can be some pull requests, but the first bot answer comes with `redact`. *Done means:* each crash row, each rule for `state` and each case of "when something is down" has a test. The tests of `redact` pass. One real question gets one real answer.
+5. **Service and first use.** launchd, systemd, the log, backup and move, the list of test 4. *Done means:* it starts at login on macOS. A normal restart in the middle of a question loses nothing. A power cut loses only what section 5 names. The bridge ran for one week with no lost or double message.
 
-After that: the token filter, files and images, voice, groups.
+After that: files and images, voice, groups. Also a `post` command, when the owner misses it.
 
 ## 10. risks, alternatives, open questions
 
 ### risks
 
-- **A change in behaviour with the same schema.** The real tests in the watch job are the answer. They cannot find everything.
-- **A core update that changes contact ids.** The start check finds it. The cost is a new pairing.
-- **An old pin.** A new client of the owner may stop working with an old core. The daily issue keeps us from falling far behind.
-- **The bot has the owner's tools.** A stolen, unlocked phone can give orders to it. The confirmation in Orca limits the worst.
-- **One relay.** If cm.dctui.me is away, the chat is away. This is a choice: more relays mean more places that see who writes to whom.
-- **The relay does not check all incoming mail for encryption**, says its info page. The core does, so we do not depend on the relay.
+- **A change in behaviour with the same schema.** The live test finds some of them. It cannot test that the core drops unsigned messages, because the relay refuses them first. **[run]** So a person reads the changes near `receive_imf.rs:402` at each update.
+- **An old pin.** A new client of the owner may stop working with an old core.
+- **The bot has the owner's tools.** Whoever has the owner's unlocked phone or key is the owner. The confirmation in Orca limits the worst.
+- **One relay.** If cm.dctui.me is away, the chat is away. More relays would mean more places that see who writes to whom.
 
 ### rejected
 
 | alternative | why not |
 | --- | --- |
 | a Go or Python library for Delta Chat | it changes with each upstream change; the loop in `rpc-client-go` ignores the error of `StartIo` and ends with no error when the event stream fails **[read: v2/deltachat/bot.go:71, 90, at 4fdaae6]** |
-| `get_next_msgs` and `last_msg_id` | deprecated; a second record beside ours |
 | events as the source of truth | they are lost at a crash or an overflow |
 | the owner's address in the config | an address is not a proof |
-| pairing by link alone | the first one with the link wins |
 | code made from the OpenRPC file | hundreds of types for 17 calls; each release would change it |
-| automatic core updates | this is how the earlier bot broke |
-| `export_backup` of the core | one more call, and it does not have our state |
 
 ### open questions for the owner
 
-1. **Is a short code after the invite link fine?** It is one more step at pairing. *Recommendation: yes.*
+1. **Is a short code after the invite link fine?** *Recommendation: yes.*
 2. **What does your reaction on a message of the bot do?** *Recommendation:* the bot gets it as information with your next message. It starts no work, and it is never a "yes". The bridge can miss a reaction while it is down.
-3. **Which client do you use, and on which core version?** We need it for milestones 1 and 9. *Recommendation:* name one client as the one we test.
-4. **How old may a message be and still start work?** *Recommendation:* 24 hours. kali has 10 minutes, but a private chat is not a busy channel.
-5. **What are the send limits of cm.dctui.me, and may GitHub's machines make test accounts there each day?** *Recommendation:* keep the default limits, and allow it. If not, test 3 runs only by hand on your Mac.
-6. **Do you want read receipts?** *Recommendation:* no. The 👀 already says that the bridge has the message, and this saves one more method.
+3. **Which client do you use, and on which core version?** We need it for milestones 1 and 5. *Recommendation:* name one client as the one we test.
+4. **How old may a message be and still start work?** *Recommendation:* 24 hours. kali has 10 minutes.
+5. **May GitHub's machines make test accounts on cm.dctui.me each day?** *Recommendation:* yes. If not, test 3 runs only by hand on your Mac.
