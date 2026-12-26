@@ -2,7 +2,7 @@
 
 a go bridge between a kallisti chat user and an orca bot.
 
-a user writes `@kali <question>` or `kali, <question>` in one channel, or replies to a message from `kali`. the bridge gives an owner's question to the bot, and posts the bot's answer as a reply. a member gets a few fixed commands that the bridge answers itself. only registered user ids in the configuration get an answer, each with its role.
+a user writes `@kali <question>` or `kali <question>` in one channel, or replies to a message from `kali`. the bridge gives an owner's question to the bot, and posts the bot's answer as a reply. a member gets a few fixed commands that the bridge answers itself. only registered user ids in the configuration get an answer, each with its role.
 
 status: first version. it can run by hand, or start by itself at login. [docs/design.md](docs/design.md) has the reasons, the test results and the security design.
 
@@ -153,14 +153,15 @@ the log is `~/Library/Logs/kali/kali.log`. at 1 mib it moves to `kali.log.1`, an
 a message from an owner is a question, and one from a member can be a command, when one of these is true:
 
 1. **mention:** it has `@kali`, not in a quote or in code.
-2. **name:** it starts with `kali`, then a comma or a colon, then a space and more text. one greeting can come first: `hey`, `hi`, `hello`, `ok` or `okay`. quoted lines (`>`) at the start are skipped.
+2. **name:** its first word is `kali`, and a space, a comma or a colon and more text follow. one greeting can come first: `hey`, `hi`, `hello`, `ok` or `okay`. quoted lines (`>`) at the start are skipped.
 3. **reply:** it is a reply to a message that this bridge posted, and it has text.
 
 | message | question? |
 |---|---|
-| `kali, what is the status?`, `hey kali: status` | yes |
-| `i asked kali yesterday`, `kali is down`, `status, kali?` | no |
-| `kallisti, status`, `reminderbot, status` | no |
+| `kali what is the status?`, `Kali, status`, `hey kali: status` | yes |
+| `kali is slow today` | yes: fixed rules cannot tell it from a question |
+| `i asked kali yesterday`, `status, kali?`, `kali` | no |
+| `kali's answer was wrong`, `kallisti is down`, `kali-bridge is down` | no |
 | `> kali, status`, `"kali, status"`, `` `kali, status` `` | no |
 | a reply to `kali`: `and the other one?` | yes |
 | a reply to `kali`: `@reminderbot what do you think?` | no |

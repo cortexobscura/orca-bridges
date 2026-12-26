@@ -100,12 +100,13 @@ func opening(text string) string {
 	return text[len(greeting.FindString(text)):]
 }
 
-// startsWithName reports whether open starts with name, then a comma or a
-// colon, then a space and more text.
+// startsWithName reports whether the first word of open is name, with a space,
+// a comma or a colon after it, and then more text with a letter or a number.
 func startsWithName(open, name string) bool {
 	r, n := []rune(open), utf8.RuneCountInString(name)
-	return len(r) > n+2 && strings.EqualFold(string(r[:n]), name) &&
-		(r[n] == ',' || r[n] == ':') && unicode.IsSpace(r[n+1])
+	return len(r) > n && strings.EqualFold(string(r[:n]), name) &&
+		(r[n] == ',' || r[n] == ':' || unicode.IsSpace(r[n])) &&
+		slices.ContainsFunc(r[n:], func(c rune) bool { return unicode.IsLetter(c) || unicode.IsNumber(c) })
 }
 
 // direct returns how a message with no mention of the bridge speaks to it:

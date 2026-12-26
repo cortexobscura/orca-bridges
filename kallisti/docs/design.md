@@ -171,7 +171,7 @@ the bot runs as the owner. orca tells it that the question comes from "your owne
 fixed rules and no model. `direct_address` in the config turns rules 2 and 3 off. the examples are in the readme.
 
 1. **mention.** `@kali`, not in a quote or in code.
-2. **name.** skip blockquote lines at the start, then one greeting (`hey`, `hi`, `hello`, `ok`, `okay`, with an optional comma). what follows must be the configured username in any case, then `,` or `:`, then white space and more text. so a name later in the text, a longer word, and a name in quotes or code do not count.
+2. **name.** skip blockquote lines at the start, then one greeting (`hey`, `hi`, `hello`, `ok`, `okay`, with an optional comma). what follows must be the configured username in any case, then white space, `,` or `:`, and then text with a letter or a number. so a name later in the text, a longer word (`kallisti`, `kali-bridge`, `kali_x`), a possessive (`kali's`), the name alone, and a name in quotes or code do not count.
 3. **reply.** `reply.id` is in the list of ids that the bridge itself posted, and the message has text.
 
 rules 2 and 3 do not apply when the text starts with `@` and another name, after the same blockquote lines and greeting.
@@ -179,7 +179,8 @@ rules 2 and 3 do not apply when the text starts with `@` and another name, after
 - **evidence for a reply.** the server sends `reply` with an id, an author name and the start of the text, and no author id. **[read]**, kallisti `811bcaf`, `wireQuote` in `server/internal/sidecar/hub.go`. the name is no proof, so the bridge does not decode it. the bridge keeps the id from the server's answer to each of its own posts in its state file, the newest 1000. the server never gives a message id two times **[read]**, and the state belongs to one server and channel. a repeated post with the same nonce returns the same id, so a post with a lost answer is found too.
 - **the limits of this.** posts from before this version, and posts that another program made with the same account, are not in the list. a reply to them needs a mention.
 - **on by default.** the rules give access to no new person: each trigger is a deliberate act of an allowed user, with the same limits. without them, a reply to an answer is lost with no sign.
-- **known gaps.** a list that starts with the name (`kali, bob and i were there`) counts. a reply to `kali` that names another account only later in the text, or with no `@`, counts too.
+- **a statement that starts with the name counts.** examples: `kali is slow today`, `kali, bob and i were there`. this is accepted. the first version needed a comma or a colon after the name, and in the live test people did not type it, so real questions were lost. a list of words such as `is` does not help: `kali is the build green?` is a question. only a user with a role can cause such an answer, and it counts for the rate limit. a member gets the list of commands for it.
+- **known gap.** a reply to `kali` that names another account only later in the text, or with no `@`, counts too.
 - the same rules hold for members. the ids of replies to members have their own list, so that members cannot push out the ids of answers to an owner.
 - the question is the text as typed, with the name. only a mention is removed.
 
