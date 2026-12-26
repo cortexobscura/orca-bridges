@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -63,6 +64,8 @@ func (c *Client) run(ctx context.Context, name, stdin string, args ...string) ([
 	cmd.Env = c.Env
 	cmd.Dir = "/"
 	cmd.WaitDelay = 5 * time.Second
+	// Ctrl-C in the operator's terminal must not reach a send in the middle.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
