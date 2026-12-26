@@ -153,10 +153,10 @@ func refuse(c Config, m kallisti.Message) string {
 		return "not verified"
 	case m.AuthorID == nil:
 		return "no author id"
-	case !c.allowed(*m.AuthorID):
+	case c.role(*m.AuthorID) == roleNone:
 		return "not allowed"
 	case m.Bot || m.Webhook != 0:
-		// Second to the allowlist: a bot that signs in with a password has no mark.
+		// Second to the list of users: a bot that signs in with a password has no mark.
 		return "posted by a program"
 	case m.Edited != 0:
 		return "edited"
@@ -183,15 +183,17 @@ func questionBody(channel int64, q question) string {
 	b.WriteString(instructions)
 	enc := json.NewEncoder(&data)
 	enc.SetEscapeHTML(false)
+	// Only an owner's question comes here; see launch.
 	// Encoding a struct of plain fields into memory cannot fail.
 	_ = enc.Encode(struct {
 		Source  string `json:"source"`
+		Role    Role   `json:"role"`
 		User    uint32 `json:"verified_user_id"`
 		Channel int64  `json:"channel_id"`
 		Message int64  `json:"message_id"`
 		Reply   bool   `json:"is_reply_to_other_message"`
 		Text    string `json:"text"`
-	}{"kallisti chat", q.User, channel, q.Message, q.Reply, q.Text})
+	}{"kallisti chat", roleOwner, q.User, channel, q.Message, q.Reply, q.Text})
 	// Claude Code puts the content of a file into a prompt that has @/path, with
 	// no tool call and no question. Only the text can have an @ here, so the
 	// escape changes nothing for a reader of the JSON.

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cortexobscura/kali/internal/github"
 	"github.com/cortexobscura/kali/internal/kallisti"
 	"github.com/cortexobscura/kali/internal/orca"
 )
@@ -22,14 +23,19 @@ import (
 // Config is the whole configuration. It names the token file and never holds
 // the token.
 type Config struct {
-	Server    string   `json:"server"`
-	TokenFile string   `json:"token_file"`
-	Username  string   `json:"username"`
-	Channel   int64    `json:"channel_id"`
-	Allowed   []uint32 `json:"allowed_user_ids"`
-	Bot       string   `json:"bot_id"`
-	Chat      string   `json:"chat_id"`
-	Terminal  string   `json:"mailbox_terminal"`
+	Server    string `json:"server"`
+	TokenFile string `json:"token_file"`
+	Username  string `json:"username"`
+	Channel   int64  `json:"channel_id"`
+	// Users gives each registered id its role. Allowed is the older form, in
+	// which each id is an owner. A configuration has one of the two.
+	Users   []User   `json:"users"`
+	Allowed []uint32 `json:"allowed_user_ids"`
+	// Repositories are the public ones that members can ask about.
+	Repositories []string `json:"public_repositories"`
+	Bot          string   `json:"bot_id"`
+	Chat         string   `json:"chat_id"`
+	Terminal     string   `json:"mailbox_terminal"`
 	// Workspace is a folder that Orca has as a workspace. With it, the bridge
 	// makes a new mailbox terminal when the old one is gone.
 	Workspace string `json:"mailbox_workspace"`
@@ -40,6 +46,25 @@ type Config struct {
 	Limits Limits `json:"limits"`
 }
 
+// Role decides what a user can do. It comes from the configuration only.
+type Role string
+
+const (
+	roleNone Role = "none"
+	// An owner's questions go to the bot.
+	roleOwner Role = "owner"
+	// A member gets the fixed commands of the bridge.
+	roleMember Role = "member"
+)
+
+// User is a registered user id with its role.
+type User struct {
+	ID   uint32 `json:"id"`
+	Role Role   `json:"role"`
+}
+
+const maxRepositories = 5
+
 // Limits bound what chat users can cause.
 type Limits struct {
 	QuestionChars int `json:"question_chars"`
@@ -49,6 +74,9 @@ type Limits struct {
 	AnswerSeconds int `json:"answer_wait_seconds"`
 	AnswerChars   int `json:"answer_chars"`
 	MissedSeconds int `json:"missed_message_seconds"`
+	// The limits above are for owners, and these for members.
+	MemberPerMinute int `json:"member_commands_per_minute"`
+	MemberPerHour   int `json:"member_commands_per_hour"`
 }
 
 func (l Limits) answerWait() time.Duration { return time.Duration(l.AnswerSeconds) * time.Second }
@@ -62,6 +90,7 @@ func defaults() Config {
 		Limits: Limits{
 			QuestionChars: kallisti.MaxText, PerMinute: 6, PerHour: 60, Queue: 4,
 			AnswerSeconds: 600, AnswerChars: 6000, MissedSeconds: 600,
+			MemberPerMinute: 4, MemberPerHour: 30,
 		},
 	}
 }
@@ -119,16 +148,11 @@ func (c Config) Validate() error {
 	if c.Channel <= 0 {
 		return errors.New("config: set channel_id")
 	}
-	if len(c.Allowed) == 0 {
-		return errors.New("config: allowed_user_ids is empty, so nobody may ask")
+	if err := c.checkUsers(); err != nil {
+		return err
 	}
-	seen := map[uint32]bool{}
-	for _, id := range c.Allowed {
-		// 0 is the example's placeholder, and the server's superuser.
-		if id == 0 || seen[id] {
-			return errors.New("config: allowed_user_ids must be different registered ids, not 0")
-		}
-		seen[id] = true
+	if err := c.checkRepositories(); err != nil {
+		return err
 	}
 	if !orca.ValidID(c.Bot) {
 		return errors.New("config: bot_id must be the bot's id, without bot:")
@@ -158,6 +182,8 @@ func (c Config) Validate() error {
 		{"answer_wait_seconds", c.Limits.AnswerSeconds, 10, 7200},
 		{"answer_chars", c.Limits.AnswerChars, 100, 20000},
 		{"missed_message_seconds", c.Limits.MissedSeconds, 10, 3600},
+		{"member_commands_per_minute", c.Limits.MemberPerMinute, 1, 10},
+		{"member_commands_per_hour", c.Limits.MemberPerHour, 1, 60},
 	} {
 		if l.value < l.lo || l.value > l.top {
 			return fmt.Errorf("config: limits.%s must be from %d to %d", l.name, l.lo, l.top)
@@ -166,7 +192,75 @@ func (c Config) Validate() error {
 	return nil
 }
 
-func (c Config) allowed(id uint32) bool { return slices.Contains(c.Allowed, id) }
+func (c Config) checkUsers() error {
+	if c.Users != nil && c.Allowed != nil {
+		return errors.New(`config: set users or allowed_user_ids, not both; move each allowed id to users as {"id": <id>, "role": "owner"}`)
+	}
+	if len(c.Users)+len(c.Allowed) == 0 {
+		return errors.New("config: users (or allowed_user_ids) is empty, so nobody may ask")
+	}
+	seen := map[uint32]bool{}
+	for _, id := range c.Allowed {
+		// 0 is the example's placeholder, and the server's superuser.
+		if id == 0 || seen[id] {
+			return errors.New("config: allowed_user_ids must be different registered ids, not 0")
+		}
+		seen[id] = true
+	}
+	for _, u := range c.Users {
+		if u.ID == 0 || seen[u.ID] {
+			return errors.New("config: users must have different registered ids, not 0")
+		}
+		seen[u.ID] = true
+		if u.Role != roleOwner && u.Role != roleMember {
+			return fmt.Errorf("config: the role of user %d must be owner or member", u.ID)
+		}
+	}
+	return nil
+}
+
+func (c Config) checkRepositories() error {
+	if len(c.Repositories) > maxRepositories {
+		return fmt.Errorf("config: public_repositories can have %d entries", maxRepositories)
+	}
+	seen := map[string]bool{}
+	for _, r := range c.Repositories {
+		name := strings.ToLower(r)
+		if !github.ValidRepository(r) || seen[name] {
+			return errors.New("config: public_repositories must be different names such as owner/name")
+		}
+		seen[name] = true
+	}
+	return nil
+}
+
+// role returns what an id may do. Each id that is not in the configuration has
+// no role.
+func (c Config) role(id uint32) Role {
+	if slices.Contains(c.Allowed, id) {
+		return roleOwner
+	}
+	for _, u := range c.Users {
+		if u.ID == id {
+			return u.Role
+		}
+	}
+	return roleNone
+}
+
+// count returns how many users have a role.
+func (c Config) count(r Role) int {
+	n := 0
+	for _, u := range c.Users {
+		if u.Role == r {
+			n++
+		}
+	}
+	if r == roleOwner {
+		n += len(c.Allowed)
+	}
+	return n
+}
 
 var tokenForm = regexp.MustCompile(`^kallisti_pat_[A-Za-z0-9_-]{8,512}$`)
 

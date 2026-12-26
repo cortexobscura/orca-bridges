@@ -78,6 +78,8 @@ type Bridge struct {
 	deadBox               string
 	postFails, checkFails int
 	lastRefusal           time.Time
+
+	members memberDesk
 }
 
 // New prepares a bridge. A dry run posts nothing, sends nothing to the bot,
@@ -94,6 +96,7 @@ func New(c Config, token string, log *slog.Logger, dry bool) (*Bridge, error) {
 		cfg: c, server: server, orca: orca.New(c.OrcaBin), log: log, dry: dry,
 		mailWait: 30 * time.Second, retryMin: time.Second, retryMax: time.Minute, tick: time.Second, makeWait: time.Minute,
 		results: make(chan func() error), dead: make(chan struct{}), reading: map[string]bool{}, recheck: true,
+		members: newMemberDesk(),
 	}, nil
 }
 
@@ -263,7 +266,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 			return err
 		}
 	}
-	b.log.Info("bridge started", "channel", b.cfg.Channel, "allowed", len(b.cfg.Allowed), "dry_run", b.dry)
+	b.log.Info("bridge started", "channel", b.cfg.Channel, "owners", b.cfg.count(roleOwner), "members", b.cfg.count(roleMember), "dry_run", b.dry)
 
 	messages := make(chan kallisti.Message)
 	fatal := make(chan error, 1)
@@ -410,26 +413,38 @@ func (b *Bridge) catchUp(ctx context.Context, pass func(kallisti.Message)) error
 // anything else happens.
 func (b *Bridge) accept(m kallisti.Message) error {
 	s, now := b.store, time.Now()
-	text, by, why := gate(b.cfg, s.Own, m)
+	text, by, why := gate(b.cfg, s.own(), m)
 	if why != "" {
 		if m.Channel == b.cfg.Channel {
-			b.log.Debug("message dropped", "message", m.ID, "reason", why)
+			user, role := uint32(0), roleNone
+			if m.AuthorID != nil {
+				user, role = *m.AuthorID, b.cfg.role(*m.AuthorID)
+			}
+			b.log.Debug("message dropped", "message", m.ID, "user", user, "role", role, "access", "refuse", "reason", why)
 		}
 		return nil
 	}
 	if m.ID <= s.Floor || s.isHandled(m.ID) {
 		return nil
 	}
+	role := b.cfg.role(*m.AuthorID)
 	if now.Sub(time.UnixMilli(m.At)) > b.cfg.Limits.missedAge() {
-		b.log.Info("message dropped", "message", m.ID, "reason", "too old")
+		b.log.Info("message dropped", "message", m.ID, "reason", "too old", "user", *m.AuthorID, "role", role, "access", "refuse")
 		return nil
 	}
 	if b.dry {
-		b.log.Info("dry run: this message would go to the bot", "message", m.ID, "user", *m.AuthorID, "by", by, "chars", utf8.RuneCountInString(m.Text))
+		what := "dry run: this message would go to the bot"
+		if role != roleOwner {
+			what = "dry run: this command would get an answer"
+		}
+		b.log.Info(what, "message", m.ID, "user", *m.AuthorID, "role", role, "access", "allow", "by", by, "chars", utf8.RuneCountInString(m.Text))
 		s.Handled = append(s.Handled, handled{Message: m.ID, At: now})
 		return nil
 	}
 
+	if role != roleOwner {
+		return b.acceptMember(m.ID, *m.AuthorID, commandOf(text, b.cfg.Username), now)
+	}
 	refusal := ""
 	switch {
 	case text == "":
@@ -442,10 +457,9 @@ func (b *Bridge) accept(m kallisti.Message) error {
 	case len(s.Queue) >= b.cfg.Limits.Queue:
 		refusal = sayBusy
 	}
-	s.Handled = slices.DeleteFunc(s.Handled, func(h handled) bool { return now.Sub(h.At) > handledAge })
-	s.Handled = append(s.Handled, handled{Message: m.ID, User: *m.AuthorID, At: now, Asked: refusal == ""})
+	s.remember(b.cfg, handled{Message: m.ID, User: *m.AuthorID, At: now, Asked: refusal == ""})
 	if refusal != "" {
-		b.log.Info("question refused", "message", m.ID, "user", *m.AuthorID, "chars", utf8.RuneCountInString(text))
+		b.log.Info("question refused", "message", m.ID, "user", *m.AuthorID, "role", role, "access", "refuse", "chars", utf8.RuneCountInString(text))
 		// One refusal in ten seconds, so that a flood does not make another one.
 		if now.Sub(b.lastRefusal) > 10*time.Second && len(s.Outbox) < maxOutbox {
 			b.lastRefusal = now
@@ -457,7 +471,7 @@ func (b *Bridge) accept(m kallisti.Message) error {
 	if err := s.save(); err != nil {
 		return err
 	}
-	b.log.Info("question accepted", "message", m.ID, "user", *m.AuthorID, "by", by, "chars", utf8.RuneCountInString(text), "waiting", len(s.Queue))
+	b.log.Info("question accepted", "message", m.ID, "user", *m.AuthorID, "role", role, "access", "allow", "by", by, "chars", utf8.RuneCountInString(text), "waiting", len(s.Queue))
 	b.start(func() func() error {
 		err := b.server.React(context.Background(), b.cfg.Channel, m.ID, received)
 		return func() error {
@@ -484,12 +498,23 @@ func (b *Bridge) launch(ctx context.Context) error {
 		}
 		b.post(s.Outbox[0])
 	}
-	if s.Open == nil && !b.sending && len(s.Queue) > 0 {
+	for s.Open == nil && !b.sending && len(s.Queue) > 0 {
+		// This is the only way to the bot, and the bot has the owner's tools. A
+		// question can also come from an earlier run, with another configuration.
+		if q := s.Queue[0]; b.cfg.role(q.User) != roleOwner {
+			b.log.Warn("question refused", "message", q.Message, "user", q.User, "role", b.cfg.role(q.User), "access", "refuse", "reason", "not an owner")
+			s.Queue = s.Queue[1:]
+			if err := s.save(); err != nil {
+				return err
+			}
+			continue
+		}
 		b.ask(ctx)
 	}
 	if !b.checking && !now.Before(b.checkAfter) && (s.Open != nil && s.Open.ID != "" || len(s.Late) > 0) {
 		b.readMail(ctx)
 	}
+	b.launchMembers(ctx)
 	return nil
 }
 
@@ -516,10 +541,7 @@ func (b *Bridge) posted(p post, m kallisti.Message, err error) error {
 			return err
 		}
 		b.log.Info("posted", "reply_to", p.Reply, "message", m.ID, "chars", utf8.RuneCountInString(p.Text))
-		if m.AuthorID != nil && b.cfg.allowed(*m.AuthorID) {
-			return Stop{errors.New("the bridge's own account is in allowed_user_ids; remove it")}
-		}
-		return nil
+		return b.checkOwnID(m)
 	case code == http.StatusUnauthorized || code == http.StatusForbidden:
 		return Stop{fmt.Errorf("the access token may not post: %w", err)}
 	case code >= 400 && code < 500 && code != http.StatusTooManyRequests && code != http.StatusRequestTimeout:
@@ -531,6 +553,14 @@ func (b *Bridge) posted(p post, m kallisti.Message, err error) error {
 	b.postFails++
 	b.postAfter = time.Now().Add(wait)
 	b.log.Warn("post failed", "reply_to", p.Reply, "error", err, "retry_in", wait)
+	return nil
+}
+
+// checkOwnID stops the bridge when its own account has a role.
+func (b *Bridge) checkOwnID(m kallisti.Message) error {
+	if m.AuthorID != nil && b.cfg.role(*m.AuthorID) != roleNone {
+		return Stop{errors.New("the bridge's own account is in users or allowed_user_ids; remove it")}
+	}
 	return nil
 }
 

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"syscall"
 	"time"
@@ -72,6 +73,9 @@ type state struct {
 	// Own has the ids of the newest messages that this bridge posted, as the
 	// server gave them in its answer to each post.
 	Own []int64 `json:"own_messages,omitempty"`
+	// OwnMember has the same for replies to members. It is apart, so that
+	// members cannot push out the ids of an owner's answers.
+	OwnMember []int64 `json:"own_member_messages,omitempty"`
 }
 
 // sent returns the questions that Orca has and that still need an answer.
@@ -253,13 +257,26 @@ func (s *state) isHandled(id int64) bool {
 	return false
 }
 
-// posted remembers a message of the bridge itself.
-func (s *state) posted(id int64) {
-	s.Own = append(s.Own, id)
-	if len(s.Own) > maxOwn {
-		s.Own = s.Own[len(s.Own)-maxOwn:]
-	}
+// remember adds a handled message and forgets old ones. A member's go early, so
+// that members cannot make the state large.
+func (s *state) remember(c Config, h handled) {
+	s.Handled = slices.DeleteFunc(s.Handled, func(o handled) bool {
+		age := h.At.Sub(o.At)
+		return age > handledAge || age > memberHandledAge && c.role(o.User) == roleMember
+	})
+	s.Handled = append(s.Handled, h)
 }
+
+// posted remembers a message of the bridge itself.
+func (s *state) posted(id int64) { s.Own = newest(append(s.Own, id)) }
+
+// postedToMember remembers a reply to a member.
+func (s *state) postedToMember(id int64) { s.OwnMember = newest(append(s.OwnMember, id)) }
+
+func newest(ids []int64) []int64 { return ids[max(0, len(ids)-maxOwn):] }
+
+// own returns the ids of all messages that the bridge knows as its own.
+func (s *state) own() []int64 { return slices.Concat(s.Own, s.OwnMember) }
 
 // asked counts a user's questions since a time.
 func (s *state) asked(user uint32, since time.Time) int {

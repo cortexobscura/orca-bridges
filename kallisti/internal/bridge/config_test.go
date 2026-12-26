@@ -40,6 +40,16 @@ func TestConfig(t *testing.T) {
 	if err = load(func(m map[string]any) { delete(m, "limits"); delete(m, "chat_id") }); err != nil {
 		t.Fatalf("refused a good config: %v", err)
 	}
+	user := func(id any, role any) map[string]any { return map[string]any{"id": id, "role": role} }
+	users := func(all ...map[string]any) func(map[string]any) {
+		return func(m map[string]any) { delete(m, "allowed_user_ids"); m["users"] = all }
+	}
+	if err = load(users(user(owner, "owner"), user(member, "member"))); err != nil {
+		t.Fatalf("refused good users: %v", err)
+	}
+	if err = load(func(m map[string]any) { m["users"] = []any{user(member, "member")} }); err == nil || !strings.Contains(err.Error(), `{"id": <id>, "role": "owner"}`) {
+		t.Errorf("both forms: got %v", err)
+	}
 	for text, want := range map[string]bool{`{}`: true, `{"direct_address":true}`: true, `{"direct_address":false}`: false} {
 		c := defaults()
 		if err = decodeStrict([]byte(text), &c); err != nil || c.Direct != want {
@@ -55,18 +65,36 @@ func TestConfig(t *testing.T) {
 		"null allowlist":     func(m map[string]any) { m["allowed_user_ids"] = nil },
 		"placeholder id":     func(m map[string]any) { m["allowed_user_ids"] = []int{0} },
 		"name as id":         func(m map[string]any) { m["allowed_user_ids"] = []string{"mia"} },
+		"no users":           users(),
+		"null users":         func(m map[string]any) { delete(m, "allowed_user_ids"); m["users"] = nil },
+		"unknown role":       users(user(owner, "owner"), user(member, "admin")),
+		"role none":          users(user(owner, "none")),
+		"role in capitals":   users(user(owner, "Owner")),
+		"empty role":         users(user(owner, "")),
+		"no role":            users(map[string]any{"id": owner}),
+		"no id":              users(map[string]any{"role": "owner"}),
+		"user id 0":          users(user(owner, "owner"), user(0, "member")),
+		"same user twice":    users(user(owner, "owner"), user(owner, "member")),
+		"name as user id":    users(user("mia", "owner")),
+		"field in a user":    users(map[string]any{"id": owner, "role": "owner", "name": "mia"}),
+		"repository url":     func(m map[string]any) { m["public_repositories"] = []string{"https://github.com/a/b"} },
+		"repository path":    func(m map[string]any) { m["public_repositories"] = []string{"a/.."} },
+		"repository query":   func(m map[string]any) { m["public_repositories"] = []string{"a/b?c"} },
+		"same repository":    func(m map[string]any) { m["public_repositories"] = []string{"a/b", "A/B"} },
+		"many repositories":  func(m map[string]any) { m["public_repositories"] = []string{"a/1", "a/2", "a/3", "a/4", "a/5", "a/6"} },
+		"member limit":       func(m map[string]any) { m["limits"] = map[string]int{"member_commands_per_hour": 61} },
 		"unknown field":      func(m map[string]any) { m["allow_all"] = true },
 		"no channel":         func(m map[string]any) { delete(m, "channel_id") },
 		"http server":        func(m map[string]any) { m["server"] = "http://chat.example.org" },
 		"bot name":           func(m map[string]any) { m["bot_id"] = "kali" },
 		"no terminal":        func(m map[string]any) { delete(m, "mailbox_terminal") },
-		"relative workspace": func(m map[string]any) { m["mailbox_workspace"] = "kali" },
 		"username with at":   func(m map[string]any) { m["username"] = "@kali" },
 		"relative path":      func(m map[string]any) { m["state_file"] = "state.json" },
 		"zero limit":         func(m map[string]any) { m["limits"] = map[string]int{"questions_per_minute": 0} },
 		"no token file":      func(m map[string]any) { m["token_file"] = "/nonexistent" },
 		"orca not program":   func(m map[string]any) { m["orca_bin"] = w.cfg.TokenFile },
 		"state is not ours":  func(m map[string]any) { m["state_file"] = w.cfg.TokenFile },
+		"relative workspace": func(m map[string]any) { m["mailbox_workspace"] = "kali" },
 	} {
 		if err := load(change); err == nil {
 			t.Errorf("%s: accepted", name)
