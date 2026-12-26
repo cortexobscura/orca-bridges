@@ -28,20 +28,19 @@ func TestServiceStartsBeforeOrca(t *testing.T) {
 	w := newWorld(t, "offline")
 	stop := w.begin(w.asService())
 	w.server.say(message(11, owner, "@kali early"))
-	w.expect(sayOffline)
+	w.expect(offlineNow)
 	// Orca comes up, and the terminal of yesterday is gone.
 	w.set(func(o *orcaWorld) { o.Mode, o.Dead = "answer", []string{terminal} })
+	w.expect(offlineNow, "answer 1")
 	w.server.say(message(12, owner, "@kali now"))
-	w.expect(sayOffline, "answer 1")
-	w.server.say(message(13, owner, "@kali again"))
-	w.expect(sayOffline, "answer 1", "answer 2")
+	w.expect(offlineNow, "answer 1", "answer 2")
 	if err := stop(); err != nil {
 		t.Fatal(err)
 	}
 	// The next start uses the same mailbox.
 	w.begin(w.asService())
-	w.server.say(message(14, owner, "@kali later"))
-	w.expect(sayOffline, "answer 1", "answer 2", "answer 3")
+	w.server.say(message(13, owner, "@kali later"))
+	w.expect(offlineNow, "answer 1", "answer 2", "answer 3")
 	if made := w.made(); len(made) != 1 {
 		t.Errorf("%d terminals were made", len(made))
 	}

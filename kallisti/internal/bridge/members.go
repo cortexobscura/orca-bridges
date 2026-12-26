@@ -146,6 +146,13 @@ func (b *Bridge) acceptMember(message int64, user uint32, do command, now time.T
 		return nil
 	}
 	log.Info("command accepted", "access", "allow")
+	b.command(message, do, now)
+	return nil
+}
+
+// command answers one fixed command.
+func (b *Bridge) command(message int64, do command, now time.Time) {
+	d := &b.members
 	switch {
 	case do == cmdStatus:
 		b.tellMember(message, now, "I am running, since "+clock(d.started)+".")
@@ -158,7 +165,6 @@ func (b *Bridge) acceptMember(message int64, user uint32, do command, now time.T
 	default:
 		b.tellMember(message, now, sayHelp)
 	}
-	return nil
 }
 
 // pauseMembers keeps the turns of the account for the owner. Without it, a

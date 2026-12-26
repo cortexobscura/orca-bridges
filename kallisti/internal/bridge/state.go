@@ -46,6 +46,12 @@ type question struct {
 	// channel gets no more words of the bridge about it, but a later answer
 	// still counts.
 	Ended bool `json:"ended,omitempty"`
+	// Missed has the messages of an outage, when the question is made of them.
+	// Lost counts the ones that were dropped.
+	Missed []question `json:"missed,omitempty"`
+	Lost   int        `json:"lost,omitempty"`
+	// CatchUp is true after such a question was sent, when Missed is empty.
+	CatchUp bool `json:"catch_up,omitempty"`
 }
 
 // post is one chat message that still has to be stored by the server.
@@ -80,6 +86,7 @@ type state struct {
 	Open    *question  `json:"open,omitempty"`
 	Late    []question `json:"late,omitempty"`
 	Outbox  []post     `json:"outbox,omitempty"`
+	Outage  *outage    `json:"outage,omitempty"`
 	// Mailbox is a terminal that the bridge made, because the one in the
 	// configuration, MailboxFor, was gone. A new configuration ends its use.
 	Mailbox    string `json:"mailbox,omitempty"`
@@ -211,7 +218,11 @@ func Work(c Config) (waiting, open, unposted int, err error) {
 			open++
 		}
 	}
-	return len(s.Queue), open, len(s.Outbox), err
+	waiting = len(s.Queue)
+	if s.Outage != nil {
+		waiting += len(s.Outage.Missed)
+	}
+	return waiting, open, len(s.Outbox), err
 }
 
 func (s *store) close() {

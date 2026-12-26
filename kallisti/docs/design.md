@@ -206,6 +206,19 @@ fixed rules missed messages such as `what is the status, kali?`. a second model 
 
 `hear` joins a message to the question that the same owner still writes. a question is complete after 4 seconds with no new message, or 15 seconds after its first one, and then it never changes. it is in the state file from its first message, so a stop loses nothing and sends nothing two times. the time of the server also counts: missed messages come all at once after a break, and are joined only when they were written together. a text over `question_chars` starts a new question. so each answer comes about 4 seconds later than before.
 
+### an outage of orca
+
+seen live on 2026-12-26: orca was closed for 4 minutes, each call ended with `runtime_unavailable`, and four messages were lost. `offline.go` has what happens now.
+
+- **what starts it:** a question finds `runtime_unavailable`, before the send, or in the send with a proof that nothing was sent. any other failure is handled as before. a send with an unknown result is never held, so it is never made again.
+- **an open question hides nothing:** when the mail check finds no orca, the next question looks for orca too, and does not wait for the open one.
+- **it is in the state file:** the start, the fact that the channel was told, and the messages. a restart of the bridge so tells nobody a second time.
+- **the end:** the bridge looks for orca after 1 second and then with a growing delay, 15 seconds at most. it uses the check that each question uses, so a new mailbox terminal is made too. until the whole check passes, the messages wait.
+- **catch up:** the messages become one question with `late_messages`, and take the normal path from there. the roles are looked at again for each message. the bot can answer `KALI_SILENT` for it, also when a message in it was clear.
+- **age:** 6 hours. an old order can be dangerous, so each message has its time, and the instructions tell the bot to check that it still makes sense. this is a request to the model.
+- **the name** in the offline message is the chat name from the server. it is only shown, and never compared. it is not saved, so after a restart in the middle it can be `there`.
+- **commands:** the same three as for members, from the same code, with other words for `help` and `status`. they use the list of replies to members, which is in memory.
+
 ### context
 
 `recent_messages` has at most 10 messages from the hour before the question, each with at most 300 characters. it has messages of owners and of `kali`. it has no message of a member, because a member's text must never get to the bot, and no reply to a member, because titles of pull requests in it can be from strangers. it is in memory only; after a start the bridge reads the history of the channel anyway. a message can so be in the context of a later question, but it is a question only one time.
@@ -303,7 +316,7 @@ one go binary, `cmd/kali`, with:
 3. one orca chat for all questions, made with `--chat new` on the first question; its id is stored.
 4. one open question at a time. save the chat message id before the send, and the orca question id after it.
 5. wait, match by both ids, save the answer with a nonce for each part, post it as a reply. a retry uses the same nonce. a reaction on the question can show that it was received.
-6. on `runtime_unavailable`, a short "bot is offline" reply. no automatic second send.
+6. on `runtime_unavailable`, the offline message, and the question waits for orca. a send with an unknown result is not made again.
 7. `-check-config`, which is offline, and `-dry-run`, which only reads.
 
 after a restart, `check --all` lists earlier mail, also mail that was read before, and even from a closed terminal. **[tested]** so an answer that arrived during a crash is found by its `thread_id`.
@@ -319,7 +332,7 @@ later: more channels, one orca chat for each owner.
 `kali install` makes a launchd agent of the user. the tests use a fake launchctl, a fake orca, a fake server and real child processes. **[not tested]** with the real launchd, a real login or a real orca restart.
 
 - **when it starts again:** launchd starts it after a crash or an error, 30 seconds between two starts. it does not after exit code 0. the bridge gives 0 after a clean stop, and also when the server refuses the token or the channel: a loop of refused sign-ins helps nobody.
-- **waiting:** a start by hand ends with an error when the server or orca is away. the service waits for the server with a growing delay. for orca it does not wait: it reads the channel, tells users that the bot is offline, and looks again for each question.
+- **waiting:** a start by hand ends with an error when the server or orca is away. the service waits for the server with a growing delay. for orca it does not wait: it reads the channel, tells an owner one time that the bot is offline, and keeps the messages until orca is there.
 - **one bridge for each state file:** a lock on `<state file>.lock`. the system frees it when the process ends, also after a crash. the file has the process id for `stop` and `status`. a state file that is a link is refused, because two names would be two locks. two state files with one configuration are not detected.
 - **environment:** the launchd file sets no variables. the service also removes each `ORCA_*` variable at its start, and the orca client passes only four variables.
 - **log:** the program writes it, because launchd has no size limit. 1 mib and three old files, mode 0600. `/dev/null` gets the rest. a go crash report goes to its own file, and the report is the only text there.

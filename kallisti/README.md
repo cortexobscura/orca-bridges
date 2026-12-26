@@ -58,7 +58,7 @@ you need go 1.27.5, a running orca, and a kallisti account for the bridge that s
    | `state_file` | where the bridge keeps its state |
    | `mailbox_workspace` | optional: a folder that orca has as a workspace. with it, the bridge makes a new mailbox terminal there when the old one is gone. automatic start needs it. `mailbox_terminal` can then be empty |
 
-   all paths are absolute. other optional fields are `public_repositories`, `direct_address`, `unaddressed_messages`, `orca_bin` and `limits`; see below.
+   all paths are absolute. other optional fields are `public_repositories`, `direct_address`, `unaddressed_messages`, `offline_message`, `orca_bin` and `limits`; see below.
 
 5. check it offline. this calls neither orca nor the server:
 
@@ -148,7 +148,7 @@ a stop waits for a send to orca that has begun, for a minute at most.
 
 for a new version: `kali stop`, build to the same path, `kali start`. an older version cannot read a state file with the new mailbox fields or `own_messages`.
 
-to go back to a version from before `unaddressed_messages`, remove that field and the two `unaddressed_*` limits from the configuration. the state file needs a change only when a question is in it: then remove `first_message_id`, `unaddressed`, `last`, `said` and `ended` from each entry in `queue`, `open` and `late`.
+to go back to a version from before `unaddressed_messages`, remove that field and the two `unaddressed_*` limits from the configuration. also remove `offline_message` and the two `offline_*` limits. the state file needs a change only when a question is in it, or `outage`: then remove `outage`, and remove `first_message_id`, `unaddressed`, `last`, `said`, `ended`, `missed`, `lost` and `catch_up` from each entry in `queue`, `open` and `late`.
 
 the log is `~/Library/Logs/kali/kali.log`. at 1 mib it moves to `kali.log.1`, and three old files stay. the report of a program crash goes to `kali.log.crash`.
 
@@ -199,9 +199,24 @@ each other message of an owner goes to the bot too, marked as not clearly addres
 - the answer, as a reply, or one emoji as a reaction, for example for a "thanks". a long answer comes in more than one message, and is cut after 6000 characters.
 - "no answer yet": the bot needs longer than 10 minutes. the answer still comes if it arrives in one day.
 - "i do not know if the bot got your question": the bridge or orca stopped in the middle of the send. the bridge never sends a question two times.
-- a short refusal: too many questions, too long, or the bot is offline.
+- a short refusal: too many questions, or too long.
+- the offline message; see [when orca is closed](#when-orca-is-closed).
 
 this is for a clear question of an owner. a member gets one reply and no reaction.
+
+## when orca is closed
+
+- **one message for each outage.** the first message of an owner, with or without the name, gets the `offline_message`. later ones get no text until orca is back.
+- **the messages wait.** when orca is back, the bot gets all of them as one question, in order, each with its time. it decides what still needs an answer, and gives one reply. the bridge looks for orca at least each 15 seconds.
+- at most 20 messages wait, for 6 hours at most. the oldest ones go first, and the bot hears how many are gone. a restart of the bridge keeps them.
+- **`kali help`, `kali status` and `kali prs` work for an owner** in this time, with no model. they need a clear address. they do not go to the bot.
+- a message that perhaps reached the bot is not sent again, as always.
+
+the text is in the configuration. `{user}` is the place for the name of the person; a name with other characters than letters, numbers, `_` and `-` becomes `there`. the text cannot call `@everyone` or `@here`. the default is:
+
+```json
+"offline_message": "Hey {user}, sorry, I am offline right now. I will look at your messages when I am back."
+```
 
 ## messages that the bot starts
 
@@ -233,7 +248,8 @@ the defaults of `limits`:
 | `waiting_questions` | 4; the same number holds separately for messages with no clear address |
 | `answer_wait_seconds` | 600 |
 | `answer_chars` | 6000 |
-| `missed_message_seconds` | 600: after a break, older messages are ignored |
+| `missed_message_seconds` | 600: after a break of the connection to the server, older messages are ignored |
+| `offline_messages`, `offline_message_seconds` | 20, 21600 (6 hours): how many messages of owners wait for a closed orca, and for how long; at most 50, 86400 |
 
 ## when it stops
 
@@ -243,14 +259,14 @@ started by launchd, it also behaves like this:
 
 - **a crash or another error:** it starts again after 30 seconds.
 - **the token or the channel is refused:** a new start cannot repair this, so it stays stopped. `kali status` shows the reason. repair it, then `kali start`.
-- **the server or orca is not there yet:** it waits and tries again. until orca is there, a question gets "the bot is offline".
+- **the server or orca is not there yet:** it waits and tries again. until orca is there, messages of owners wait; see [when orca is closed](#when-orca-is-closed).
 
 when the mailbox terminal is gone:
 
 - **with `mailbox_workspace`:** the next question makes a new terminal with the name `kali-bridge`, at most one each minute. the answer to a question that was open is read from the bot's chat, when the bot has finished. no question is sent again. an old `kali-bridge` tab can stay in orca; you can close it.
 - **without it:** each new question is refused. make a terminal, change `mailbox_terminal`, and start the bridge again.
 
-logs have ids, sizes, times and error codes, and no message text. each decision has the user id, the role and `access=allow` or `access=refuse`. `-v` also logs dropped messages from the channel, such as those of users with no role. the state file has the text of waiting questions and of answers that are not posted yet.
+logs have ids, sizes, times and error codes, and no message text. each decision has the user id, the role and `access=allow` or `access=refuse`. `-v` also logs dropped messages from the channel, such as those of users with no role. the state file has the text of waiting questions, also those that wait for orca, and of answers that are not posted yet.
 
 ## development
 

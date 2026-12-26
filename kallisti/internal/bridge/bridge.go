@@ -22,7 +22,6 @@ const (
 	sayLong    = "Your message is too long for me. Please make it shorter."
 	sayBusy    = "I am busy. Please ask again later."
 	sayRate    = "Too many questions. Please ask again later."
-	sayOffline = "The bot is offline. Please ask again later."
 	sayRefused = "I could not give your question to the bot. My owner must check the bridge."
 	sayUnknown = "I do not know if the bot got your question, and I will not send it again. If no answer comes, please ask again."
 	sayWaiting = "No answer yet. I will post it here if it comes."
@@ -90,6 +89,13 @@ type Bridge struct {
 	madeAt                time.Time
 	deadBox               string
 	postFails, checkFails int
+	// away is true when the last mail check found no Orca. Then a question looks
+	// for Orca also while another one is open.
+	away       bool
+	probeAfter time.Time
+	probeFails int
+	// names has the chat names of owners, only to show them.
+	names map[uint32]string
 	// refusals counts the 400s for the first post of the outbox.
 	refusals    int
 	lastRefusal time.Time
@@ -120,7 +126,7 @@ func New(c Config, token string, log *slog.Logger, dry bool) (*Bridge, error) {
 	return &Bridge{
 		cfg: c, server: server, orca: orca.New(c.OrcaBin), log: log, dry: dry,
 		mailWait: 30 * time.Second, retryMin: time.Second, retryMax: time.Minute, tick: time.Second, makeWait: time.Minute, quiet: quiet, longest: longest,
-		results: make(chan func() error), dead: make(chan struct{}), noticed: map[string]*look{}, reacting: map[string]bool{}, recheck: true,
+		results: make(chan func() error), dead: make(chan struct{}), noticed: map[string]*look{}, names: map[uint32]string{}, reacting: map[string]bool{}, recheck: true,
 		members: newMemberDesk(), desk: postDesk{requests: make(chan postRequest)},
 	}, nil
 }
@@ -474,6 +480,7 @@ func (b *Bridge) accept(m kallisti.Message) error {
 	if role != roleOwner {
 		return b.acceptMember(m.ID, *m.AuthorID, commandOf(text, b.cfg.Username), now)
 	}
+	b.names[*m.AuthorID] = m.Author
 	return b.hear(m, text, by, now)
 }
 
@@ -491,7 +498,7 @@ func (b *Bridge) launch(ctx context.Context) error {
 		}
 		b.post(s.Outbox[0])
 	}
-	for s.Open == nil && !b.sending {
+	for (s.Open == nil || s.Outage != nil || b.away) && !b.sending {
 		q := b.next(now)
 		if q == nil {
 			break
@@ -499,15 +506,22 @@ func (b *Bridge) launch(ctx context.Context) error {
 		// This is the only way to the bot, and the bot has the owner's tools. A
 		// question can also come from an earlier run, with another configuration.
 		why := ""
+		if len(q.Missed) == 0 {
+			why = b.barred(*q)
+		} else if q.Missed = slices.DeleteFunc(q.Missed, func(m question) bool { return b.barred(m) != "" }); len(q.Missed) > 0 {
+			*q = bundle(q.Missed, q.Lost, q.At)
+		} else {
+			why = "no message of an owner"
+		}
 		switch {
-		case b.cfg.role(q.User) != roleOwner:
-			why = "not an owner"
-		case q.Unsure && !b.cfg.Unaddressed:
-			why = "not addressed"
-		case q.Text == "":
-			why = "no text"
+		case why == noText:
 			b.refuse(q.Message, now, sayEmpty)
-		default:
+		case why == "" && s.Outage != nil:
+			if err := b.hold(*q, now); err != nil {
+				return err
+			}
+			continue
+		case why == "":
 			b.ask(ctx, *q)
 			continue
 		}
@@ -517,12 +531,30 @@ func (b *Bridge) launch(ctx context.Context) error {
 			return err
 		}
 	}
+	if s.Outage != nil && !b.sending && !now.Before(b.probeAfter) {
+		b.probe(ctx)
+	}
 	if !b.checking && !now.Before(b.checkAfter) && (s.Open != nil && s.Open.ID != "" || len(s.Late) > 0) {
 		b.readMail(ctx)
 	}
 	b.readChats(ctx)
 	b.launchMembers(ctx)
 	return nil
+}
+
+const noText = "no text"
+
+// barred returns why a question must not go to the bot, or "".
+func (b *Bridge) barred(q question) string {
+	switch {
+	case b.cfg.role(q.User) != roleOwner:
+		return "not an owner"
+	case q.Unsure && !b.cfg.Unaddressed:
+		return "not addressed"
+	case q.Text == "":
+		return noText
+	}
+	return ""
 }
 
 func (b *Bridge) post(p post) {
@@ -615,13 +647,16 @@ func (b *Bridge) ask(ctx context.Context, q question) {
 			if time.Since(q.At) > keep {
 				return b.drop(q, sayExpired)
 			}
-			if err != nil {
+			if err != nil && (isOffline(err) || s.Open == nil) {
 				b.log.Error("orca is not ready", "message", q.Message, "error", err)
-				var refused *orca.Error
-				if errors.As(err, &refused) && refused.Code == "runtime_unavailable" {
-					return b.drop(q, sayOffline)
+				if isOffline(err) {
+					return b.hold(q, time.Now())
 				}
 				return b.drop(q, sayRefused)
+			}
+			b.away = false
+			if s.Open != nil {
+				return s.save() // Orca runs, so this one waits for its turn.
 			}
 			if n := b.next(time.Now()); q.Unsure && n != nil && !n.Unsure {
 				return s.save() // A clear question came, and goes first.
@@ -629,6 +664,7 @@ func (b *Bridge) ask(ctx context.Context, q question) {
 			// From here until the id is saved, the result of the send is unknown.
 			open := q
 			open.Sent, open.Text, open.Mailbox = time.Now(), "", p.mailbox
+			open.Missed, open.CatchUp = nil, len(q.Missed) > 0
 			s.unqueue(q.Message)
 			s.Open = &open
 			if err := s.save(); err != nil {
@@ -658,16 +694,15 @@ func (b *Bridge) send(q question, p place) {
 			b.sending = false
 			s := b.store
 			if err != nil {
-				say := sayUnknown
-				if orca.NotSent(err) {
-					say = sayRefused
-					var refused *orca.Error
-					if errors.As(err, &refused) && refused.Code == "runtime_unavailable" {
-						say = sayOffline
-					}
-				}
 				b.log.Error("send failed", "message", q.Message, "error", err)
 				s.Open = nil
+				say := sayUnknown
+				if orca.NotSent(err) {
+					if isOffline(err) {
+						return b.hold(q, time.Now())
+					}
+					say = sayRefused
+				}
 				b.tell(q, say)
 				return s.save()
 			}
@@ -732,7 +767,7 @@ func (b *Bridge) readMail(ctx context.Context) {
 			case lostErr != nil && !wait:
 				b.mailFailed(ctx, lostErr)
 			default:
-				b.checkFails = 0
+				b.checkFails, b.away = 0, false
 				if lostErr != nil {
 					b.log.Debug("a chat could not be read", "error", lostErr)
 				}
@@ -807,6 +842,7 @@ func (b *Bridge) readLost(ctx context.Context, boxes []string, lost []question) 
 
 func (b *Bridge) mailFailed(ctx context.Context, err error) {
 	b.recheck = true
+	b.away = isOffline(err)
 	if ctx.Err() != nil {
 		return
 	}
@@ -928,7 +964,8 @@ func (b *Bridge) deliver(q question, text string) error {
 	}
 	parts := split(text, b.cfg.Limits.AnswerChars)
 	b.log.Info("answer", "message", q.Message, "question", q.ID, "chars", utf8.RuneCountInString(text), "parts", len(parts), "seconds", int(time.Since(q.Sent).Seconds()))
-	if q.Unsure && len(parts) == 0 {
+	// The bot can find that nothing from an outage needs an answer any more.
+	if len(parts) == 0 && (q.Unsure || q.CatchUp && formWord.MatchString(clean(text))) {
 		b.log.Info("the bot stays silent", "message", q.Message, "question", q.ID)
 	} else if len(parts) == 0 || strings.TrimSpace(text) == "NO_REPLY" {
 		parts = []string{sayNothing}
@@ -980,6 +1017,10 @@ func (b *Bridge) expire() error {
 	for len(s.Late) > maxLate {
 		i := max(0, slices.IndexFunc(s.Late, func(q question) bool { return q.Unsure }))
 		s.Late = slices.Delete(s.Late, i, i+1)
+	}
+	if s.Outage != nil && s.Outage.trim(b.cfg.Limits, now) {
+		b.log.Warn("messages from an outage are too old and are dropped", "lost", s.Outage.Lost)
+		changed = true
 	}
 	if changed || len(s.Late) != n {
 		return s.save()

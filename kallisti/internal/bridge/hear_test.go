@@ -162,7 +162,6 @@ func TestUnaddressedMessageStaysSilent(t *testing.T) {
 		"emoji and text": {"answer", reactForm + " 👍 done", "stays silent"},
 		"no reply":       {"answer", "NO_REPLY", "stays silent"},
 		"only in chat":   {"notice", "", "stays silent"},
-		"offline":        {"offline", "", "orca is not ready"},
 		"uncertain":      {"timeout", "", "send failed"},
 	} {
 		t.Run(name, func(t *testing.T) {

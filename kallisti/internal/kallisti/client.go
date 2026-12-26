@@ -37,9 +37,11 @@ type Message struct {
 	Edited   int64   `json:"edited"`
 	Verified bool    `json:"verified"`
 	AuthorID *uint32 `json:"authorId"`
-	Bot      bool    `json:"bot"`
-	Webhook  int64   `json:"webhook"`
-	Reply    *struct {
+	// Author is the name to show. It is no proof of who wrote the message.
+	Author  string `json:"author"`
+	Bot     bool   `json:"bot"`
+	Webhook int64  `json:"webhook"`
+	Reply   *struct {
 		ID int64 `json:"id"`
 	} `json:"reply"`
 }

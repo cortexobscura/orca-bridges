@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/cortexobscura/kali/internal/github"
 	"github.com/cortexobscura/kali/internal/kallisti"
@@ -46,8 +47,11 @@ type Config struct {
 	Direct bool `json:"direct_address"`
 	// Unaddressed also gives the bot an owner's messages that do not clearly
 	// speak to it. The bot decides if it says something.
-	Unaddressed bool   `json:"unaddressed_messages"`
-	Limits      Limits `json:"limits"`
+	Unaddressed bool `json:"unaddressed_messages"`
+	// Offline is what an owner gets one time in an outage of Orca. {user} is the
+	// place for the name.
+	Offline string `json:"offline_message"`
+	Limits  Limits `json:"limits"`
 }
 
 // Role decides what a user can do. It comes from the configuration only.
@@ -84,21 +88,27 @@ type Limits struct {
 	// These are for messages with no clear address, of all owners together.
 	UnaddressedPerMinute int `json:"unaddressed_per_minute"`
 	UnaddressedPerHour   int `json:"unaddressed_per_hour"`
+	// These bound the messages of owners that wait while Orca is offline.
+	OfflineMessages int `json:"offline_messages"`
+	OfflineSeconds  int `json:"offline_message_seconds"`
 }
 
 func (l Limits) answerWait() time.Duration { return time.Duration(l.AnswerSeconds) * time.Second }
 func (l Limits) missedAge() time.Duration  { return time.Duration(l.MissedSeconds) * time.Second }
+func (l Limits) offlineAge() time.Duration { return time.Duration(l.OfflineSeconds) * time.Second }
 
 func defaults() Config {
 	return Config{
 		Chat:    orca.NewChat,
 		OrcaBin: orca.DefaultBin,
 		Direct:  true, Unaddressed: true,
+		Offline: "Hey {user}, sorry, I am offline right now. I will look at your messages when I am back.",
 		Limits: Limits{
 			QuestionChars: kallisti.MaxText, PerMinute: 6, PerHour: 60, Queue: 4,
 			AnswerSeconds: 600, AnswerChars: 6000, MissedSeconds: 600,
 			MemberPerMinute: 4, MemberPerHour: 30,
 			UnaddressedPerMinute: 4, UnaddressedPerHour: 40,
+			OfflineMessages: 20, OfflineSeconds: 21600,
 		},
 	}
 }
@@ -223,6 +233,9 @@ func (c Config) Validate() error {
 			return fmt.Errorf("config: %s must be an absolute path", name)
 		}
 	}
+	if longest := strings.ReplaceAll(c.Offline, "{user}", strings.Repeat("x", 64)); strings.TrimSpace(c.Offline) == "" || utf8.RuneCountInString(longest) > partChars {
+		return fmt.Errorf("config: offline_message must have text, and at most %d characters with a name of 64", partChars)
+	}
 	for _, l := range []struct {
 		name           string
 		value, lo, top int
@@ -238,6 +251,8 @@ func (c Config) Validate() error {
 		{"member_commands_per_hour", c.Limits.MemberPerHour, 1, 60},
 		{"unaddressed_per_minute", c.Limits.UnaddressedPerMinute, 1, 60},
 		{"unaddressed_per_hour", c.Limits.UnaddressedPerHour, 1, 600},
+		{"offline_messages", c.Limits.OfflineMessages, 1, 50},
+		{"offline_message_seconds", c.Limits.OfflineSeconds, 60, 86400},
 	} {
 		if l.value < l.lo || l.value > l.top {
 			return fmt.Errorf("config: limits.%s must be from %d to %d", l.name, l.lo, l.top)

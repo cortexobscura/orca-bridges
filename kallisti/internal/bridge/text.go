@@ -239,6 +239,24 @@ What you may do:
 
 `
 
+// lateInstructions come after the others when the question is from an outage.
+const lateInstructions = `You were offline. "late_messages" has what owners wrote in that time, in order, with the time of each one; "text" is empty. "late_messages_lost" counts older ones that are gone.
+- Read all of them first. Decide which ones still need an answer, and answer those together in one reply. Say that you were offline when it helps.
+- A later message can change or end an earlier one, and time went by. Before you start work from a late message, check that it still makes sense, or ask.
+- When nothing needs an answer any more, reply with exactly ` + silentForm + `, also when "clearly_addressed" is true.
+
+`
+
+// lateMessage is one message from an outage, as the bot gets it.
+type lateMessage struct {
+	Message int64  `json:"message_id"`
+	User    uint32 `json:"verified_user_id"`
+	Time    string `json:"time"`
+	Clear   bool   `json:"clearly_addressed"`
+	Reply   bool   `json:"is_reply_to_other_message"`
+	Text    string `json:"text"`
+}
+
 // said is an earlier message of the channel, by an owner or by kali.
 type said struct {
 	id   int64
@@ -253,6 +271,13 @@ type said struct {
 func questionBody(channel int64, q question, recent ...said) string {
 	var b, data strings.Builder
 	b.WriteString(instructions)
+	var late []lateMessage
+	for _, m := range q.Missed {
+		late = append(late, lateMessage{m.Message, m.User, clock(time.UnixMilli(m.Said)), !m.Unsure, m.Reply, m.Text})
+	}
+	if late != nil {
+		b.WriteString(lateInstructions)
+	}
 	enc := json.NewEncoder(&data)
 	enc.SetEscapeHTML(false)
 	// Only an owner's question comes here; see launch.
@@ -267,7 +292,10 @@ func questionBody(channel int64, q question, recent ...said) string {
 		Message int64  `json:"message_id"`
 		Reply   bool   `json:"is_reply_to_other_message"`
 		Text    string `json:"text"`
-	}{"kallisti chat", roleOwner, !q.Unsure, recent, q.User, channel, q.Message, q.Reply, q.Text})
+
+		Late []lateMessage `json:"late_messages,omitempty"`
+		Lost int           `json:"late_messages_lost,omitempty"`
+	}{"kallisti chat", roleOwner, !q.Unsure, recent, q.User, channel, q.Message, q.Reply, q.Text, late, q.Lost})
 	// Claude Code puts the content of a file into a prompt that has @/path, with
 	// no tool call and no question. Only chat text can have an @ here, so the
 	// escape changes nothing for a reader of the JSON.

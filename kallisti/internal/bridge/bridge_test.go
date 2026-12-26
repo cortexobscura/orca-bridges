@@ -308,7 +308,7 @@ func TestOrcaFailures(t *testing.T) {
 		say    string
 		sent   int
 	}{
-		"offline":    {func(o *orcaWorld) { o.Mode = "offline" }, sayOffline, 0},
+		"offline":    {func(o *orcaWorld) { o.Mode = "offline" }, offlineNow, 0},
 		"no mailbox": {func(o *orcaWorld) { o.Closed = true }, sayRefused, 0},
 		"uncertain":  {func(o *orcaWorld) { o.Mode = "timeout" }, sayUnknown, 1},
 	} {

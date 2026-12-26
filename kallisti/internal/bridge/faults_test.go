@@ -44,7 +44,6 @@ func TestSendFailures(t *testing.T) {
 	}{
 		"invalid":           {refusal("invalid_argument", ""), sayRefused},
 		"no effect":         {refusal("runtime_error", `"effectsApplied":false`), sayRefused},
-		"offline":           {refusal("runtime_unavailable", `"requestSent":false`), sayOffline},
 		"offline, unproven": {refusal("runtime_unavailable", ""), sayUnknown},
 		"had an effect":     {refusal("runtime_error", `"effectsApplied":true`), sayUnknown},
 		"cut output":        {step{Skip: true, Say: true, Out: `{"ok":true,"result":{"mess`}, sayUnknown},
