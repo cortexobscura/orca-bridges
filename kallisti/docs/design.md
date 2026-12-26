@@ -157,12 +157,12 @@ the first version of the bridge does all of this unless a point says otherwise. 
 
 ### who can reach the bot
 
-the bot runs as the owner. orca tells it that the question comes from "your owner's agent", "for your owner". **[tested]** so each allowed chat user has, in effect, the reach of that bot on this mac. this is the main risk.
+the bot runs as the owner. orca tells it that the question comes from "your owner's agent", "for your owner". **[tested]** so each user whose text gets there has, in effect, the reach of that bot on this mac. this is the main risk, and the reason for the roles in the next section.
 
-- the only gate is an allowlist of registered user ids. a message passes when `verified` is true, `authorId` is present, and that id is in the list. names are never compared. the guide does not list `authorId`, but the server sends it. **[reported]** a missing `authorId` must be a refusal and never the id 0, so decode it as a pointer.
-- default is deny. an empty allowlist, an id of 0 by omission, or an unknown config field stops the start.
-- **a server admin or moderator role gives no access.** the bridge does not read roles.
-- **messages from other bots are dropped, so no reply loop can start.** the bridge drops its own id, and the allowlist drops all others. a post with a `webhook` id is dropped too. the `bot` mark is set only for posts made with a token, and a bot can also post without one. **[reported]** so the bridge can drop marked posts, but it must not depend on the mark, and a bot's id must never be in the allowlist. the bridge's own answers have the mark.
+- the first gate is the list of registered user ids in the configuration. a message passes when `verified` is true, `authorId` is present, and that id is in the list. names are never compared. the guide does not list `authorId`, but the server sends it. **[reported]** a missing `authorId` must be a refusal and never the id 0, so decode it as a pointer.
+- default is deny. an empty list, an id of 0 by omission, an id that is there two times, an unknown role, or an unknown config field stops the start.
+- **a server admin or moderator role gives no access.** the bridge does not read the roles of the server.
+- **messages from other bots are dropped, so no reply loop can start.** the bridge drops its own id, and the list drops all others. a post with a `webhook` id is dropped too. the `bot` mark is set only for posts made with a token, and a bot can also post without one. **[reported]** so the bridge can drop marked posts, but it must not depend on the mark, and a bot's id must never be in the list. the bridge's own answers have the mark.
 - one configured channel. the event stream has events for all chats that the account can read, also direct messages, so the bridge drops all others before any orca call.
 - a message must address the bridge: see the next section. the gates above come first, so no way to address it lets another person in.
 
@@ -180,7 +180,29 @@ rules 2 and 3 do not apply when the text starts with `@` and another name, after
 - **the limits of this.** posts from before this version, and posts that another program made with the same account, are not in the list. a reply to them needs a mention.
 - **on by default.** the rules give access to no new person: each trigger is a deliberate act of an allowed user, with the same limits. without them, a reply to an answer is lost with no sign.
 - **known gaps.** a list that starts with the name (`kali, bob and i were there`) counts. a reply to `kali` that names another account only later in the text, or with no `@`, counts too.
+- the same rules hold for members. the ids of replies to members have their own list, so that members cannot push out the ids of answers to an owner.
 - the question is the text as typed, with the name. only a mention is removed.
+
+### roles
+
+| role | path |
+|---|---|
+| `owner` | the bot, through orca, as before the roles |
+| `member` | fixed commands that the bridge answers: `help`, `status`, `prs` |
+| none | nothing |
+
+a role that is only a line in the prompt is no control, because prompt injection can go around it. so the bridge decides by role which path a message takes, and members have no path to a model.
+
+- **the text ends at the gate.** a member's text becomes one of four values (`commandOf`), and the code after that gets the value and not the text. only text that is exactly a command counts, so there are no arguments.
+- **the last gate** is in `launch`, before the only call that can lead to orca. it looks at the role again. a question in the state file can be from a user who was an owner in an earlier run; it is dropped there with no reply. an answer to a question that orca already has is still posted.
+- **proof.** `TestMemberTextReachesNothing` records arguments, input and environment of each orca call and each github request. it sends hostile texts as a member and then looks for them there, in the log and in all files. `TestQueuedQuestionOfAFormerOwner` does it for the last gate.
+- **the role in the question.** the bot gets `"role":"owner"` as its own field, before the text. it is information for the model and not a control.
+- **one orca chat.** all owners share one, and members have none, so nothing from an owner's chat can get to a member by it. a second owner would see the context of the first.
+- **owners come first.** members have their own list of replies, their own wait after an error, and no place in the queue. a refused post to a member does not end the bridge. replies to members go one at a time, with a pause, and wait while an owner's post waits. a member over the rate costs no disk write. member replies are only in memory: a stop can lose one.
+- **the slow mode of a channel** is for the account, so a reply to a member can still make the next answer to an owner wait for that time. **[not tested]** if the server limits this account.
+- **github.** public api, fixed host, `GET` only, no credentials, no redirect at all, 10 seconds and 4 mib for each call, a minute for a refresh. a refresh happens at most each 5 minutes, also after a failure, and not when the calls left are too few for a whole repository.
+- **titles are text from strangers.** each one is one line of at most 60 characters in code marks, with no control or invisible characters, and a zero-width space after each `@`.
+- **later:** a bot with no tools for members needs another branch at the one place in `accept` that calls `acceptMember`, and its own rule in the last gate. the configuration keeps its form.
 
 ### text is data
 
@@ -188,7 +210,7 @@ rules 2 and 3 do not apply when the text starts with `@` and another name, after
 - the bridge sends fixed instructions and then one line of json:
 
   ```
-  {"source":"kallisti chat","verified_user_id":7,"channel_id":9,"text":"..."}
+  {"source":"kallisti chat","role":"owner","verified_user_id":7,"channel_id":9,"text":"..."}
   ```
 
   each `@` in this json is written as `\u0040`. claude code replaces `@/path` in a prompt with the content of that file, with no tool call and so with no permission check. **[tested]** the escape keeps the meaning for the model, and leaves no such path in the prompt.
@@ -215,13 +237,14 @@ the bridge trusts the kallisti server, and the tls connection to it, for three f
 | limit | first value |
 |---|---|
 | message text | 2000 characters (the server limit); reject, do not cut |
-| rate | 6 each minute and 60 each hour, for each user; one refusal in 10 seconds |
+| rate, owner | 6 each minute and 60 each hour, for each user; one refusal in 10 seconds |
+| rate, member | 4 each minute and 30 each hour, for each user; one refusal in a minute |
 | open questions | 1 |
 | waiting questions | 4; then a short "busy" reply |
 | wait for an answer | 10 minutes; then a "no answer yet" reply |
 | answer | 6000 characters, with a note when cut. a message takes at most 1900 of them and ends after a line break where it can: 4 messages with no line breaks, and never more than 6 |
 
-- logs have ids, sizes, times and error codes. they have no message text, answer text, names or credentials. log only the `code` of an orca error; its message can repeat input.
+- logs have ids, roles, sizes, times and error codes. they have no message text, answer text, names or credentials. log only the `code` of an orca error; its message can repeat input.
 - the access token is in a file outside the repository that only the user can read. its path comes from the configuration, and the bridge refuses a file that others can read. the token goes only in the `Authorization` header, over https, to the configured host. it is never in a log, in a message to the bot, or in the environment of the cli.
 - the state file has mode 0600.
 - orca itself keeps the questions and answers in its chat history and its mail database. the bridge cannot prevent that.
@@ -230,7 +253,7 @@ the bridge trusts the kallisti server, and the tls connection to it, for three f
 
 one go binary, `cmd/kali`, with:
 
-1. config: server, token file, one channel, allowlist, bot id, mailbox terminal handle.
+1. config: server, token file, one channel, users with roles, bot id, mailbox terminal handle.
 2. a small agent api client, and the gate above.
 3. one orca chat for all questions, made with `--chat new` on the first question; its id is stored.
 4. one open question at a time. save the chat message id before the send, and the orca question id after it.
@@ -244,7 +267,7 @@ the state is saved before each outside action. a stop between "sending" and "sen
 
 if an answer needs longer than the limit, the user is told, the next question can go, and the late answer is still posted for one day. only the first reply to a question is posted; the instructions tell the bot to reply one time, when it is done.
 
-later: more channels, one orca chat for each user.
+later: more channels, one orca chat for each owner, a bot with no tools for members.
 
 ## automatic start
 
@@ -262,7 +285,7 @@ later: more channels, one orca chat for each user.
 for the owner:
 
 1. decided: the present bot, in a separate chat. a separate bot with few permissions stays the recommendation; it needs only a change of `bot_id`.
-2. decided: only the owner's id.
+2. decided: only the owner's id is an owner.
 3. is an always-open orca terminal acceptable? the bridge needs it.
 4. is it acceptable that chat text and answers stay in orca's history?
 5. does the access token have "may post"? the bridge cannot answer without it.
