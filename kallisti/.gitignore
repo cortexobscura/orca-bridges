@@ -3,4 +3,5 @@
 /data/
 /secrets/
 config.yaml
+config.json
 .env

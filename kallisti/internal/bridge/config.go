@@ -1,0 +1,202 @@
+// Package bridge passes questions from one Kallisti channel to one Orca bot,
+// and the answers back.
+package bridge
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/cortexobscura/kali/internal/kallisti"
+	"github.com/cortexobscura/kali/internal/orca"
+)
+
+// Config is the whole configuration. It names the token file and never holds
+// the token.
+type Config struct {
+	Server    string   `json:"server"`
+	TokenFile string   `json:"token_file"`
+	Username  string   `json:"username"`
+	Channel   int64    `json:"channel_id"`
+	Allowed   []uint32 `json:"allowed_user_ids"`
+	Bot       string   `json:"bot_id"`
+	Chat      string   `json:"chat_id"`
+	Terminal  string   `json:"mailbox_terminal"`
+	StateFile string   `json:"state_file"`
+	OrcaBin   string   `json:"orca_bin"`
+	Limits    Limits   `json:"limits"`
+}
+
+// Limits bound what chat users can cause.
+type Limits struct {
+	QuestionChars int `json:"question_chars"`
+	PerMinute     int `json:"questions_per_minute"`
+	PerHour       int `json:"questions_per_hour"`
+	Queue         int `json:"waiting_questions"`
+	AnswerSeconds int `json:"answer_wait_seconds"`
+	AnswerChars   int `json:"answer_chars"`
+	MissedSeconds int `json:"missed_message_seconds"`
+}
+
+func (l Limits) answerWait() time.Duration { return time.Duration(l.AnswerSeconds) * time.Second }
+func (l Limits) missedAge() time.Duration  { return time.Duration(l.MissedSeconds) * time.Second }
+
+func defaults() Config {
+	return Config{
+		Chat:    orca.NewChat,
+		OrcaBin: orca.DefaultBin,
+		Limits: Limits{
+			QuestionChars: kallisti.MaxText, PerMinute: 6, PerHour: 60, Queue: 4,
+			AnswerSeconds: 600, AnswerChars: 6000, MissedSeconds: 600,
+		},
+	}
+}
+
+func readLimited(path string, limit int64) ([]byte, error) {
+	// #nosec G304 -- paths come only from the operator's command line and configuration.
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err == nil && int64(len(b)) > limit {
+		err = fmt.Errorf("%s is too large", path)
+	}
+	return b, err
+}
+
+// decodeStrict accepts exactly one JSON value with no unknown field.
+func decodeStrict(b []byte, into any) error {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err := d.Decode(into); err != nil {
+		return err
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return errors.New("text after the json value")
+	}
+	return nil
+}
+
+// LoadConfig reads and checks a configuration file.
+func LoadConfig(path string) (Config, error) {
+	c := defaults()
+	b, err := readLimited(path, 64<<10)
+	if err != nil {
+		return c, err
+	}
+	if err = decodeStrict(b, &c); err != nil {
+		return c, fmt.Errorf("config: %w", err)
+	}
+	return c, c.Validate()
+}
+
+var username = regexp.MustCompile(`^[\p{L}\p{N}_-]{1,64}$`)
+
+// Validate checks all values that need no network.
+func (c Config) Validate() error {
+	if err := kallisti.CheckServer(c.Server); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	if !username.MatchString(c.Username) {
+		return errors.New("config: username must be the bridge's chat name, without @")
+	}
+	if c.Channel <= 0 {
+		return errors.New("config: set channel_id")
+	}
+	if len(c.Allowed) == 0 {
+		return errors.New("config: allowed_user_ids is empty, so nobody may ask")
+	}
+	seen := map[uint32]bool{}
+	for _, id := range c.Allowed {
+		// 0 is the example's placeholder, and the server's superuser.
+		if id == 0 || seen[id] {
+			return errors.New("config: allowed_user_ids must be different registered ids, not 0")
+		}
+		seen[id] = true
+	}
+	if !orca.ValidID(c.Bot) {
+		return errors.New("config: bot_id must be the bot's id, without bot:")
+	}
+	if c.Chat != orca.NewChat && !orca.ValidID(c.Chat) {
+		return errors.New("config: chat_id must be new or a chat id")
+	}
+	if !orca.ValidTerminal(c.Terminal) {
+		return errors.New("config: mailbox_terminal must be the handle of the bridge's own terminal")
+	}
+	for name, path := range map[string]string{"token_file": c.TokenFile, "state_file": c.StateFile, "orca_bin": c.OrcaBin} {
+		if !filepath.IsAbs(path) {
+			return fmt.Errorf("config: %s must be an absolute path", name)
+		}
+	}
+	for _, l := range []struct {
+		name           string
+		value, lo, top int
+	}{
+		{"question_chars", c.Limits.QuestionChars, 1, kallisti.MaxText},
+		{"questions_per_minute", c.Limits.PerMinute, 1, 60},
+		{"questions_per_hour", c.Limits.PerHour, 1, 600},
+		{"waiting_questions", c.Limits.Queue, 1, 32},
+		{"answer_wait_seconds", c.Limits.AnswerSeconds, 10, 7200},
+		{"answer_chars", c.Limits.AnswerChars, 100, 20000},
+		{"missed_message_seconds", c.Limits.MissedSeconds, 10, 3600},
+	} {
+		if l.value < l.lo || l.value > l.top {
+			return fmt.Errorf("config: limits.%s must be from %d to %d", l.name, l.lo, l.top)
+		}
+	}
+	return nil
+}
+
+func (c Config) allowed(id uint32) bool { return slices.Contains(c.Allowed, id) }
+
+var tokenForm = regexp.MustCompile(`^kallisti_pat_[A-Za-z0-9_-]{8,512}$`)
+
+// ReadToken reads the access token. No error repeats the content.
+func ReadToken(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("token file: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return "", errors.New("token file: must be a regular file that only its owner can read (chmod 600)")
+	}
+	b, err := readLimited(path, 1024)
+	if err != nil {
+		return "", fmt.Errorf("token file: %w", err)
+	}
+	token := strings.TrimSpace(string(b))
+	if !tokenForm.MatchString(token) {
+		return "", errors.New("token file: does not hold one personal access token")
+	}
+	return token, nil
+}
+
+// CheckOffline checks everything that needs neither Orca nor the server, and
+// changes nothing.
+func CheckOffline(c Config) error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	if _, err := ReadToken(c.TokenFile); err != nil {
+		return err
+	}
+	info, err := os.Stat(c.OrcaBin)
+	if err != nil {
+		return fmt.Errorf("orca_bin: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return errors.New("orca_bin: is not a program")
+	}
+	_, err = loadState(c)
+	return err
+}

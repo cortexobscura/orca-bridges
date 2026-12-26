@@ -1,0 +1,11 @@
+{
+  "server": "https://chat.example.org",
+  "token_file": "/Users/you/.config/kali/token",
+  "username": "kali",
+  "channel_id": 0,
+  "allowed_user_ids": [0],
+  "bot_id": "00000000-0000-0000-0000-000000000000",
+  "chat_id": "new",
+  "mailbox_terminal": "term_00000000-0000-0000-0000-000000000000",
+  "state_file": "/Users/you/.config/kali/state.json"
+}

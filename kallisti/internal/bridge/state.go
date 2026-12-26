@@ -1,0 +1,223 @@
+package bridge
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+)
+
+// question is one accepted chat message. It is in exactly one place: the
+// queue, open, or late.
+type question struct {
+	Message int64  `json:"message_id"`
+	User    uint32 `json:"user_id"`
+	Text    string `json:"text,omitempty"`
+	Reply   bool   `json:"is_reply,omitempty"`
+	// At is when the bridge accepted it. Sent is when the send started, and then
+	// when orca had it.
+	At   time.Time `json:"at"`
+	Sent time.Time `json:"sent,omitzero"`
+	// ID and Chat are Orca's. Without them, the result of the send is unknown.
+	ID   string `json:"question_id,omitempty"`
+	Chat string `json:"chat_id,omitempty"`
+}
+
+// post is one chat message that still has to be stored by the server.
+type post struct {
+	Reply int64     `json:"reply"`
+	Text  string    `json:"text"`
+	Nonce string    `json:"nonce"`
+	At    time.Time `json:"at"`
+}
+
+type handled struct {
+	Message int64     `json:"message_id"`
+	User    uint32    `json:"user_id"`
+	At      time.Time `json:"at"`
+	// Asked is true when it counts for the rate limit.
+	Asked bool `json:"asked,omitempty"`
+}
+
+// state is everything a restart needs. A question's text leaves it when it is
+// sent, and an answer's when it is posted.
+type state struct {
+	Version int    `json:"version"`
+	Server  string `json:"server"`
+	Channel int64  `json:"channel_id"`
+	// Messages up to Floor are older than the first start.
+	Started bool       `json:"started"`
+	Floor   int64      `json:"floor"`
+	Bot     string     `json:"bot_id,omitempty"`
+	Chat    string     `json:"chat_id,omitempty"`
+	Handled []handled  `json:"handled,omitempty"`
+	Queue   []question `json:"queue,omitempty"`
+	Open    *question  `json:"open,omitempty"`
+	Late    []question `json:"late,omitempty"`
+	Outbox  []post     `json:"outbox,omitempty"`
+}
+
+const stateVersion = 1
+
+func loadState(c Config) (state, error) {
+	s := state{Version: stateVersion, Server: c.Server, Channel: c.Channel}
+	b, err := readLimited(c.StateFile, 16<<20)
+	if errors.Is(err, fs.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return s, fmt.Errorf("state file: %w", err)
+	}
+	var old state
+	if decodeStrict(b, &old) != nil || old.Version != stateVersion {
+		return s, errors.New("state file: not a state file of this version")
+	}
+	if old.Server != c.Server || old.Channel != c.Channel {
+		return s, errors.New("state file: belongs to another server or channel; use another state_file")
+	}
+	return old, nil
+}
+
+// store keeps the state on disk. Each save is atomic.
+type store struct {
+	state
+	path string
+	lock *os.File
+	// hook replaces write in tests that stop the bridge at a save.
+	hook func(write func() error) error
+}
+
+func openStore(c Config) (*store, error) {
+	if err := os.MkdirAll(filepath.Dir(c.StateFile), 0o700); err != nil {
+		return nil, fmt.Errorf("state file: %w", err)
+	}
+	// #nosec G304 -- the path is operator configuration.
+	lock, err := os.OpenFile(c.StateFile+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("state file: %w", err)
+	}
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = lock.Close()
+		return nil, errors.New("state file: another bridge uses it")
+	}
+	s, err := loadState(c)
+	if err != nil {
+		_ = lock.Close()
+		return nil, err
+	}
+	return &store{state: s, path: c.StateFile, lock: lock}, nil
+}
+
+func (s *store) close() {
+	if s.lock != nil {
+		// Close alone is not enough: a child that is being started can still
+		// hold a copy of the descriptor.
+		_ = syscall.Flock(int(s.lock.Fd()), syscall.LOCK_UN)
+		_ = s.lock.Close()
+	}
+}
+
+func (s *store) save() error {
+	if s.hook != nil {
+		return s.hook(s.write)
+	}
+	return s.write()
+}
+
+func (s *store) write() error {
+	b, err := json.Marshal(s.state)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(s.path)
+	// CreateTemp makes the file with mode 0600.
+	f, err := os.CreateTemp(dir, ".state-*")
+	if err != nil {
+		return fmt.Errorf("save state: %w", err)
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), s.path)
+	}
+	if err != nil {
+		return fmt.Errorf("save state: %w", err)
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return fmt.Errorf("save state: %w", err)
+	}
+	defer d.Close()
+	if err = d.Sync(); err != nil {
+		return fmt.Errorf("save state: %w", err)
+	}
+	return nil
+}
+
+func (s *state) isHandled(id int64) bool {
+	for _, h := range s.Handled {
+		if h.Message == id {
+			return true
+		}
+	}
+	return false
+}
+
+// asked counts a user's questions since a time.
+func (s *state) asked(user uint32, since time.Time) int {
+	n := 0
+	for _, h := range s.Handled {
+		if h.Asked && h.User == user && h.At.After(since) {
+			n++
+		}
+	}
+	return n
+}
+
+// enqueue adds chat messages for the server, all as replies to one message.
+func (s *state) enqueue(reply int64, now time.Time, texts ...string) {
+	for _, t := range texts {
+		s.Outbox = append(s.Outbox, post{Reply: reply, Text: t, Nonce: rand.Text(), At: now})
+	}
+}
+
+// find returns the sent question with this Orca id, open or late.
+func (s *state) find(id string) *question {
+	if id == "" {
+		return nil
+	}
+	if s.Open != nil && s.Open.ID == id {
+		return s.Open
+	}
+	for i := range s.Late {
+		if s.Late[i].ID == id {
+			return &s.Late[i]
+		}
+	}
+	return nil
+}
+
+// settle removes a question that needs nothing more from Orca.
+func (s *state) settle(id string) {
+	if s.Open != nil && s.Open.ID == id {
+		s.Open = nil
+		return
+	}
+	for i := range s.Late {
+		if s.Late[i].ID == id {
+			s.Late = append(s.Late[:i], s.Late[i+1:]...)
+			return
+		}
+	}
+}
