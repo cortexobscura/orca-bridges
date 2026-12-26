@@ -1,0 +1,304 @@
+package deltachat
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+// Values of core that the bridge compares with.
+const (
+	SelfID = 1 // the contact id of the account itself
+
+	StatePending   = 20 // core has the message, the relay does not
+	StateFailed    = 24 // core gave up
+	StateDelivered = 26 // the relay has it. 28 is read by the other person
+
+	DownloadDone = "Done"
+)
+
+// Message has only the fields that the bridge uses.
+type Message struct {
+	ChatID        uint32 `json:"chatId"`
+	FromID        uint32 `json:"fromId"`
+	Text          string `json:"text"`
+	ViewType      string `json:"viewType"`
+	IsInfo        bool   `json:"isInfo"`
+	IsForwarded   bool   `json:"isForwarded"`
+	DownloadState string `json:"downloadState"`
+	Timestamp     int64  `json:"timestamp"`
+	State         uint32 `json:"state"`
+	Quote         *Quote `json:"quote"`
+}
+
+// Quote is the message that a reply answers.
+type Quote struct {
+	Text string `json:"text"`
+}
+
+// Event is one of the two events that the bridge uses.
+type Event struct {
+	Kind      string `json:"kind"`
+	ChatID    uint32 `json:"chatId"`
+	MsgID     uint32 `json:"msgId"`
+	ContactID uint32 `json:"contactId"` // IncomingReaction only
+	Reaction  string `json:"reaction"`  // IncomingReaction only
+}
+
+// The kinds of Event.
+const (
+	IncomingMsg      = "IncomingMsg"
+	IncomingReaction = "IncomingReaction"
+)
+
+var eventFields = map[string][]string{
+	IncomingMsg:      {"chatId", "msgId"},
+	IncomingReaction: {"chatId", "msgId", "contactId", "reaction"},
+}
+
+// decode reads a value of core. A required field that is missing or null is an
+// error, because Go would read it as a zero value.
+func decode(raw json.RawMessage, into any, required ...string) error {
+	if string(raw) == "null" {
+		return fmt.Errorf("got null and not a value")
+	}
+	if len(required) > 0 {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return err
+		}
+		for _, name := range required {
+			if v, ok := fields[name]; !ok || string(v) == "null" {
+				return fmt.Errorf("the field %q is missing", name)
+			}
+		}
+	}
+	return json.Unmarshal(raw, into)
+}
+
+// get makes a call that must answer with a value.
+func get[T any](ctx context.Context, c *Client, method string, params ...any) (T, error) {
+	var v T
+	raw, err := c.call(ctx, c.callDeadline, method, params...)
+	if err != nil {
+		return v, err
+	}
+	if err := decode(raw, &v); err != nil {
+		return v, fmt.Errorf("%s: %w", method, err)
+	}
+	return v, nil
+}
+
+// do makes a call whose answer has no meaning.
+func (c *Client) do(ctx context.Context, method string, params ...any) error {
+	_, err := c.call(ctx, c.callDeadline, method, params...)
+	return err
+}
+
+// AccountIDs lists the accounts of the folder.
+func (c *Client) AccountIDs(ctx context.Context) ([]uint32, error) {
+	return get[[]uint32](ctx, c, "get_all_account_ids")
+}
+
+// AddAccount makes an empty account.
+func (c *Client) AddAccount(ctx context.Context) (uint32, error) {
+	return get[uint32](ctx, c, "add_account")
+}
+
+// IsConfigured tells if the account has an address on a relay.
+func (c *Client) IsConfigured(ctx context.Context, account uint32) (bool, error) {
+	return get[bool](ctx, c, "is_configured", account)
+}
+
+// SetConfig sets one config key.
+func (c *Client) SetConfig(ctx context.Context, account uint32, key, value string) error {
+	return c.do(ctx, "set_config", account, key, value)
+}
+
+// AddTransport makes the address on the relay that the account link names, and
+// goes online. Set the config "bot" before it.
+func (c *Client) AddTransport(ctx context.Context, account uint32, link string) error {
+	return c.do(ctx, "add_transport_from_qr", account, link)
+}
+
+// StartIO goes online. It returns before there is a connection.
+func (c *Client) StartIO(ctx context.Context, account uint32) error {
+	return c.do(ctx, "start_io", account)
+}
+
+// MaybeNetwork makes core test its connections now, for example after a sleep.
+func (c *Client) MaybeNetwork(ctx context.Context) error {
+	return c.do(ctx, "maybe_network")
+}
+
+// MessageIDs lists all messages of a chat. A late message can have a high id
+// and an early place, so the order says nothing about what is new.
+func (c *Client) MessageIDs(ctx context.Context, account, chat uint32) ([]uint32, error) {
+	return get[[]uint32](ctx, c, "get_message_ids", account, chat, false, false)
+}
+
+// Message reads one message.
+func (c *Client) Message(ctx context.Context, account, id uint32) (Message, error) {
+	const method = "get_message"
+	raw, err := c.call(ctx, c.callDeadline, method, account, id)
+	if err != nil {
+		return Message{}, err
+	}
+	var m Message
+	err = decode(raw, &m, "chatId", "fromId", "text", "viewType", "isInfo",
+		"isForwarded", "downloadState", "timestamp", "state")
+	if err == nil && m.Quote != nil {
+		var q struct{ Quote json.RawMessage }
+		if err = json.Unmarshal(raw, &q); err == nil {
+			err = decode(q.Quote, m.Quote, "text")
+		}
+	}
+	if err != nil {
+		return Message{}, fmt.Errorf("%s: %w", method, err)
+	}
+	return m, nil
+}
+
+// Send gives a text to core, as a reply when quoted is not 0, and returns the
+// id of the message. The end of ctx does not stop a send that has begun.
+//
+// After an error that is not an RPCError nobody knows if core has the message,
+// and core can still finish it later. End the child, then look in the chat for
+// a message of SelfID with the same text, and only then send again.
+func (c *Client) Send(ctx context.Context, account, chat uint32, text string, quoted uint32) (uint32, error) {
+	c.send.Lock()
+	defer c.send.Unlock()
+	if c.stopping {
+		return 0, fmt.Errorf("send_msg: the client is stopping")
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	data := map[string]any{"text": text}
+	if quoted != 0 {
+		data["quotedMessageId"] = quoted
+	}
+	return get[uint32](context.WithoutCancel(ctx), c, "send_msg", account, chat, data)
+}
+
+// Resend makes core send its own messages again. The other side sees one copy.
+func (c *Client) Resend(ctx context.Context, account uint32, ids ...uint32) error {
+	return c.do(ctx, "resend_messages", account, ids)
+}
+
+// React sets the reaction of the account on a message.
+func (c *Client) React(ctx context.Context, account, id uint32, emoji string) error {
+	return c.do(ctx, "send_reaction", account, id, []string{emoji})
+}
+
+// Chat returns the 1:1 chat with a contact. It is the same one each time.
+func (c *Client) Chat(ctx context.Context, account, contact uint32) (uint32, error) {
+	return get[uint32](ctx, c, "create_chat_by_contact_id", account, contact)
+}
+
+// InviteLink makes a link that lets anyone who has it write to the account,
+// until WithdrawInvites. It is a secret.
+func (c *Client) InviteLink(ctx context.Context, account uint32) (string, error) {
+	return get[string](ctx, c, "get_chat_securejoin_qr_code", account, nil)
+}
+
+// WithdrawInvites removes all invites of the account. It always withdraws a new
+// link: the same call on a link that was withdrawn before opens it again.
+func (c *Client) WithdrawInvites(ctx context.Context, account uint32) error {
+	link, err := c.InviteLink(ctx, account)
+	if err != nil {
+		return err
+	}
+	return c.do(ctx, "set_config_from_qr", account, link)
+}
+
+// Join opens an invite link and returns the chat. Only test accounts that play
+// the owner use it.
+func (c *Client) Join(ctx context.Context, account uint32, link string) (uint32, error) {
+	return get[uint32](ctx, c, "secure_join", account, link)
+}
+
+// Fingerprints returns the key fingerprints of the account and of the contact,
+// in the order of their value, so the result is the same on both sides.
+func (c *Client) Fingerprints(ctx context.Context, account, contact uint32) ([2]string, error) {
+	const method = "get_contact_encryption_info"
+	text, err := get[string](ctx, c, method, account, contact)
+	if err != nil {
+		return [2]string{}, err
+	}
+	prints, err := parseFingerprints(text)
+	if err != nil {
+		return [2]string{}, fmt.Errorf("%s: %w", method, err)
+	}
+	return prints, nil
+}
+
+var hexLine = regexp.MustCompile(`^[0-9A-F]{4}( [0-9A-F]{4})*$`)
+
+// parseFingerprints reads only the lines of hex. The other lines have names,
+// which the contact chooses, but such a line always ends with a colon.
+func parseFingerprints(text string) ([2]string, error) {
+	var found []string
+	inBlock := false
+	for line := range strings.Lines(text) {
+		line = strings.TrimSpace(line)
+		if !hexLine.MatchString(line) {
+			inBlock = false
+			continue
+		}
+		if !inBlock {
+			found = append(found, "")
+			inBlock = true
+		}
+		found[len(found)-1] += strings.ReplaceAll(line, " ", "")
+	}
+	// A fingerprint has 40 digits, or 64 for a key of version 6.
+	if len(found) != 2 || len(found[0]) < 40 || len(found[1]) < 40 || found[0] == found[1] {
+		return [2]string{}, fmt.Errorf("the text does not have two key fingerprints")
+	}
+	return [2]string{found[0], found[1]}, nil
+}
+
+// Events waits for the next events and returns the ones that the bridge uses.
+// It has no deadline, because a quiet chat has no events. An event only means
+// "look now": it can be lost, and it does not come again after a restart.
+func (c *Client) Events(ctx context.Context, account uint32) ([]Event, error) {
+	const method = "get_next_event_batch"
+	raw, err := c.call(ctx, 0, method)
+	if err != nil {
+		return nil, err
+	}
+	var batch []json.RawMessage
+	if err := decode(raw, &batch); err != nil {
+		return nil, fmt.Errorf("%s: %w", method, err)
+	}
+	var events []Event
+	for _, item := range batch {
+		var outer struct {
+			ContextID uint32          `json:"contextId"`
+			Event     json.RawMessage `json:"event"`
+		}
+		var kind struct {
+			Kind string `json:"kind"`
+		}
+		err := decode(item, &outer, "contextId", "event")
+		if err == nil {
+			err = decode(outer.Event, &kind, "kind")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", method, err)
+		}
+		required, ours := eventFields[kind.Kind]
+		if !ours || outer.ContextID != account {
+			continue
+		}
+		var e Event
+		if err := decode(outer.Event, &e, required...); err != nil {
+			return nil, fmt.Errorf("%s: %s: %w", method, kind.Kind, err)
+		}
+		events = append(events, e)
+	}
+	return events, nil
+}
