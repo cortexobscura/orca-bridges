@@ -683,7 +683,7 @@ func TestOtherCommandsWhileRunIsActive(t *testing.T) {
 		x.out.Reset()
 		ready, err := x.Status(t.Context(), &x.out)
 		out := x.out.String()
-		if !ready || err != nil || !strings.Contains(out, "it runs now") || !strings.Contains(out, "1 for the bot, 1 for the owner") || strings.Contains(out, "private") {
+		if !ready || err != nil || !strings.Contains(out, "in use") || !strings.Contains(out, "1 for the bot, 1 for the owner") || strings.Contains(out, "private") {
 			t.Errorf("%v, %v: %s", ready, err, out)
 		}
 	})

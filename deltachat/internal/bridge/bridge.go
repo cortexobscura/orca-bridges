@@ -37,6 +37,15 @@ func (f *Folder) Run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	free, err := f.lockAccount(*b.state.Owner)
+	if errors.Is(err, errTwin) {
+		// Not tried again: the copy must not take over when the other one ends.
+		err = Stop{err}
+	}
+	if err != nil {
+		return err
+	}
+	defer free()
 	log.Info("kali-delta runs", "core", deltachat.Version())
 	return b.run(ctx)
 }
@@ -82,16 +91,34 @@ type Bridge struct {
 	bot  bot
 }
 
-func newBridge(f *Folder, log *slog.Logger) (*Bridge, error) {
+// ready reads the state and says what run still needs.
+func (f *Folder) ready() (state, error) {
 	s, err := f.loadState()
+	if err == nil && s.Owner == nil {
+		err = errors.New("there is no owner yet: run kali-delta pair")
+	}
+	if what := f.config.missing(); err == nil && what != "" {
+		err = errors.New(what)
+	}
+	return s, err
+}
+
+// Ready says what keeps run from working, as far as that can be seen with no core.
+func (f *Folder) Ready() error {
+	s, err := f.ready()
+	if err == nil {
+		_, err = f.findCore()
+	}
+	if err == nil {
+		err = f.checkTwin(*s.Owner)
+	}
+	return err
+}
+
+func newBridge(f *Folder, log *slog.Logger) (*Bridge, error) {
+	s, err := f.ready()
 	if err != nil {
 		return nil, Stop{err}
-	}
-	if s.Owner == nil {
-		return nil, Stop{errors.New("there is no owner yet: run kali-delta pair")}
-	}
-	if what := f.config.missing(); what != "" {
-		return nil, Stop{errors.New(what)}
 	}
 	return &Bridge{
 		folder: f, log: log, state: s, save: f.saveState,

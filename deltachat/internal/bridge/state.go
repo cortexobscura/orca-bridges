@@ -3,13 +3,18 @@ package bridge
 import (
 	"cmp"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -295,33 +300,142 @@ func (f *Folder) saveState(s state) error {
 
 var (
 	errRunning = errors.New("another kali-delta works in this folder now")
-	errActive  = errors.New("kali-delta run is active in this folder now. stop it first")
+	errActive  = errors.New("kali-delta run is active in this folder now. stop it first with kali-delta stop")
+	errTwin    = errors.New("a copy of this folder runs on this computer now. two copies must never run at the same time: stop the other one, and delete the one that is old")
 )
 
-const lockOfRun = "run"
+const (
+	lockOfRun = "run"
+	// A look holds the lock for a moment, and that must stop no bridge.
+	lockTries = 4
+	lockPause = 20 * time.Millisecond
+)
 
-// lock keeps a second kali-delta out of the folder, until unlock. The kernel
-// ends the lock of a process that dies. The one who has it writes what it does
-// in the file, for the text of the other one.
+func lockPath(dir string) string { return filepath.Join(dir, "lock") }
+
+// lock keeps a second kali-delta out of the folder, until unlock.
 func (f *Folder) lock(what string) (unlock func(), err error) {
-	file, err := os.OpenFile(filepath.Join(f.dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	if err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil { // #nosec G115 -- a small number
-		if err = file.Truncate(0); err == nil {
-			_, err = file.WriteAt([]byte(what), 0)
-		}
-	} else if errors.Is(err, syscall.EWOULDBLOCK) {
+	unlock, h, err := take(lockPath(f.dir), what)
+	if err == nil && h.Held {
 		err = errRunning
-		text := make([]byte, len(lockOfRun))
-		if n, _ := file.ReadAt(text, 0); string(text[:n]) == lockOfRun {
+		if h.Bridge {
 			err = errActive
 		}
 	}
-	if err != nil {
-		_ = file.Close()
+	return unlock, err
+}
+
+// twinPath is the lock of the account. All folders of this user share it, because
+// a copy of a folder has the same account and a lock of its own. It is named after
+// the key of the bot.
+func (f *Folder) twinPath(o Owner) string {
+	sum := sha256.Sum256([]byte(o.Fingerprints[0]))
+	return filepath.Join(f.shared, "account-"+hex.EncodeToString(sum[:8])+".lock")
+}
+
+// lockAccount keeps a copy of the folder from going online with the account.
+func (f *Folder) lockAccount(o Owner) (unlock func(), err error) {
+	if err = os.MkdirAll(f.shared, 0o700); err != nil {
 		return nil, err
 	}
-	return func() { _ = file.Close() }, nil
+	unlock, h, err := take(f.twinPath(o), lockOfRun)
+	if err == nil && h.Held {
+		err = errTwin
+	}
+	return unlock, err
+}
+
+// checkTwin says if a copy of the folder runs now.
+func (f *Folder) checkTwin(o Owner) error {
+	twin, err := holderOf(f.twinPath(o))
+	if err != nil || !twin.Held {
+		return err
+	}
+	if own, err := Running(f.dir); err != nil || own.PID == twin.PID {
+		return err
+	}
+	return errTwin
+}
+
+// take locks a file until unlock. The kernel ends the lock of a process that
+// dies. The one who has it writes what it does and its process id in the file.
+// When another one has it, take returns that one and no error.
+func take(path, what string) (unlock func(), other Holder, err error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- a name that this program made
+	if err != nil {
+		return nil, Holder{}, err
+	}
+	for try := 1; ; try++ {
+		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) // #nosec G115 -- a small number
+		if !errors.Is(err, syscall.EWOULDBLOCK) || try == lockTries {
+			break
+		}
+		time.Sleep(lockPause)
+	}
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		other, err = readHolder(file)
+	} else if err == nil {
+		if err = file.Truncate(0); err == nil {
+			_, err = file.WriteAt(fmt.Appendf(nil, "%s %d", what, os.Getpid()), 0)
+		}
+	}
+	if err != nil || other.Held {
+		_ = file.Close()
+		return nil, other, err
+	}
+	return func() { release(file) }, other, nil
+}
+
+// release ends a lock. To close the file is not enough: a child that starts at
+// this moment has a copy of it until it runs its program.
+func release(file *os.File) {
+	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN) // #nosec G115 -- a small number
+	_ = file.Close()
+}
+
+// Holder is the kali-delta that works in a folder.
+type Holder struct {
+	// Held is false when there is none.
+	Held bool
+	// Bridge is true for run and for the service, and false for the short work of
+	// setup, pair and status.
+	Bridge bool
+	// PID is 0 for a version that did not write it.
+	PID int
+}
+
+func readHolder(file *os.File) (Holder, error) {
+	h := Holder{Held: true}
+	b := make([]byte, 32)
+	n, err := file.ReadAt(b, 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return h, err
+	}
+	what, pid, _ := strings.Cut(string(b[:n]), " ")
+	h.Bridge = what == lockOfRun
+	if id, err := strconv.Atoi(pid); err == nil && id > 1 {
+		h.PID = id
+	}
+	return h, nil
+}
+
+// Running says which kali-delta works in the folder. It needs no good
+// configuration.
+func Running(dir string) (Holder, error) { return holderOf(lockPath(dir)) }
+
+// holderOf reads a lock file.
+func holderOf(path string) (Holder, error) {
+	file, err := os.Open(path) // #nosec G304 -- a name that this program made
+	if errors.Is(err, fs.ErrNotExist) {
+		return Holder{}, nil
+	}
+	if err != nil {
+		return Holder{}, err
+	}
+	defer release(file)
+	err = syscall.Flock(int(file.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) // #nosec G115 -- a small number
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return readHolder(file)
+	}
+	return Holder{}, err
 }

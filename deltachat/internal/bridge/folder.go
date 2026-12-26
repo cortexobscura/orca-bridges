@@ -20,6 +20,8 @@ const connectTime = time.Minute
 type Folder struct {
 	dir    string
 	config Config
+	// shared is one folder for all data folders of this user.
+	shared string
 
 	// The tests replace these.
 	fetch func(ctx context.Context, dir string) (string, error)
@@ -41,7 +43,11 @@ func Open(dir string) (*Folder, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Folder{dir: dir, config: c, fetch: deltachat.Fetch, sync: (*os.File).Sync,
+	shared, err := os.UserCacheDir()
+	if err != nil {
+		return nil, err
+	}
+	return &Folder{dir: dir, config: c, shared: filepath.Join(shared, "kali-delta"), fetch: deltachat.Fetch, sync: (*os.File).Sync,
 		start: func(binary, accounts string) (Core, error) { return deltachat.Start(binary, accounts) }}, nil
 }
 
@@ -51,15 +57,24 @@ func (f *Folder) coreDir() string { return filepath.Join(f.dir, "core", deltacha
 
 var errNoAccount = errors.New("there is no complete account yet: run kali-delta setup")
 
-// open starts core, but does not go online. The account is 0 when there is none
-// yet. It first removes all invites, so that a crash in a pairing leaves none.
-func (f *Folder) open(ctx context.Context) (c Core, account uint32, configured bool, err error) {
+// findCore returns the path of the pinned core. Its digest is checked at a start.
+func (f *Folder) findCore() (string, error) {
 	binary, err := deltachat.Path(f.coreDir())
 	if err == nil {
 		_, err = os.Stat(binary)
 	}
 	if err != nil {
-		return nil, 0, false, Stop{fmt.Errorf("the pinned core is not there: run kali-delta setup: %w", err)}
+		return "", fmt.Errorf("the pinned core is not there: run kali-delta setup: %w", err)
+	}
+	return binary, nil
+}
+
+// open starts core, but does not go online. The account is 0 when there is none
+// yet. It first removes all invites, so that a crash in a pairing leaves none.
+func (f *Folder) open(ctx context.Context) (c Core, account uint32, configured bool, err error) {
+	binary, err := f.findCore()
+	if err != nil {
+		return nil, 0, false, Stop{err}
 	}
 	started, err := f.start(binary, f.accounts())
 	if err != nil {
@@ -161,6 +176,13 @@ func (f *Folder) Pair(ctx context.Context, terminal, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if s.Owner != nil {
+		free, err := f.lockAccount(*s.Owner)
+		if err != nil {
+			return err
+		}
+		defer free()
+	}
 	c, account, configured, err := f.open(ctx)
 	if err != nil {
 		return err
@@ -256,7 +278,7 @@ func (f *Folder) Status(ctx context.Context, out io.Writer) (ready bool, err err
 	}
 	unlock, lockErr := f.lock("")
 	if errors.Is(lockErr, errActive) {
-		say("bridge", "it runs now. the account and the key of the owner are checked at each start of it")
+		say("account", "in use. it and the key of the owner are checked at each start of the bridge")
 		return s.Owner != nil && f.config.missing() == "", err
 	}
 	if errors.Is(lockErr, errRunning) {

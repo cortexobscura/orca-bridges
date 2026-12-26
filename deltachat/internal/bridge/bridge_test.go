@@ -227,7 +227,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	x := &fixture{Folder: f, core: &fakeCore{t: t, fail: map[string]error{},
 		db: &database{key: "KEY", contacts: []uint32{11, 12}, messages: map[uint32]deltachat.Message{}}}}
-	x.db = x.core.db
+	x.db, f.shared = x.core.db, t.TempDir()
 	f.sync = func(*os.File) error { return nil }
 	f.fetch = func(_ context.Context, dir string) (string, error) {
 		path, err := deltachat.Path(dir)
