@@ -400,6 +400,8 @@ func TestDiskFailureStopsBeforeTheBot(t *testing.T) {
 	w := newWorld(t, "answer")
 	err := w.runs(w.bridge(false), func() {
 		w.eventually("stream", func() bool { return w.server.open() > 0 })
+		// The start of kali post would make the state folder again.
+		w.eventually("post folder", func() bool { _, err := os.Stat(filepath.Dir(socketPath(w.cfg))); return err == nil })
 		if err := os.RemoveAll(filepath.Dir(w.cfg.StateFile)); err != nil {
 			t.Fatal(err)
 		}
