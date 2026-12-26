@@ -52,7 +52,7 @@ func (c Config) offlineText(name string) string {
 	if !username.MatchString(name) {
 		name = "there"
 	}
-	return pingAll.ReplaceAllString(clean(strings.ReplaceAll(c.Offline, "{user}", name)), "@\u200b$1")
+	return pingAll.ReplaceAllString(redact(clean(strings.ReplaceAll(c.Offline, "{user}", name))), "@\u200b$1")
 }
 
 // hold keeps a question that surely did not reach the bot until Orca is back.

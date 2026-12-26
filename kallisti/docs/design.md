@@ -268,7 +268,15 @@ a role that is only a line in the prompt is no control, because prompt injection
 
 ### the answer is public in the channel
 
-**all members of the channel can read an answer.** other people and other bots can be in it. the fixed instructions must say: your answer goes to a shared channel that other people read; do not include secrets, private paths or private repository details. this is a request to the model and not a control. a filter for known secret patterns before the post is a useful second step, and also not complete.
+**all members of the channel can read an answer.** other people and other bots can be in it. the fixed instructions must say: your answer goes to a shared channel that other people read; do not include secrets, private paths or private repository details. this is a request to the model and not a control.
+
+**a filter removes secrets with a fixed form** from each text of the bot, also from one for `kali post`. it is against accidents, for example when the bot pastes the output of a command. each one becomes `[removed]`, and the log says that something was removed, and not what.
+
+- **what it finds:** tokens of kallisti, github, gitlab, anthropic, openai, openrouter, google (api keys), npm, hugging face, stripe (live keys) and slack, also webhook addresses of slack; key ids of aws; json web tokens; private keys (pem, openssh, pgp, age); an address with a password in it; the value after `authorization: bearer` or `basic`; and pairing links of orca, which give full access to a machine.
+- **where it is:** `redact` in `text.go`. `split` uses it before a text is cut into messages, so no secret is in two of them. the offline message and the titles of pull requests, which do not go through `split`, use it too. all other texts are fixed words of the bridge. as a last step, the client of the chat server removes the exact token of the bridge, whatever its form is.
+- **what it does not do: it does not catch a password in plain words, and not a changed token,** such as one in base64 or with spaces in it. it does not know secrets with no fixed form, such as the secret key of aws. so it does not stop a bot that wants to post a secret.
+- **not filtered on purpose:** paths, long random words and `name=value`. a check on real text gave many false alarms, for example commit ids. in about 6500 lines of real text, the filter has one: `authorization: bearer` with the start of a token as an example.
+- the permission settings of the bot stay the real control. a secret that was in an answer is still in the history of orca, so replace it.
 
 ### the trust model
 

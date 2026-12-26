@@ -302,7 +302,7 @@ func quoteTitle(title string) string {
 		}
 		return r
 	}, strings.ToValidUTF8(title, "\uFFFD"))
-	r := []rune(strings.TrimSpace(spaces.ReplaceAllString(title, " ")))
+	r := []rune(strings.TrimSpace(spaces.ReplaceAllString(redact(title), " ")))
 	if len(r) > titleChars {
 		r = append(r[:titleChars-1], '…')
 	}

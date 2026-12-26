@@ -986,6 +986,9 @@ func (b *Bridge) deliver(q question, text string) error {
 		text = ""
 	}
 	parts := split(text, b.cfg.Limits.AnswerChars)
+	if hasSecret(text) {
+		b.log.Warn("a secret was removed from an answer", "message", q.Message, "question", q.ID)
+	}
 	b.log.Info("answer", "message", q.Message, "question", q.ID, "chars", utf8.RuneCountInString(text), "parts", len(parts), "seconds", int(time.Since(q.Sent).Seconds()))
 	// The bot can find that nothing from an outage needs an answer any more.
 	if len(parts) == 0 && (q.Unsure || q.CatchUp && formWord.MatchString(clean(text))) {
