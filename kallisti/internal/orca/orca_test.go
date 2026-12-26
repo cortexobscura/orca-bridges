@@ -375,3 +375,25 @@ func TestCreateTerminalArguments(t *testing.T) {
 		t.Errorf("got %q, %v", got, err)
 	}
 }
+
+func TestDefaultBin(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	if got := defaultBin("darwin"); got != macBin {
+		t.Errorf("macos: got %q", got)
+	}
+	if got := defaultBin("linux"); got != "" {
+		t.Errorf("no cli: got %q", got)
+	}
+	// orca can be the screen reader, so orca-ide goes first.
+	for _, name := range []string{"orca", "orca-ide"} {
+		path := filepath.Join(dir, name)
+		// #nosec G306 -- the stand-in must be executable.
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if got := defaultBin("linux"); got != path {
+			t.Errorf("got %q, want %q", got, path)
+		}
+	}
+}

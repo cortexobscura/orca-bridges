@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -100,7 +101,7 @@ func (l Limits) offlineAge() time.Duration { return time.Duration(l.OfflineSecon
 func defaults() Config {
 	return Config{
 		Chat:    orca.NewChat,
-		OrcaBin: orca.DefaultBin,
+		OrcaBin: orca.DefaultBin(),
 		Direct:  true, Unaddressed: true,
 		Offline: "Hey {user}, sorry, I am offline right now. I will look at your messages when I am back.",
 		Limits: Limits{
@@ -229,6 +230,10 @@ func (c Config) Validate() error {
 		return errors.New("config: mailbox_workspace must be an absolute path")
 	}
 	for name, path := range map[string]string{"token_file": c.TokenFile, "state_file": c.StateFile, "orca_bin": c.OrcaBin} {
+		// Only a start needs orca, so CheckOffline reports that there is none.
+		if name == "orca_bin" && path == "" && runtime.GOOS != "darwin" {
+			continue
+		}
 		if !filepath.IsAbs(path) {
 			return fmt.Errorf("config: %s must be an absolute path", name)
 		}
@@ -361,6 +366,9 @@ func CheckOffline(c Config) error {
 	}
 	if _, err := ReadToken(c.TokenFile); err != nil {
 		return err
+	}
+	if c.OrcaBin == "" {
+		return errors.New("orca_bin: not set, and PATH has no orca-ide or orca; set orca_bin to the absolute path of the orca cli")
 	}
 	info, err := os.Stat(c.OrcaBin)
 	if err != nil {

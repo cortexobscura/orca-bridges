@@ -89,7 +89,7 @@ func preview(s string) string {
 
 func run(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("orca-probe", flag.ContinueOnError)
-	bin := fs.String("orca", orca.DefaultBin, "path of the orca cli")
+	bin := fs.String("orca", orca.DefaultBin(), "path of the orca cli")
 	bot := fs.String("bot", "", "bot id, without the bot: prefix")
 	terminal := fs.String("terminal", "", "handle of a terminal that belongs to the probe")
 	chatID := fs.String("chat", "", "new, or the id of a chat an earlier run started")

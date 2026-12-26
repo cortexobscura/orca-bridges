@@ -9,14 +9,33 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 )
 
-// DefaultBin is where the macOS app keeps its CLI.
-const DefaultBin = "/Applications/Orca.app/Contents/Resources/bin/orca"
+// macBin is where the macOS app keeps its CLI.
+const macBin = "/Applications/Orca.app/Contents/Resources/bin/orca"
+
+// DefaultBin returns the CLI to use when the configuration names none, or ""
+// when there is none.
+func DefaultBin() string { return defaultBin(runtime.GOOS) }
+
+func defaultBin(goos string) string {
+	if goos == "darwin" {
+		return macBin
+	}
+	// On Linux the app installs its CLI as orca-ide, because orca is also the
+	// name of the GNOME screen reader.
+	for _, name := range []string{"orca-ide", "orca"} {
+		if path, err := exec.LookPath(name); err == nil {
+			return path
+		}
+	}
+	return ""
+}
 
 // maxOutput bounds what is read from one CLI call.
 const maxOutput = 4 << 20
