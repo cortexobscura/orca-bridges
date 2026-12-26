@@ -29,11 +29,14 @@ const (
 	goodPAT  = "kallisti_pat_abcdefgh12345678"
 )
 
+// fakeDir names the folder of a test's fake orca in the environment.
+const fakeDir = "FAKE_DIR"
+
 // The test binary is also the fake orca program: the bridge starts it as a
 // separate process, as it does with the real one.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 2 && os.Args[1] == "fake-orca" {
-		os.Exit(fakeOrca(os.Args[2], os.Args[3:]))
+	if dir := os.Getenv(fakeDir); dir != "" {
+		os.Exit(fakeOrca(dir, os.Args[1:]))
 	}
 	os.Exit(m.Run())
 }
@@ -81,7 +84,11 @@ func withWorld(dir string, f func(*orcaWorld)) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o600)
+	// The bridge can kill the fake program at any moment.
+	if err = os.WriteFile(path+".new", b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(path+".new", path)
 }
 
 func answerMail(n int, body string) mail {
@@ -393,16 +400,11 @@ func newWorld(t *testing.T, mode string) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := filepath.Join(dir, "orca")
-	// #nosec G306 -- the stand-in must be executable.
-	if err = os.WriteFile(bin, []byte("#!/bin/sh\nexec '"+self+"' fake-orca '"+dir+"' \"$@\"\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	w := &world{t: t, server: newChatServer(t), dir: dir, log: &syncBuffer{}}
 	w.set(func(o *orcaWorld) { o.Mode = mode })
 	c := defaults()
 	c.Server, c.Username, c.Channel, c.Allowed = w.server.URL, "kali", channel, []uint32{owner}
-	c.Bot, c.Terminal, c.OrcaBin = botID, terminal, bin
+	c.Bot, c.Terminal, c.OrcaBin = botID, terminal, self
 	c.TokenFile, c.StateFile = filepath.Join(dir, "token"), filepath.Join(dir, "state", "state.json")
 	if err = os.WriteFile(c.TokenFile, []byte(goodPAT+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -430,6 +432,8 @@ func (w *world) bridge(dry bool) *Bridge {
 	if err != nil {
 		w.t.Fatal(err)
 	}
+	// A program built with -race sleeps for a second when it ends.
+	b.orca.Env = append(b.orca.Env, fakeDir+"="+w.dir, "GORACE=atexit_sleep_ms=0")
 	b.mailWait, b.retryMin, b.retryMax, b.tick = 200*time.Millisecond, 5*time.Millisecond, 50*time.Millisecond, 10*time.Millisecond
 	return b
 }
