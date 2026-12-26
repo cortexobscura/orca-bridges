@@ -200,7 +200,8 @@ A `send_msg` that reaches its deadline can still finish later. So the bridge fir
 ### when something is down
 
 - **The bridge or the Mac is down.** The relay keeps messages for 30 days, says its info page. After the start, messages up to 24 hours old go to the bot as one bundle, with their times. For older ones the owner is told to send them again.
-- **Orca is down.** As in kali: the owner is told one time, the messages wait, and then they go as one bundle.
+- **Orca is down.** As in kali: the owner is told one time, the messages wait, and then they go as one bundle. When Orca runs but the mailbox or the chat does not work, the owner is told after 2 minutes. A message that waits for more than 24 hours is dropped, and the owner is told.
+- **All messages that wait go as one question**, at most 50 with 100,000 characters. So it is the same after an outage, after a restart, and when the owner writes while the bot works.
 - **The network is away.** The core waits and sends later. **[run]** When the relay answers with errors, `state` 24 comes after 10 to 32 minutes, and the rule above helps. **[read: scheduler.rs:652]**
 
 ### double answers
@@ -212,7 +213,7 @@ A `send_msg` that reaches its deadline can still finish later. So the bridge fir
 ### long answers and limits
 
 - An app cuts a text for display after 38 lines of 100 characters. **[run]** So a part has at most 3,000 characters and 30 such lines.
-- An answer has at most 5 parts. Then comes a note that it was cut.
+- An answer has at most 5 parts. Then comes a note that it was cut. Only the first part quotes the message of the owner.
 - The relay software allows 60 messages a minute and 10 at once by default. A reaction is also a message. **[read: chatmail/relay 51f049c, config.py:31]** We take the same values for cm.dctui.me. **[assumed]**
 - The bridge sends at most one message each 2 seconds, and no read receipts.
 
@@ -244,7 +245,7 @@ All is in `~/.config/kali-delta/`, mode 0700:
 
 | path | content | secret |
 | --- | --- | --- |
-| `config.json` | the relay, the display name, the bot id; later the workspace and limits | no |
+| `config.json` | the relay, the display name, the bot id, the chat, the mailbox | no |
 | `state.json` | pairing, record, waiting texts | yes |
 | `accounts/` | the core's folder: private key, relay password, messages in plain text | **yes** |
 | `core/<version>/` | the pinned binary | no |
