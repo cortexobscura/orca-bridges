@@ -97,7 +97,7 @@ a role belongs to a registered user id. it changes only in the configuration fil
 "public_repositories": ["example/project"]
 ```
 
-the ids are examples. what a member can write, after `@kali` or `kali,`, or as a reply to a message from `kali`:
+the ids are examples. what a member can write, after `@kali` or `kali`, or as a reply to a message from `kali`:
 
 | command | answer |
 |---|---|

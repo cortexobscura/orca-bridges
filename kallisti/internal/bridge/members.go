@@ -57,7 +57,7 @@ const (
 // that is exactly a command counts, after quoted lines, a greeting and the name.
 func commandOf(text, name string) command {
 	text = opening(text)
-	if r, n := []rune(text), utf8.RuneCountInString(name); len(r) > n && strings.EqualFold(string(r[:n]), name) && (r[n] == ',' || r[n] == ':') {
+	if r, n := []rune(text), utf8.RuneCountInString(name); len(r) > n && strings.EqualFold(string(r[:n]), name) && (r[n] == ',' || r[n] == ':' || unicode.IsSpace(r[n])) {
 		text = string(r[n+1:])
 	}
 	switch strings.ToLower(strings.Trim(text, " \t\n\r,:.?!`")) {

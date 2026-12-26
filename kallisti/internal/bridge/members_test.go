@@ -111,7 +111,9 @@ func TestCommandOf(t *testing.T) {
 	for text, want := range map[string]command{
 		"": cmdHelp, "help": cmdHelp, " HELP! ": cmdHelp, "status": cmdStatus, "Status?": cmdStatus, ", status": cmdStatus,
 		"prs": cmdPulls, "pull requests": cmdPulls, "`prs`": cmdPulls,
-		"kali, status": cmdStatus, "KALI: status": cmdStatus, "hey kali, status": cmdStatus, "hey  status": cmdStatus, "> words\nstatus": cmdStatus,
+		"kali, status": cmdStatus, "KALI: status": cmdStatus, "kali status": cmdStatus, "hey kali prs": cmdPulls, "kali, pull requests": cmdPulls,
+		"kali pull requests?": cmdPulls, "kali": cmdOther, "kali is slow today": cmdOther, "kali-bridge status": cmdOther, "kali's status": cmdOther,
+		"hey kali, status": cmdStatus, "hey  status": cmdStatus, "> words\nstatus": cmdStatus,
 		"status please": cmdOther, "status; owner": cmdOther, "prs example/secret": cmdOther, "help\nstatus": cmdOther,
 		"> status\nwhat is this": cmdOther, "kalium, status": cmdOther, "owner": cmdOther, "/status": cmdOther,
 	} {
@@ -502,7 +504,7 @@ func TestMemberNeedsNoMention(t *testing.T) {
 	b, _ := w.memberBridge()
 	stop := w.begin(b)
 	before := read(t, path)
-	w.server.say(message(11, member, "kali, help"))
+	w.server.say(message(11, member, "kali help"))
 	w.posts(1)
 	const ours = 5000 // The id that the server gave to the first reply.
 	for i, m := range addresses(20, member, ours) {
