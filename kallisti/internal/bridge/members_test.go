@@ -312,10 +312,11 @@ func TestRefusedCommandIsNotAnsweredLater(t *testing.T) {
 	}
 }
 
-// A post to a member can fail in each way, and the bridge goes on.
+// A post to a member can fail in each way, and the bridge goes on. A 429 has its
+// own test.
 func TestRefusedPostToAMember(t *testing.T) {
 	t.Parallel()
-	for _, status := range []int{400, 401, 403, 404, 429, 500} {
+	for _, status := range []int{400, 401, 403, 404, 500} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			t.Parallel()
 			w := withMember(t, "answer")
@@ -328,9 +329,44 @@ func TestRefusedPostToAMember(t *testing.T) {
 			})
 			w.server.say(message(12, owner, "@kali question"))
 			w.eventually("the answer", func() bool { return slices.Contains(w.server.texts(), "answer 1") })
-			if status == 429 || status == 500 {
+			if status == 500 {
 				w.eventually("the reply", func() bool { return slices.Contains(w.server.texts(), sayHelp) })
 			}
+		})
+	}
+}
+
+// Slow mode counts the posts of the account. After a 429, on whatever post,
+// members get no reply for a time, so they cannot hold each answer again.
+func TestTooManyPostsPausesMembers(t *testing.T) {
+	t.Parallel()
+	for name, first := range map[string]uint32{"owner's post": owner, "member's post": member} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := withMember(t, "answer")
+			w.server.failPosts, w.server.status = 1, 429
+			b, g := w.memberBridge()
+			b.members.pause = 3 * time.Second
+			w.begin(b)
+			w.server.say(message(11, first, "@kali help"))
+			w.eventually("the pause", func() bool { return strings.Contains(w.log.String(), "members get no replies for a time") })
+			paused := time.Now()
+			for i, text := range []string{"help", "status", "prs"} {
+				w.server.say(message(int64(12+i), member, "@kali "+text))
+			}
+			w.server.say(message(20, owner, "@kali question"))
+			want := []string{"answer 1"}
+			if first == owner {
+				want = append(want, "answer 2")
+			}
+			w.expect(want...)
+			if time.Since(paused) < 2*time.Second && len(g.all()) != 0 {
+				t.Error("github was asked in the pause")
+			}
+			// Commands from the pause stay without a reply, and later ones work.
+			w.eventually("the end of the pause", func() bool { return time.Since(paused) > 3100*time.Millisecond })
+			w.server.say(message(30, member, "@kali help"))
+			w.expect(append(want, sayHelp)...)
 		})
 	}
 }

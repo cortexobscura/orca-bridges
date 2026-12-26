@@ -42,6 +42,8 @@ const (
 	queueAge     = 2 * time.Hour
 	handledAge   = 25 * time.Hour
 	historyPages = 10
+	// How often a post of an answer is tried again after a 400.
+	maxRefusals = 5
 )
 
 // Bridge connects one channel and one bot. Run owns all of its state; every
@@ -77,7 +79,9 @@ type Bridge struct {
 	madeAt                time.Time
 	deadBox               string
 	postFails, checkFails int
-	lastRefusal           time.Time
+	// refusals counts the 400s for the first post of the outbox.
+	refusals    int
+	lastRefusal time.Time
 
 	members memberDesk
 }
@@ -534,7 +538,7 @@ func (b *Bridge) posted(p post, m kallisti.Message, err error) error {
 	code := kallisti.Status(err)
 	switch {
 	case err == nil:
-		b.postFails = 0
+		b.postFails, b.refusals = 0, 0
 		s.Outbox = slices.DeleteFunc(s.Outbox, func(o post) bool { return o.Nonce == p.Nonce })
 		s.posted(m.ID)
 		if err = s.save(); err != nil {
@@ -544,10 +548,17 @@ func (b *Bridge) posted(p post, m kallisti.Message, err error) error {
 		return b.checkOwnID(m)
 	case code == http.StatusUnauthorized || code == http.StatusForbidden:
 		return Stop{fmt.Errorf("the access token may not post: %w", err)}
+	case code == http.StatusBadRequest && b.refusals < maxRefusals:
+		// This can be a rule about time, such as one post in 5 seconds for a new
+		// account, and then a reply to a member can cause it.
+		b.refusals++
 	case code >= 400 && code < 500 && code != http.StatusTooManyRequests && code != http.StatusRequestTimeout:
+		b.postFails, b.refusals = 0, 0
 		b.log.Error("the server refused a post; the rest of that answer is dropped", "reply_to", p.Reply, "error", err)
 		s.Outbox = slices.DeleteFunc(s.Outbox, func(o post) bool { return o.Reply == p.Reply })
 		return s.save()
+	case code == http.StatusTooManyRequests:
+		b.pauseMembers()
 	}
 	wait := b.backoff(b.postFails)
 	b.postFails++

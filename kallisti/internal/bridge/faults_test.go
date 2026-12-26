@@ -1,13 +1,17 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -250,11 +254,12 @@ func (n noAnswer) WriteHeader(int)             {}
 // an answer without its first part must not appear.
 func TestRefusedPostDropsOnlyThatAnswer(t *testing.T) {
 	t.Parallel()
-	for _, status := range []int{400, 404} {
+	// A 400 can be a rule about time, so it is tried again before the drop.
+	for status, tries := range map[int]int{400: 1 + maxRefusals, 404: 1} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			t.Parallel()
 			w := newWorld(t, "answer")
-			w.server.failPosts, w.server.status = 1, status
+			w.server.failPosts, w.server.status = tries, status
 			w.seed(func(s *state) {
 				s.enqueue(5, time.Now(), "part 1", "part 2", "part 3")
 				s.enqueue(6, time.Now(), "other answer")
@@ -262,6 +267,43 @@ func TestRefusedPostDropsOnlyThatAnswer(t *testing.T) {
 			w.begin(w.bridge(false))
 			w.expect("other answer")
 		})
+	}
+}
+
+// The server can refuse a new account that posts two times in 5 seconds with a
+// 400. A reply to a member must not make an owner's answer disappear by it.
+func TestAnswerSurvivesARefusalForAWhile(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "answer")
+	var mu sync.Mutex
+	var nonces []string
+	w.front(func(rw http.ResponseWriter, r *http.Request) bool {
+		if !isPost(r) {
+			return false
+		}
+		b, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(b))
+		var p post
+		_ = json.Unmarshal(b, &p)
+		mu.Lock()
+		defer mu.Unlock()
+		nonces = append(nonces, p.Nonce)
+		// Each part of the answer is refused as often as it may be.
+		if len(nonces)%(1+maxRefusals) != 0 {
+			rw.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		return false
+	})
+	w.seed(func(s *state) { s.enqueue(5, time.Now(), "part 1", "part 2") })
+	w.begin(w.bridge(false))
+	w.expect("part 1", "part 2")
+	mu.Lock()
+	defer mu.Unlock()
+	for i, n := range nonces {
+		if first := nonces[i/(1+maxRefusals)*(1+maxRefusals)]; n == "" || n != first {
+			t.Errorf("try %d has another nonce", i)
+		}
 	}
 }
 

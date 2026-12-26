@@ -45,6 +45,9 @@ const (
 	maxMemberPosts = 16
 	memberPostAge  = 5 * time.Minute
 	memberRefusal  = time.Minute
+	// A 429 can be the slow mode of the channel, which is an hour at most. It
+	// counts all posts of the account.
+	memberPause = time.Hour
 	// The rate needs an hour, and an older message is never read again.
 	memberHandledAge = 2 * time.Hour
 	titleChars       = 60
@@ -90,6 +93,9 @@ type memberDesk struct {
 	posting   bool
 	postAfter time.Time
 	fails     int
+	// Until paused, members get no reply. pause is how long that takes.
+	paused time.Time
+	pause  time.Duration
 
 	// waiting has the messages that asked for pull requests during a refresh.
 	waiting  []int64
@@ -100,7 +106,7 @@ type memberDesk struct {
 
 func newMemberDesk() memberDesk {
 	return memberDesk{
-		github: github.New(nil), started: time.Now(),
+		github: github.New(nil), started: time.Now(), pause: memberPause,
 		seen: map[uint32]int64{}, refused: map[uint32]time.Time{}, pulls: map[string]repoPulls{},
 	}
 }
@@ -114,6 +120,10 @@ func (b *Bridge) acceptMember(message int64, user uint32, do command, now time.T
 	}
 	d.seen[user] = message
 	log := b.log.With("message", message, "user", user, "role", roleMember)
+	if now.Before(d.paused) {
+		log.Debug("command refused", "access", "refuse", "reason", "pause")
+		return nil
+	}
 	if s.asked(user, now.Add(-time.Minute)) >= b.cfg.Limits.MemberPerMinute ||
 		s.asked(user, now.Add(-time.Hour)) >= b.cfg.Limits.MemberPerHour {
 		// Nothing is saved here, so a flood costs no disk work.
@@ -149,6 +159,18 @@ func (b *Bridge) acceptMember(message int64, user uint32, do command, now time.T
 		b.tellMember(message, now, sayHelp)
 	}
 	return nil
+}
+
+// pauseMembers keeps the turns of the account for the owner. Without it, a
+// member could make each answer to an owner wait.
+func (b *Bridge) pauseMembers() {
+	d := &b.members
+	if b.cfg.count(roleMember) == 0 {
+		return
+	}
+	d.paused = time.Now().Add(d.pause)
+	d.outbox, d.waiting = nil, nil
+	b.log.Warn("too many posts for the server: members get no replies for a time", "until", d.paused.Format(time.RFC3339))
 }
 
 func clock(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
@@ -194,11 +216,12 @@ func (b *Bridge) postToMember(ctx context.Context, p post) {
 			// The pause leaves room in the server's rate for the owner.
 			d.postAfter = time.Now().Add(b.tick)
 			code := kallisti.Status(err)
-			if err != nil && (code < 400 || code >= 500 || code == http.StatusTooManyRequests || code == http.StatusRequestTimeout) {
+			if code == http.StatusTooManyRequests {
+				b.pauseMembers()
+				return nil
+			}
+			if err != nil && (code < 400 || code >= 500 || code == http.StatusRequestTimeout) {
 				wait := b.backoff(d.fails)
-				if code == http.StatusTooManyRequests {
-					wait = b.retryMax
-				}
 				d.fails++
 				d.postAfter = time.Now().Add(wait)
 				b.log.Warn("post to a member failed", "reply_to", p.Reply, "error", err, "retry_in", wait)
