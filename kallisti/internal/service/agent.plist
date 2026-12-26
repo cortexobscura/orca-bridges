@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{{xml .Label}}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{{xml .Bin}}</string>
+		<string>service</string>
+		<string>-config</string>
+		<string>{{xml .Config}}</string>
+		<string>-log</string>
+		<string>{{xml .Log}}</string>
+	</array>
+	<!-- Start at login. -->
+	<key>RunAtLoad</key>
+	<true/>
+	<!-- Start again after a crash or an error, but not after a clean end. -->
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<!-- Seconds between two starts. -->
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+	<!-- A send to Orca can take a minute, and a stop waits for it. -->
+	<key>ExitTimeOut</key>
+	<integer>90</integer>
+	<!-- Orca runs only in the desktop session. -->
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<!-- 077: only the owner can read what it writes. -->
+	<key>Umask</key>
+	<integer>63</integer>
+	<!-- The program keeps its own log, which has a size limit. -->
+	<key>StandardOutPath</key>
+	<string>/dev/null</string>
+	<key>StandardErrorPath</key>
+	<string>/dev/null</string>
+</dict>
+</plist>
