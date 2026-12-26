@@ -77,7 +77,7 @@ the person who sent the code is the owner. the bot knows the owner by the key, n
 bin/kali-delta status
 ```
 
-it says if the account is there, and if the owner is paired and still has the same key. it shows no secret, and does not go online. the exit code is 1 when something is missing.
+it says if the account is there, and if the owner is paired and still has the same key. after the pairing it also says how many messages wait, and when the last one came and went. it shows no text and no secret, and does not go online. the exit code is 1 when something is missing.
 
 each command takes `-dir <folder>` for another data folder.
 

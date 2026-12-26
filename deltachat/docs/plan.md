@@ -56,7 +56,7 @@ We never call `init_transports`. It lets the core add up to three public relays 
 
 ### events
 
-- `IncomingMsg` only means "look now". Its fields `chatId` and `msgId` are used in `pair` alone.
+- `IncomingMsg` only means "look now". Its fields `chatId` and `msgId` are used in `pair`, and for the log line about a stranger.
 - `ImapInboxIdle` means that the account is connected and has read its inbox. `pair` waits for it.
 - `IncomingReaction` (`chatId`, `contactId`, `msgId`, `reaction`) is the only source for the owner's reactions.
 
@@ -165,7 +165,7 @@ Deletes, credentials and access changes need a confirmation in Orca. This is a r
 
 `state.json` is written as in kali: a new file, sync, rename, sync of the folder. It has the pairing, the handled message ids with their `timestamp`, a floor, the queue, the open and late questions, and the outbox.
 
-New messages are the ids in the chat that are above the floor and not handled. A late message gets a higher id, but an earlier place in the list, so the bridge always reads the whole list. **[run]** The code message of the pairing is the first floor. The floor never passes an id that is not handled. A message that is not fully downloaded waits for the next look.
+New messages are the ids in the chat that are above the floor and not handled. A late message gets a higher id, but an earlier place in the list, so the bridge always reads the whole list. **[run]** The code message of the pairing is the first floor. The floor never passes an id that is not handled, and stays about 100 messages behind: after a power cut a new message can get an id below the newest one, and must not look like an old one. A message that is not fully downloaded waits for the next look.
 
 After a power cut, the core can give an old id to a new message. So after a start and after an event, the bridge compares the `timestamp` of a handled id too. Another time means a new message. An edit does not change it. **[read: chat.rs:2801]**
 
@@ -181,14 +181,14 @@ After a power cut, the core can give an old id to a new message. So after a star
 | during `send_msg` | see below |
 | after `send_msg` | the core has it; the bridge calls `resend_messages` when it still waits |
 
-`send_msg` takes no id of ours, so a second call would send a second message. Before each call, the bridge saves the highest message id of the chat. After a crash it looks for its own message (`fromId` 1) with the same text above that id. If it is there, it was given to the core. If not, it is sent now. This was right in 3,901 of 3,901 tests. **[run]**
+`send_msg` takes no id of ours, so a second call would send a second message. Before each call, the bridge saves the highest message id of the chat. After a crash it looks for its own message (`fromId` 1) with the same text above that id. If it is there, it was given to the core. If not, it is sent now. The comparison ignores characters that nobody sees, because the core takes some of them out of a text that it sends. **[read: chat.rs:2416]** This was right in 3,901 of 3,901 tests. **[run]**
 
 A `send_msg` that reaches its deadline can still finish later. So the bridge first stops the child, and then looks.
 
 **Given to the core is not sent.** About 8% of these stops left a message at `state` 20 with no send job, also with a normal end of stdin. The core never repairs this. **[run]** So:
 
 - `state` 26 or more: the relay has it. The item leaves the outbox. It does not prove that the owner has it.
-- `state` 20 after a start: the bridge calls `resend_messages` one time for this start. The message keeps its Message-ID, so the owner sees one copy. **[run]**
+- `state` 20 after a start: the bridge calls `resend_messages` one time for this start, before it gives the core anything new, so the parts of an answer stay in order. The message keeps its Message-ID, so the owner sees one copy. **[run]**
 - `state` 24: the core gave up, after six failed tries or a hard error. **[read: smtp.rs:311, 489]** The bridge calls `resend_messages` each 30 minutes for one day. Then it tells the operator in the log and in `status`.
 - The id is known, but the message is gone: a disappearing timer removed it. It counts as given to the core, and is not sent again. **[run]**
 
