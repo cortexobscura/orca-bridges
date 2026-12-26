@@ -1,0 +1,48 @@
+{
+  "methods": {
+    "add_account": {"params": [], "result": "uint32"},
+    "add_transport_from_qr": {"params": ["accountId uint32", "qr string"], "result": "null"},
+    "create_chat_by_contact_id": {"params": ["accountId uint32", "contactId uint32"], "result": "uint32"},
+    "get_all_account_ids": {"params": [], "result": "[]uint32"},
+    "get_chat_securejoin_qr_code": {"params": ["accountId uint32", "chatId uint32?"], "result": "string"},
+    "get_contact_encryption_info": {"params": ["accountId uint32", "contactId uint32"], "result": "string"},
+    "get_message": {"params": ["accountId uint32", "msgId uint32"], "result": "Message"},
+    "get_message_ids": {"params": ["accountId uint32", "chatId uint32", "infoOnly boolean", "addDaymarker boolean"], "result": "[]uint32"},
+    "get_next_event_batch": {"params": [], "result": "[]Event"},
+    "is_configured": {"params": ["accountId uint32"], "result": "boolean"},
+    "maybe_network": {"params": [], "result": "null"},
+    "resend_messages": {"params": ["accountId uint32", "messageIds []uint32"], "result": "null"},
+    "secure_join": {"params": ["accountId uint32", "qr string"], "result": "uint32"},
+    "send_msg": {"params": ["accountId uint32", "chatId uint32", "data MessageData"], "result": "uint32"},
+    "send_reaction": {"params": ["accountId uint32", "messageId uint32", "reaction []string"], "result": "uint32"},
+    "set_config": {"params": ["accountId uint32", "key string", "value string?"], "result": "null"},
+    "set_config_from_qr": {"params": ["accountId uint32", "qrContent string"], "result": "null"},
+    "start_io": {"params": ["accountId uint32"], "result": "null"}
+  },
+  "read": {
+    "Event": {"contextId": "uint32", "event": "EventType"},
+    "Message": {
+      "chatId": "uint32",
+      "downloadState": "DownloadState",
+      "fromId": "uint32",
+      "isForwarded": "boolean",
+      "isInfo": "boolean",
+      "quote": "MessageQuote?",
+      "state": "uint32",
+      "text": "string",
+      "timestamp": "int64",
+      "viewType": "Viewtype"
+    },
+    "MessageQuote": {"text": "string"}
+  },
+  "sent": {
+    "MessageData": {"quotedMessageId": "uint32?", "text": "string?"}
+  },
+  "events": {
+    "IncomingMsg": {"chatId": "uint32", "msgId": "uint32"},
+    "IncomingReaction": {"chatId": "uint32", "contactId": "uint32", "msgId": "uint32", "reaction": "string"}
+  },
+  "enums": {
+    "DownloadState": ["Done"]
+  }
+}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -54,6 +55,9 @@ func fakeCore(mode string) {
 	answer := func(id uint64, result string) {
 		fmt.Printf(`{"jsonrpc":"2.0","id":%d,"result":%s}`+"\n", id, result)
 	}
+	if mode == "follows the contract" {
+		followContract(in)
+	}
 	if mode == "does not read" {
 		time.Sleep(time.Minute)
 	}
@@ -96,6 +100,41 @@ func fakeCore(mode string) {
 			answer(id, "[1]")
 		default:
 			answer(id, params)
+		}
+	}
+}
+
+// followContract gives the answers in the folder, and keeps the requests there.
+func followContract(in *bufio.Reader) {
+	dir := os.Getenv("DC_ACCOUNTS_PATH")
+	raw, err := os.ReadFile(filepath.Join(dir, "answers"))
+	if err != nil {
+		panic(err)
+	}
+	var answers map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &answers); err != nil {
+		panic(err)
+	}
+	requests, err := os.Create(filepath.Join(dir, "requests"))
+	if err != nil {
+		panic(err)
+	}
+	for {
+		line, err := in.ReadBytes('\n')
+		if err != nil {
+			os.Exit(0)
+		}
+		var r request
+		if err := json.Unmarshal(line, &r); err != nil {
+			panic(err)
+		}
+		if _, err := requests.Write(line); err != nil {
+			panic(err)
+		}
+		if answer, ok := answers[r.Method]; ok {
+			fmt.Printf(`{"id":%d,"result":%s}`+"\n", r.ID, answer)
+		} else {
+			fmt.Printf(`{"id":%d,"error":{"code":-32601,"message":"not in the contract"}}`+"\n", r.ID)
 		}
 	}
 }
