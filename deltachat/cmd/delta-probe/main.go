@@ -1,0 +1,74 @@
+// Command delta-probe proves the way from Delta Chat to a bot and back, with
+// test accounts only. It has no Orca bot, no service and no state file.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+
+	"github.com/cortexobscura/kali-delta/internal/deltachat"
+)
+
+const usage = `usage:
+  delta-probe echo [-core file] [-dir folder]
+      starts a test bot, prints an invite link and a code that are good for 10
+      minutes, and then answers the person who sent the code, until ctrl-c
+  delta-probe live [-core file] [-dir folder]
+      checks milestone 1 of docs/plan.md between three test accounts
+
+-core is the pinned deltachat-rpc-server. without it, the probe downloads it.
+-dir is the folder for the test accounts. without it, the probe makes a new one,
+and new accounts. the folder has private keys: delete it when you are done.
+`
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "delta-probe:", err)
+		stop()
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string) error {
+	commands := map[string]func(context.Context, string, string) error{"echo": echo, "live": live}
+	if len(args) == 0 || commands[args[0]] == nil {
+		return errors.New("name a command\n" + usage)
+	}
+	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	flags.Usage = func() { fmt.Fprint(os.Stderr, usage) }
+	binary := flags.String("core", "", "")
+	dir := flags.String("dir", "", "")
+	if err := flags.Parse(args[1:]); err != nil {
+		return err
+	}
+	if flags.NArg() > 0 {
+		return errors.New("too many arguments\n" + usage)
+	}
+
+	syscall.Umask(0o077)
+	var err error
+	if *dir == "" {
+		*dir, err = os.MkdirTemp("", "delta-probe-")
+	} else if *dir, err = filepath.Abs(*dir); err == nil {
+		err = os.MkdirAll(*dir, 0o700) // #nosec G703 -- the operator names the folder
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Println("folder of the test accounts:", *dir)
+	if *binary == "" {
+		fmt.Println("downloading the pinned core")
+		if *binary, err = deltachat.Fetch(ctx, *dir); err != nil {
+			return err
+		}
+	}
+	return commands[args[0]](ctx, *binary, *dir)
+}
