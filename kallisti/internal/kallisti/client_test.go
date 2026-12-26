@@ -3,6 +3,7 @@ package kallisti
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -151,5 +152,19 @@ func TestSilentStreamEnds(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("a silent stream did not end")
+	}
+}
+
+func TestPostNeverHoldsTheToken(t *testing.T) {
+	var got string
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = string(b)
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{"message":{"id":8}}`)
+	})
+	c.token = "a token of any form"
+	if _, err := c.Post(context.Background(), 3, 0, "it is "+c.token+"!", "n"); err != nil || got != `{"text":"it is [removed]!","nonce":"n"}` {
+		t.Errorf("got %s, %v", got, err)
 	}
 }

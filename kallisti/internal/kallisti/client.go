@@ -196,10 +196,14 @@ func (c *Client) History(ctx context.Context, channel, before int64) ([]Message,
 	return *r.Messages, r.More, nil
 }
 
-// Post sends a message. The same nonce stores it one time only, for a day.
+// Post sends a message. The same nonce stores it one time only, for a day. The
+// token of the client never leaves in a text, whatever its form is.
 func (c *Client) Post(ctx context.Context, channel, reply int64, text, nonce string) (Message, error) {
 	var r struct {
 		Message Message `json:"message"`
+	}
+	if c.token != "" {
+		text = strings.ReplaceAll(text, c.token, "[removed]")
 	}
 	body := struct {
 		Text  string `json:"text"`
