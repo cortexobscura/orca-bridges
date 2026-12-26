@@ -60,6 +60,11 @@ func (c Config) offlineText(name string) string {
 func (b *Bridge) hold(q question, now time.Time) error {
 	s := b.store
 	s.unqueue(q.Message)
+	if s.Outage == nil && b.unproven != nil {
+		s.Outage, b.unproven = b.unproven, nil
+		b.probeLater(now)
+		b.log.Debug("orca is still offline")
+	}
 	if s.Outage == nil {
 		s.Outage = &outage{Since: now}
 		b.probeFails, b.probeAfter = 0, now.Add(b.tick)
@@ -110,6 +115,12 @@ func (b *Bridge) ownerCommand(message int64, do command, now time.Time) {
 	}
 }
 
+// probeLater sets the time of the next look for Orca, later after each failure.
+func (b *Bridge) probeLater(now time.Time) {
+	b.probeAfter = now.Add(min(b.backoff(b.probeFails), maxProbeTicks*b.tick))
+	b.probeFails++
+}
+
 // probe looks whether Orca is back. Then all missed messages become one
 // question, before the others.
 func (b *Bridge) probe(ctx context.Context) {
@@ -122,8 +133,7 @@ func (b *Bridge) probe(ctx context.Context) {
 			b.moved(p)
 			s, now := b.store, time.Now()
 			if err != nil || ctx.Err() != nil {
-				b.probeAfter = now.Add(min(b.backoff(b.probeFails), maxProbeTicks*b.tick))
-				b.probeFails++
+				b.probeLater(now)
 				b.log.Debug("orca is not back", "error", err)
 				if ctx.Err() == nil {
 					b.fault(err, now)
@@ -137,6 +147,9 @@ func (b *Bridge) probe(ctx context.Context) {
 			b.faults = nil
 			if len(o.Missed) > 0 {
 				s.Queue = slices.Insert(s.Queue, 0, bundle(o.Missed, o.Lost, now))
+				if s.Open == nil {
+					b.unproven = &outage{Since: o.Since, Told: o.Told, Warned: o.Warned}
+				}
 			}
 			return s.save()
 		}

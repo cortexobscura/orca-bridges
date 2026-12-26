@@ -360,3 +360,58 @@ func TestOfflineText(t *testing.T) {
 		}
 	}
 }
+
+// A bridge with no mailbox yet asks Orca for one at most each minute. Between
+// two tries it still knows that Orca is offline, and refuses no message.
+func TestOutageWithNoMailbox(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "offline")
+	w.cfg.Terminal = ""
+	b := w.asService()
+	b.makeWait = 2 * time.Second
+	w.begin(b) // The first try is here.
+	w.server.say(message(11, owner, "@kali one"))
+	w.expect(offlineNow)
+	w.held(1)
+	looks := strings.Count(w.log.String(), "orca is not back")
+	w.logs(looks+3, "orca is not back")
+	if log := w.log.String(); strings.Contains(log, "the check of the mailbox and the chat failed") {
+		t.Errorf("an offline orca is a fault:\n%s", log)
+	}
+	w.mode("answer")
+	w.expect(offlineNow, "answer 1")
+}
+
+// Orca can pass the check and be offline at the send. That is still the same
+// outage until a send works.
+func TestOutageThatOnlyTheSendSees(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "answer")
+	offline := refusal("runtime_unavailable", `"requestSent":false`)
+	w.steps("send", offline, offline, offline, offline)
+	w.begin(w.bridge(false))
+	w.server.say(message(11, owner, "@kali one"))
+	w.expect(offlineNow, "answer 1")
+	if n := len(w.calls("send")); n != 5 {
+		t.Errorf("%d sends", n)
+	}
+	// The next outage has its own message.
+	w.steps("send", offline)
+	w.server.say(message(12, owner, "@kali two"))
+	w.expect(offlineNow, "answer 1", offlineNow, "answer 2")
+}
+
+// A send that works ends the outage, also when the next message waits already.
+func TestSendEndsTheOutage(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "answer")
+	offline := refusal("runtime_unavailable", `"requestSent":false`)
+	w.steps("send", offline, step{Until: "sent"}, offline)
+	w.begin(w.bridge(false))
+	w.server.say(message(11, owner, "@kali one"))
+	w.asked(1)
+	w.server.say(message(12, owner, "@kali two"))
+	w.eventually("the next one waits", func() bool { q := w.saved().Queue; return len(q) == 1 && q[0].Message == 12 })
+	w.release("sent")
+	w.expect(offlineNow, "answer 1", offlineNow, "answer 2")
+}

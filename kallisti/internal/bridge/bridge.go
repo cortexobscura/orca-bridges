@@ -90,9 +90,10 @@ type Bridge struct {
 	// comes before the id of its question.
 	recheck               bool
 	postAfter, checkAfter time.Time
-	// madeAt is the last try to make a mailbox. deadBox is a mailbox that Orca
-	// no longer reads from.
+	// madeAt is the last try to make a mailbox, and makeErr its result. deadBox is
+	// a mailbox that Orca no longer reads from.
 	madeAt                time.Time
+	makeErr               error
 	deadBox               string
 	postFails, checkFails int
 	// away is true when the last mail check found no Orca. Then a question looks
@@ -100,6 +101,9 @@ type Bridge struct {
 	away       bool
 	probeAfter time.Time
 	probeFails int
+	// unproven is an outage that ended for the check of the target, but whose
+	// messages are not sent yet. When Orca is offline at the send, it goes on.
+	unproven *outage
 	// faults has the errors, other than an Orca that does not run, that keep the
 	// present outage. faultSince is when the first of them came.
 	faults     map[string]bool
@@ -220,8 +224,10 @@ func (b *Bridge) mailbox() string {
 // place is where the next question goes, and the mailbox it comes from.
 type place struct {
 	mailbox, chat string
-	// tried is true when the bridge asked Orca for a new mailbox.
-	tried bool
+	// tried is true when the bridge asked Orca for a new mailbox, and makeErr is
+	// what Orca said.
+	tried   bool
+	makeErr error
 }
 
 // target prepares a check of the mailbox and the choice of the chat for the
@@ -232,6 +238,7 @@ func (b *Bridge) target(ctx context.Context) func() (place, error) {
 	p := place{mailbox: b.mailbox()}
 	bot, chat := b.store.Bot, b.store.Chat
 	mayMake := !b.dry && b.cfg.Workspace != "" && time.Since(b.madeAt) >= b.makeWait
+	makeErr := b.makeErr
 	return func() (place, error) {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
@@ -245,6 +252,9 @@ func (b *Bridge) target(ctx context.Context) func() (place, error) {
 			if made, err = b.orca.CreateTerminal(ctx, b.cfg.Workspace, "kali-bridge"); err == nil {
 				p.mailbox = made
 			}
+			p.makeErr = err
+		} else if orca.Gone(err) && makeErr != nil {
+			err = makeErr // The last try says more than a mailbox that is not there.
 		}
 		if err != nil {
 			return p, err
@@ -269,7 +279,7 @@ func (b *Bridge) target(ctx context.Context) func() (place, error) {
 // moved notes a new mailbox. The caller saves the state.
 func (b *Bridge) moved(p place) {
 	if p.tried {
-		b.madeAt = time.Now()
+		b.madeAt, b.makeErr = time.Now(), p.makeErr
 	}
 	if p.mailbox == b.mailbox() {
 		return
@@ -545,6 +555,9 @@ func (b *Bridge) launch(ctx context.Context) error {
 			return err
 		}
 	}
+	if !b.sending && len(s.Queue) == 0 {
+		b.unproven = nil
+	}
 	if s.Outage != nil && !b.sending && !now.Before(b.probeAfter) {
 		b.probe(ctx)
 	}
@@ -717,9 +730,11 @@ func (b *Bridge) send(q question, p place) {
 					}
 					say = sayRefused
 				}
+				b.unproven = nil
 				b.tell(q, say)
 				return s.save()
 			}
+			b.unproven = nil
 			// The wait for an answer starts when orca has the question.
 			s.Open.ID, s.Open.Chat, s.Open.Sent = sent.ID, sent.Chat, time.Now()
 			s.Bot, s.Chat = b.cfg.Bot, sent.Chat
