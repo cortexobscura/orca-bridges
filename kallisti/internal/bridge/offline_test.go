@@ -352,7 +352,7 @@ func TestOfflineText(t *testing.T) {
 	if err := good.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"", " \n", strings.Repeat("x", partChars+1), strings.Repeat("{user}", 40)} {
+	for _, bad := range []string{"", " \n", "\x00", " \x1b\x07\n", strings.Repeat("@here ", partChars/6), strings.Repeat("x", partChars+1), strings.Repeat("{user}", 40)} {
 		c := good
 		c.Offline = bad
 		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "offline_message") {

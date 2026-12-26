@@ -74,6 +74,9 @@ type User struct {
 
 const maxRepositories = 5
 
+// exampleID is in config.example.json, where the operator puts a real id.
+const exampleID = "00000000-0000-0000-0000-000000000000"
+
 // Limits bound what chat users can cause.
 type Limits struct {
 	QuestionChars int `json:"question_chars"`
@@ -217,14 +220,17 @@ func (c Config) Validate() error {
 	if err := c.checkRepositories(); err != nil {
 		return err
 	}
-	if !orca.ValidID(c.Bot) {
-		return errors.New("config: bot_id must be the bot's id, without bot:")
+	if !orca.ValidID(c.Bot) || c.Bot == exampleID {
+		return errors.New("config: bot_id must be the bot's id, without bot:, and not the zeros of the example")
 	}
 	if c.Chat != orca.NewChat && !orca.ValidID(c.Chat) {
 		return errors.New("config: chat_id must be new or a chat id")
 	}
 	if !orca.ValidTerminal(c.Terminal) && (c.Terminal != "" || c.Workspace == "") {
 		return errors.New("config: mailbox_terminal must be the handle of the bridge's own terminal, or set mailbox_workspace")
+	}
+	if c.Terminal == "term_"+exampleID {
+		return errors.New(`config: mailbox_terminal has the zeros of the example; set the handle of the bridge's own terminal, or "" with mailbox_workspace`)
 	}
 	if c.Workspace != "" && !filepath.IsAbs(c.Workspace) {
 		return errors.New("config: mailbox_workspace must be an absolute path")
@@ -238,7 +244,8 @@ func (c Config) Validate() error {
 			return fmt.Errorf("config: %s must be an absolute path", name)
 		}
 	}
-	if longest := strings.ReplaceAll(c.Offline, "{user}", strings.Repeat("x", 64)); strings.TrimSpace(c.Offline) == "" || utf8.RuneCountInString(longest) > partChars {
+	// This is the text as it goes to the channel, with the longest name.
+	if text := c.offlineText(strings.Repeat("x", 64)); strings.TrimSpace(text) == "" || utf8.RuneCountInString(text) > partChars {
 		return fmt.Errorf("config: offline_message must have text, and at most %d characters with a name of 64", partChars)
 	}
 	for _, l := range []struct {
@@ -250,7 +257,7 @@ func (c Config) Validate() error {
 		{"questions_per_hour", c.Limits.PerHour, 1, 600},
 		{"waiting_questions", c.Limits.Queue, 1, 32},
 		{"answer_wait_seconds", c.Limits.AnswerSeconds, 10, 7200},
-		{"answer_chars", c.Limits.AnswerChars, 100, 20000},
+		{"answer_chars", c.Limits.AnswerChars, 100, 6000},
 		{"missed_message_seconds", c.Limits.MissedSeconds, 10, 3600},
 		{"member_commands_per_minute", c.Limits.MemberPerMinute, 1, 10},
 		{"member_commands_per_hour", c.Limits.MemberPerHour, 1, 60},

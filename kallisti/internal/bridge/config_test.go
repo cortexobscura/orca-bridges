@@ -86,6 +86,8 @@ func TestConfig(t *testing.T) {
 		"unknown field":      func(m map[string]any) { m["allow_all"] = true },
 		"no channel":         func(m map[string]any) { delete(m, "channel_id") },
 		"http server":        func(m map[string]any) { m["server"] = "http://chat.example.org" },
+		"example bot":        func(m map[string]any) { m["bot_id"] = exampleID },
+		"example terminal":   func(m map[string]any) { m["mailbox_terminal"], m["mailbox_workspace"] = "term_"+exampleID, "/a" },
 		"bot name":           func(m map[string]any) { m["bot_id"] = "kali" },
 		"no terminal":        func(m map[string]any) { delete(m, "mailbox_terminal") },
 		"username with at":   func(m map[string]any) { m["username"] = "@kali" },

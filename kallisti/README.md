@@ -54,7 +54,7 @@ you need go 1.27.5, a running orca, and a kallisti account for the bridge that s
    | `users` | registered user ids, each with the role `owner` or `member`; see [roles](#roles). never add the id of a bot |
    | `bot_id` | the bot's id, without `bot:`. `orca bot list` prints it |
    | `chat_id` | `new`: the bridge starts its own chat and remembers it. or the id of an open chat, but not the home chat |
-   | `mailbox_terminal` | the handle from step 3 |
+   | `mailbox_terminal` | the handle from step 3. the zeros of the example are refused |
    | `state_file` | where the bridge keeps its state |
    | `mailbox_workspace` | optional: a folder that orca has as a workspace. with it, the bridge makes a new mailbox terminal there when the old one is gone. automatic start needs it. `mailbox_terminal` can then be empty |
 
@@ -321,8 +321,8 @@ the defaults of `limits`:
 | `unaddressed_per_minute`, `unaddressed_per_hour` | 4, 40 for messages with no clear address, of all owners together; a restart sets the count to 0 |
 | `waiting_questions` | 4; the same number holds separately for messages with no clear address |
 | `answer_wait_seconds` | 600 |
-| `answer_chars` | 6000 |
-| `missed_message_seconds` | 600: after a break of the connection to the server, older messages are ignored |
+| `answer_chars` | 6000, which is also the maximum |
+| `missed_message_seconds` | 600: after a break of the connection to the server, older messages are ignored. of the newer ones, the newest 1000 of the channel are read; the log warns when there were more |
 | `offline_messages`, `offline_message_seconds` | 20, 21600 (6 hours): how many messages of owners wait for a closed orca, and for how long; at most 50, 86400 |
 
 ## when it stops

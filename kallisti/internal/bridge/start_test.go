@@ -59,7 +59,7 @@ func TestConfigStopsTheStart(t *testing.T) {
 	}
 	for name, span := range map[string][2]int{
 		"question_chars": {1, 2000}, "questions_per_minute": {1, 60}, "questions_per_hour": {1, 600}, "waiting_questions": {1, 32},
-		"answer_wait_seconds": {10, 7200}, "answer_chars": {100, 20000}, "missed_message_seconds": {10, 3600},
+		"answer_wait_seconds": {10, 7200}, "answer_chars": {100, 6000}, "missed_message_seconds": {10, 3600},
 	} {
 		cases[name+" too small"] = limit(name, span[0]-1)
 		cases[name+" too large"] = limit(name, span[1]+1)
