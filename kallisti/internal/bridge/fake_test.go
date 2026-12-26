@@ -212,7 +212,9 @@ type chatServer struct {
 	nonces   map[string]int
 	posts    []map[string]any
 	streams  map[chan string]context.Context
-	reacted  int
+	// opened counts all streams, also those that ended.
+	opened  int
+	reacted int
 	// failPosts answers this many posts with status, after storing them when
 	// lose is set.
 	failPosts, status int
@@ -245,6 +247,7 @@ func (s *chatServer) serve(w http.ResponseWriter, r *http.Request) {
 		events := make(chan string, 100)
 		ctx, end := context.WithCancel(r.Context())
 		s.streams[events] = ctx
+		s.opened++
 		s.mu.Unlock()
 		// The end comes first: a sender can hold the lock until it sees it.
 		defer func() { end(); s.mu.Lock(); delete(s.streams, events); s.mu.Unlock() }()
@@ -364,6 +367,8 @@ func (s *chatServer) texts() []string {
 }
 
 func (s *chatServer) open() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.streams) }
+
+func (s *chatServer) openedStreams() int { s.mu.Lock(); defer s.mu.Unlock(); return s.opened }
 
 func message(id int64, author uint32, text string) map[string]any {
 	return map[string]any{"id": id, "channel": channel, "author": "someone", "authorId": author, "verified": true, "text": text, "at": time.Now().UnixMilli()}

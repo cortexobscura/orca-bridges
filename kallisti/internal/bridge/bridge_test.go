@@ -17,6 +17,7 @@ func (w *world) begin(b *Bridge) (stop func() error) {
 	w.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	before := w.server.openedStreams()
 	go func() { done <- b.Run(ctx) }()
 	stopped := false
 	stop = func() error {
@@ -33,7 +34,8 @@ func (w *world) begin(b *Bridge) (stop func() error) {
 		}
 	}
 	w.t.Cleanup(func() { _ = stop() })
-	w.eventually("stream", func() bool { return w.server.open() > 0 })
+	// The stream of a bridge that stopped can still be open for a moment.
+	w.eventually("stream", func() bool { return w.server.openedStreams() > before })
 	return stop
 }
 
