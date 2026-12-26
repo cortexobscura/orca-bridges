@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cortexobscura/kali/internal/orca"
 )
 
 // offlineNow is what the fake server's "someone" gets in an outage.
@@ -185,6 +187,96 @@ func TestOwnerCommandsInAnOutage(t *testing.T) {
 	w.mode("answer")
 	if _, texts := w.caughtUp(1); !slices.Equal(texts, []string{"status"}) {
 		t.Errorf("got %q", texts)
+	}
+}
+
+// Orca runs again, but the bridge cannot use its target. The messages wait for
+// the repair, and the channel hears one time that the owner is needed.
+func TestOutageWithAFaultThatStays(t *testing.T) {
+	t.Parallel()
+	const text = `level=WARN msg="the check of the mailbox and the chat failed"`
+	gone := func(o *orcaWorld) { o.Dead = []string{terminal} }
+	for name, c := range map[string]struct {
+		workspace, chat string
+		fault, repair   func(*orcaWorld)
+		cause           string
+	}{
+		"no workspace": {"", "new", gone, func(o *orcaWorld) { o.Dead = nil }, "terminal_handle_stale"},
+		"unknown workspace": {"/a/workspace", "new", func(o *orcaWorld) { gone(o); o.NoWorkspace = true },
+			func(o *orcaWorld) { o.NoWorkspace = false }, "selector_not_found"},
+		"fixed chat": {"", chatID, func(*orcaWorld) {}, func(o *orcaWorld) { o.Chats = []string{chatID} }, "is not one of this bot's chats"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, "offline")
+			w.cfg.Workspace, w.cfg.Chat = c.workspace, c.chat
+			start := func() func() error {
+				b := w.bridge(false)
+				b.Service, b.makeWait, b.faultWait = true, 0, 100*time.Millisecond
+				return w.begin(b)
+			}
+			stop := start()
+			w.server.say(message(11, owner, "@kali one"))
+			w.expect(offlineNow)
+			w.server.say(message(12, owner, "@kali two"))
+			w.held(2)
+			w.set(func(o *orcaWorld) { o.Mode = "answer"; c.fault(o) })
+			w.expect(offlineNow, sayFault)
+			looks := len(w.calls("show"))
+			w.eventually("more looks", func() bool { return len(w.calls("show")) > looks+3 })
+			if n := strings.Count(w.log.String(), text); n != 1 || !strings.Contains(w.log.String(), c.cause) {
+				t.Errorf("%d warnings\n%s", n, w.log)
+			}
+			// A restart of the bridge does not say it again.
+			if err := stop(); err != nil {
+				t.Fatal(err)
+			}
+			start()
+			looks = len(w.calls("show"))
+			time.Sleep(200 * time.Millisecond)
+			w.eventually("more looks", func() bool { return len(w.calls("show")) > looks+3 })
+			w.set(c.repair)
+			w.expect(offlineNow, sayFault, "answer 1")
+			if _, texts := w.caughtUp(1); !slices.Equal(texts, []string{"one", "two"}) {
+				t.Errorf("got %q", texts)
+			}
+			if to := w.server.posts[1]["reply"]; to != float64(12) {
+				t.Errorf("the message is a reply to %v", to)
+			}
+		})
+	}
+}
+
+func TestOutageWithAShortFault(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "offline")
+	w.begin(w.asService())
+	w.server.say(message(11, owner, "@kali one"))
+	w.expect(offlineNow)
+	w.set(func(o *orcaWorld) { o.Mode, o.Dead, o.NoWorkspace = "answer", []string{terminal}, true })
+	w.logs(1, "selector_not_found")
+	w.set(func(o *orcaWorld) { o.Dead = nil })
+	w.expect(offlineNow, "answer 1")
+}
+
+// Only the time in which Orca runs counts for a fault.
+func TestFaultStartsAgainAfterOrcaWasAway(t *testing.T) {
+	w := newWorld(t, "answer")
+	b := w.bridge(false)
+	now := time.Now()
+	b.store = &store{state: state{Outage: &outage{Missed: []question{{Message: 11}}}}}
+	stale, away := &orca.Error{Code: "terminal_handle_stale"}, &orca.Error{Code: "runtime_unavailable"}
+	b.fault(stale, now)
+	b.fault(away, now.Add(time.Minute))
+	b.fault(stale, now.Add(2*time.Minute))
+	b.fault(stale, now.Add(4*time.Minute-time.Second))
+	if n := len(b.store.Outbox); n != 0 {
+		t.Fatalf("%d messages before the wait ended", n)
+	}
+	b.fault(stale, now.Add(4*time.Minute))
+	b.fault(stale, now.Add(9*time.Minute))
+	if n := len(b.store.Outbox); n != 1 {
+		t.Errorf("%d messages", n)
 	}
 }
 

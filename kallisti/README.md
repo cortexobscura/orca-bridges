@@ -223,6 +223,7 @@ this is for a clear question of an owner. a member gets one reply and no reactio
 - at most 20 messages wait, for 6 hours at most. the oldest ones go first, and the bot hears how many are gone. a restart of the bridge keeps them.
 - **`kali help`, `kali status` and `kali prs` work for an owner** in this time, with no model. they need a clear address. they do not go to the bot.
 - a message that perhaps reached the bot is not sent again, as always.
+- **when orca is back but its mailbox or chat is not usable,** the messages still wait. after about 2 minutes the channel gets one message that the owner must check the bridge, and the log names the cause.
 
 the text is in the configuration. `{user}` is the place for the name of the person; a name with other characters than letters, numbers, `_` and `-` becomes `there`. the text cannot call `@everyone` or `@here`. the default is:
 
@@ -277,6 +278,8 @@ when the mailbox terminal is gone:
 
 - **with `mailbox_workspace`:** the next question makes a new terminal with the name `kali-bridge`, at most one each minute. the answer to a question that was open is read from the bot's chat, when the bot has finished. no question is sent again. an old `kali-bridge` tab can stay in orca; you can close it.
 - **without it:** each new question is refused. make a terminal, change `mailbox_terminal`, and start the bridge again.
+
+when a fixed `chat_id` closes, each new question is refused too. change `chat_id` to `new` or to an open chat, and start the bridge again. with `new` the bridge starts another chat by itself.
 
 logs have ids, sizes, times and error codes, and no message text. each decision has the user id, the role and `access=allow` or `access=refuse`. `-v` also logs dropped messages from the channel, such as those of users with no role. the state file has the text of waiting questions, also those that wait for orca, and of answers that are not posted yet.
 

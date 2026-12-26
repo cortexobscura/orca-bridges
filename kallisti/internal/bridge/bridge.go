@@ -69,7 +69,7 @@ type Bridge struct {
 	store   *store
 
 	// Timing, which tests make short.
-	mailWait, retryMin, retryMax, tick, makeWait, quiet, longest time.Duration
+	mailWait, retryMin, retryMax, tick, makeWait, faultWait, quiet, longest time.Duration
 
 	results chan func() error
 	dead    chan struct{}
@@ -94,6 +94,10 @@ type Bridge struct {
 	away       bool
 	probeAfter time.Time
 	probeFails int
+	// faults has the errors, other than an Orca that does not run, that keep the
+	// present outage. faultSince is when the first of them came.
+	faults     map[string]bool
+	faultSince time.Time
 	// names has the chat names of owners, only to show them.
 	names map[uint32]string
 	// refusals counts the 400s for the first post of the outbox.
@@ -125,7 +129,7 @@ func New(c Config, token string, log *slog.Logger, dry bool) (*Bridge, error) {
 	}
 	return &Bridge{
 		cfg: c, server: server, orca: orca.New(c.OrcaBin), log: log, dry: dry,
-		mailWait: 30 * time.Second, retryMin: time.Second, retryMax: time.Minute, tick: time.Second, makeWait: time.Minute, quiet: quiet, longest: longest,
+		mailWait: 30 * time.Second, retryMin: time.Second, retryMax: time.Minute, tick: time.Second, makeWait: time.Minute, faultWait: 2 * time.Minute, quiet: quiet, longest: longest,
 		results: make(chan func() error), dead: make(chan struct{}), noticed: map[string]*look{}, names: map[uint32]string{}, reacting: map[string]bool{}, recheck: true,
 		members: newMemberDesk(), desk: postDesk{requests: make(chan postRequest)},
 	}, nil
@@ -193,7 +197,7 @@ func (b *Bridge) check(ctx context.Context) error {
 	b.moved(p)
 	if err != nil && b.Service {
 		// Each question looks again, and the user is told until it works.
-		b.log.Warn("orca is not ready", "error", err)
+		b.log.Warn(notReady(err), "error", err)
 		return nil
 	}
 	return err
@@ -648,7 +652,7 @@ func (b *Bridge) ask(ctx context.Context, q question) {
 				return b.drop(q, sayExpired)
 			}
 			if err != nil && (isOffline(err) || s.Open == nil) {
-				b.log.Error("orca is not ready", "message", q.Message, "error", err)
+				b.log.Error(notReady(err), "message", q.Message, "error", err)
 				if isOffline(err) {
 					return b.hold(q, time.Now())
 				}

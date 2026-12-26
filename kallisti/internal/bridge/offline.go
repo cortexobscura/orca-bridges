@@ -11,6 +11,7 @@ import (
 )
 
 const (
+	sayFault     = "I still cannot reach the bot. My owner must check the bridge. Your messages wait."
 	sayOwnerHelp = "The bot is offline. These commands work now, after my name: `help`, `status`, `prs`. The bot gets your other messages when it is back."
 	// How long the bridge waits before it looks for Orca again, in ticks.
 	maxProbeTicks = 15
@@ -22,6 +23,8 @@ type outage struct {
 	Since time.Time `json:"since"`
 	// Told is true when the channel got the offline message.
 	Told bool `json:"told,omitempty"`
+	// Warned is true when the channel heard that the owner must check the bridge.
+	Warned bool `json:"warned,omitempty"`
 	// Missed has the messages for the bot, oldest first. Lost counts the ones
 	// that were too many or too old.
 	Missed []question `json:"missed,omitempty"`
@@ -32,6 +35,14 @@ type outage struct {
 func isOffline(err error) bool {
 	var refused *orca.Error
 	return errors.As(err, &refused) && refused.Code == "runtime_unavailable"
+}
+
+// notReady is the log text for a failed check of the target.
+func notReady(err error) string {
+	if isOffline(err) {
+		return "orca is not ready"
+	}
+	return "the check of the mailbox and the chat failed"
 }
 
 // offlineText is the message of the configuration for one user. The name comes
@@ -111,18 +122,44 @@ func (b *Bridge) probe(ctx context.Context) {
 				b.probeAfter = now.Add(min(b.backoff(b.probeFails), maxProbeTicks*b.tick))
 				b.probeFails++
 				b.log.Debug("orca is not back", "error", err)
+				if ctx.Err() == nil {
+					b.fault(err, now)
+				}
 				return s.save()
 			}
 			o := s.Outage
 			o.trim(b.cfg.Limits, now)
 			b.log.Info("orca is back", "missed", len(o.Missed), "lost", o.Lost)
 			s.Outage = nil
+			b.faults = nil
 			if len(o.Missed) > 0 {
 				s.Queue = slices.Insert(s.Queue, 0, bundle(o.Missed, o.Lost, now))
 			}
 			return s.save()
 		}
 	})
+}
+
+// fault notes why a look for Orca failed. An Orca that runs, but whose mailbox
+// or chat is not usable, can need the owner. The channel hears that one time in
+// an outage, and only when the fault stays. The messages still wait.
+func (b *Bridge) fault(err error, now time.Time) {
+	if isOffline(err) {
+		b.faults = nil
+		return
+	}
+	if b.faults == nil {
+		b.faults, b.faultSince = map[string]bool{}, now
+	}
+	if cause := err.Error(); !b.faults[cause] {
+		b.faults[cause] = true
+		b.log.Warn(notReady(err), "error", err)
+	}
+	o := b.store.Outage
+	if n := len(o.Missed); n > 0 && !o.Warned && now.Sub(b.faultSince) >= b.faultWait {
+		o.Warned = true
+		b.store.enqueue(o.Missed[n-1].Message, now, sayFault)
+	}
 }
 
 // bundle makes one question of the messages from an outage. The answer goes to
