@@ -160,6 +160,26 @@ func (c *Client) Transcript(ctx context.Context, chat string) ([]Entry, error) {
 	return parseTranscript(raw)
 }
 
+// Turn returns what the bot said in the turn of a question, and whether that
+// turn has ended. It needs no mail, so it also works when the mailbox is gone.
+func (c *Client) Turn(ctx context.Context, chat, question string) (string, bool, error) {
+	raw, err := c.run(ctx, "transcript", "", "agent", "read", "orca_session_id:"+chat, "--limit", "100", "--json")
+	if err != nil {
+		return "", false, err
+	}
+	return parseTurn(raw, question)
+}
+
+// CreateTerminal opens a plain terminal in a workspace folder and returns its
+// handle.
+func (c *Client) CreateTerminal(ctx context.Context, workspace, title string) (string, error) {
+	raw, err := c.run(ctx, "create", "", "terminal", "create", "--worktree", "path:"+workspace, "--title", title, "--keep-open", "--json")
+	if err != nil {
+		return "", err
+	}
+	return parseCreated(raw)
+}
+
 // CheckTerminal reports whether the mailbox terminal is open.
 func (c *Client) CheckTerminal(ctx context.Context, terminal string) error {
 	raw, err := c.run(ctx, "terminal", "", "terminal", "show", "--terminal", terminal, "--json")

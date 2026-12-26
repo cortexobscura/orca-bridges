@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -53,6 +54,17 @@ func parseResult(raw []byte, into any) error {
 		return errors.New("orca result has an unexpected shape")
 	}
 	return nil
+}
+
+// ErrClosed says that the mailbox terminal exists no more.
+var ErrClosed = errors.New("the mailbox terminal is closed")
+
+// Gone reports whether err proves that a terminal is closed or unknown. Any
+// other failure, such as an Orca that does not run, proves nothing.
+func Gone(err error) bool {
+	var e *Error
+	return errors.Is(err, ErrClosed) || errors.As(err, &e) &&
+		slices.Contains([]string{"terminal_handle_stale", "terminal_not_found", "stable_pane_required"}, e.Code)
 }
 
 // Message is one mailbox row as `check --json --full` prints it.
@@ -130,7 +142,7 @@ func parseSent(raw []byte, asked string) (Sent, error) {
 
 func parseTerminal(raw []byte) error {
 	var r struct {
-		Terminal struct {
+		Terminal *struct {
 			Connected bool `json:"connected"`
 			Orphaned  bool `json:"orphaned"`
 		} `json:"terminal"`
@@ -138,10 +150,29 @@ func parseTerminal(raw []byte) error {
 	if err := parseResult(raw, &r); err != nil {
 		return err
 	}
+	// An answer of another shape is no proof of an end.
+	if r.Terminal == nil {
+		return errors.New("orca did not describe the terminal")
+	}
 	if !r.Terminal.Connected || r.Terminal.Orphaned {
-		return errors.New("the mailbox terminal is closed")
+		return ErrClosed
 	}
 	return nil
+}
+
+func parseCreated(raw []byte) (string, error) {
+	var r struct {
+		Terminal struct {
+			Handle string `json:"handle"`
+		} `json:"terminal"`
+	}
+	if err := parseResult(raw, &r); err != nil {
+		return "", err
+	}
+	if !ValidTerminal(r.Terminal.Handle) {
+		return "", errors.New("orca did not return a terminal handle")
+	}
+	return r.Terminal.Handle, nil
 }
 
 // Chat is one chat of a bot.
@@ -258,11 +289,36 @@ func parseTranscript(raw []byte) ([]Entry, error) {
 	return *r.Entries, nil
 }
 
+// parseTurn reads the state of the newest turn and the answer to a question.
+// Orca gives a state only when it knows one, and only "done" means an end.
+func parseTurn(raw []byte, question string) (string, bool, error) {
+	entries, err := parseTranscript(raw)
+	if err != nil {
+		return "", false, err
+	}
+	var r struct {
+		State string `json:"state"`
+	}
+	if err = parseResult(raw, &r); err != nil {
+		return "", false, err
+	}
+	asked := slices.ContainsFunc(entries, func(e Entry) bool { return asks(e, question) })
+	// No text is no error here: the caller sees that the turn ended.
+	text, _ := TranscriptAnswer(entries, question)
+	return text, asked && r.State == "done", nil
+}
+
+// asks reports whether an entry is the delivery of a question.
+func asks(e Entry, question string) bool {
+	at := strings.LastIndex(e.Text, "\n[Reply: ")
+	return question != "" && e.Kind == "message" && e.Role == "user" && at >= 0 &&
+		strings.HasPrefix(e.Text[at:], "\n[Reply: orca orchestration reply --id "+question+" ")
+}
+
 // TranscriptAnswer returns the last thing the bot said in the turn that the
 // question started. Orca ends a delivered question with its reply command; the
 // id is looked for only there, because the text before it is not trusted.
 func TranscriptAnswer(entries []Entry, question string) (string, error) {
-	marker := "\n[Reply: orca orchestration reply --id " + question + " "
 	answer, inTurn := "", false
 	for _, e := range entries {
 		if e.Kind != "message" {
@@ -270,8 +326,7 @@ func TranscriptAnswer(entries []Entry, question string) (string, error) {
 		}
 		switch e.Role {
 		case "user":
-			at := strings.LastIndex(e.Text, "\n[Reply: ")
-			inTurn = question != "" && at >= 0 && strings.HasPrefix(e.Text[at:], marker)
+			inTurn = asks(e, question)
 		case "assistant":
 			// The bot closes a turn it has nothing to add to with noReply.
 			if t := strings.TrimSpace(e.Text); inTurn && t != "" && t != noReply {

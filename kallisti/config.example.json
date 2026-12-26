@@ -7,5 +7,6 @@
   "bot_id": "00000000-0000-0000-0000-000000000000",
   "chat_id": "new",
   "mailbox_terminal": "term_00000000-0000-0000-0000-000000000000",
+  "mailbox_workspace": "",
   "state_file": "/Users/you/.config/kali/state.json"
 }

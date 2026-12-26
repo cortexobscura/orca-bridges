@@ -30,9 +30,12 @@ type Config struct {
 	Bot       string   `json:"bot_id"`
 	Chat      string   `json:"chat_id"`
 	Terminal  string   `json:"mailbox_terminal"`
-	StateFile string   `json:"state_file"`
-	OrcaBin   string   `json:"orca_bin"`
-	Limits    Limits   `json:"limits"`
+	// Workspace is a folder that Orca has as a workspace. With it, the bridge
+	// makes a new mailbox terminal when the old one is gone.
+	Workspace string `json:"mailbox_workspace"`
+	StateFile string `json:"state_file"`
+	OrcaBin   string `json:"orca_bin"`
+	Limits    Limits `json:"limits"`
 }
 
 // Limits bound what chat users can cause.
@@ -130,8 +133,11 @@ func (c Config) Validate() error {
 	if c.Chat != orca.NewChat && !orca.ValidID(c.Chat) {
 		return errors.New("config: chat_id must be new or a chat id")
 	}
-	if !orca.ValidTerminal(c.Terminal) {
-		return errors.New("config: mailbox_terminal must be the handle of the bridge's own terminal")
+	if !orca.ValidTerminal(c.Terminal) && (c.Terminal != "" || c.Workspace == "") {
+		return errors.New("config: mailbox_terminal must be the handle of the bridge's own terminal, or set mailbox_workspace")
+	}
+	if c.Workspace != "" && !filepath.IsAbs(c.Workspace) {
+		return errors.New("config: mailbox_workspace must be an absolute path")
 	}
 	for name, path := range map[string]string{"token_file": c.TokenFile, "state_file": c.StateFile, "orca_bin": c.OrcaBin} {
 		if !filepath.IsAbs(path) {

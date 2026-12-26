@@ -52,10 +52,13 @@ type Bridge struct {
 	orca   *orca.Client
 	log    *slog.Logger
 	dry    bool
-	store  *store
+	// Service makes the bridge wait for a server or an Orca that is away at the
+	// start, where a person at a terminal wants an error.
+	Service bool
+	store   *store
 
 	// Timing, which tests make short.
-	mailWait, retryMin, retryMax, tick time.Duration
+	mailWait, retryMin, retryMax, tick, makeWait time.Duration
 
 	results chan func() error
 	dead    chan struct{}
@@ -69,6 +72,10 @@ type Bridge struct {
 	// comes before the id of its question.
 	recheck               bool
 	postAfter, checkAfter time.Time
+	// madeAt is the last try to make a mailbox. deadBox is a mailbox that Orca
+	// no longer reads from.
+	madeAt                time.Time
+	deadBox               string
 	postFails, checkFails int
 	lastRefusal           time.Time
 }
@@ -85,7 +92,7 @@ func New(c Config, token string, log *slog.Logger, dry bool) (*Bridge, error) {
 	}
 	return &Bridge{
 		cfg: c, server: server, orca: orca.New(c.OrcaBin), log: log, dry: dry,
-		mailWait: 30 * time.Second, retryMin: time.Second, retryMax: time.Minute, tick: time.Second,
+		mailWait: 30 * time.Second, retryMin: time.Second, retryMax: time.Minute, tick: time.Second, makeWait: time.Minute,
 		results: make(chan func() error), dead: make(chan struct{}), reading: map[string]bool{}, recheck: true,
 	}, nil
 }
@@ -108,39 +115,123 @@ func (b *Bridge) backoff(fails int) time.Duration {
 	return min(b.retryMin<<min(fails, 16), b.retryMax)
 }
 
+// Stop is an error that a new start cannot repair, so a service must not try.
+type Stop struct{ error }
+
+// Unwrap gives the cause.
+func (s Stop) Unwrap() error { return s.error }
+
+// untilServer makes a call to the server at the start. A service repeats it
+// while the server or the network is away.
+func (b *Bridge) untilServer(ctx context.Context, call func() error) error {
+	for fails := 0; ; fails++ {
+		err := call()
+		if code := kallisti.Status(err); code == http.StatusUnauthorized || code == http.StatusForbidden {
+			return Stop{fmt.Errorf("the server refuses the access token: %w", err)}
+		}
+		if err == nil || !b.Service || errors.As(err, new(Stop)) {
+			return err
+		}
+		wait := b.backoff(fails)
+		b.log.Warn("the server is not ready", "error", err, "retry_in", wait)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+}
+
 // check looks at both sides before the bridge accepts work.
 func (b *Bridge) check(ctx context.Context) error {
-	channels, err := b.server.Channels(ctx)
+	err := b.untilServer(ctx, func() error {
+		channels, err := b.server.Channels(ctx)
+		if err == nil && !slices.Contains(channels, b.cfg.Channel) {
+			return Stop{errors.New("the account does not see the configured channel")}
+		}
+		return err
+	})
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(channels, b.cfg.Channel) {
-		return errors.New("the account does not see the configured channel")
+	find := b.target(ctx)
+	p, err := find()
+	b.moved(p)
+	if err != nil && b.Service {
+		// Each question looks again, and the user is told until it works.
+		b.log.Warn("orca is not ready", "error", err)
+		return nil
 	}
-	_, err = b.target(ctx, b.store.Bot, b.store.Chat)
 	return err
 }
 
-// target checks the mailbox and chooses the chat for the next question. It is
-// never the bot's Home Chat.
-func (b *Bridge) target(ctx context.Context, bot, chat string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	if err := b.orca.CheckTerminal(ctx, b.cfg.Terminal); err != nil {
-		return "", err
+// mailbox returns the terminal that sends the next question, or "".
+func (b *Bridge) mailbox() string {
+	if s := b.store; s.Mailbox != "" && s.MailboxFor == b.cfg.Terminal {
+		return s.Mailbox
 	}
-	chats, err := b.orca.Chats(ctx, b.cfg.Bot)
-	if err != nil {
-		return "", err
+	return b.cfg.Terminal
+}
+
+// place is where the next question goes, and the mailbox it comes from.
+type place struct {
+	mailbox, chat string
+	// tried is true when the bridge asked Orca for a new mailbox.
+	tried bool
+}
+
+// target prepares a check of the mailbox and the choice of the chat for the
+// next question, which is never the bot's Home Chat. The function it returns
+// touches no state, so it can run beside Run. Its place holds the mailbox to
+// keep, also when it returns an error.
+func (b *Bridge) target(ctx context.Context) func() (place, error) {
+	p := place{mailbox: b.mailbox()}
+	bot, chat := b.store.Bot, b.store.Chat
+	mayMake := !b.dry && b.cfg.Workspace != "" && time.Since(b.madeAt) >= b.makeWait
+	return func() (place, error) {
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		err := error(orca.ErrClosed)
+		if p.mailbox != "" {
+			err = b.orca.CheckTerminal(ctx, p.mailbox)
+		}
+		if orca.Gone(err) && mayMake {
+			p.tried = true
+			var made string
+			if made, err = b.orca.CreateTerminal(ctx, b.cfg.Workspace, "kali-bridge"); err == nil {
+				p.mailbox = made
+			}
+		}
+		if err != nil {
+			return p, err
+		}
+		chats, err := b.orca.Chats(ctx, b.cfg.Bot)
+		if err != nil {
+			return p, err
+		}
+		if b.cfg.Chat != orca.NewChat {
+			p.chat = b.cfg.Chat
+			return p, orca.CheckChat(p.chat, chats)
+		}
+		// Orca closes quiet chats by itself; then the bridge starts another one.
+		p.chat = orca.NewChat
+		if chat != "" && bot == b.cfg.Bot && orca.CheckChat(chat, chats) == nil {
+			p.chat = chat
+		}
+		return p, nil
 	}
-	if b.cfg.Chat != orca.NewChat {
-		return b.cfg.Chat, orca.CheckChat(b.cfg.Chat, chats)
+}
+
+// moved notes a new mailbox. The caller saves the state.
+func (b *Bridge) moved(p place) {
+	if p.tried {
+		b.madeAt = time.Now()
 	}
-	// Orca closes quiet chats by itself; then the bridge starts another one.
-	if chat != "" && bot == b.cfg.Bot && orca.CheckChat(chat, chats) == nil {
-		return chat, nil
+	if p.mailbox == b.mailbox() {
+		return
 	}
-	return orca.NewChat, nil
+	b.log.Info("new mailbox terminal", "old", b.mailbox(), "new", p.mailbox)
+	b.store.Mailbox, b.store.MailboxFor = p.mailbox, b.cfg.Terminal
 }
 
 // Run works until ctx ends or an error needs the operator.
@@ -228,7 +319,11 @@ func (b *Bridge) begin(ctx context.Context) error {
 	s := b.store
 	if !s.Started {
 		// Messages from before the first start never run.
-		old, _, err := b.server.History(ctx, b.cfg.Channel, 0)
+		var old []kallisti.Message
+		err := b.untilServer(ctx, func() (err error) {
+			old, _, err = b.server.History(ctx, b.cfg.Channel, 0)
+			return err
+		})
 		if err != nil {
 			return err
 		}
@@ -274,7 +369,7 @@ func (b *Bridge) listen(ctx context.Context, out chan<- kallisti.Message) error 
 			err = missed
 		}
 		if code := kallisti.Status(err); code == http.StatusUnauthorized || code == http.StatusForbidden {
-			return fmt.Errorf("the server refuses the access token: %w", err)
+			return Stop{fmt.Errorf("the server refuses the access token: %w", err)}
 		}
 		if time.Since(began) > time.Minute {
 			fails = 0
@@ -421,11 +516,11 @@ func (b *Bridge) posted(p post, m kallisti.Message, err error) error {
 		}
 		b.log.Info("posted", "reply_to", p.Reply, "message", m.ID, "chars", utf8.RuneCountInString(p.Text))
 		if m.AuthorID != nil && b.cfg.allowed(*m.AuthorID) {
-			return errors.New("the bridge's own account is in allowed_user_ids; remove it")
+			return Stop{errors.New("the bridge's own account is in allowed_user_ids; remove it")}
 		}
 		return nil
 	case code == http.StatusUnauthorized || code == http.StatusForbidden:
-		return fmt.Errorf("the access token may not post: %w", err)
+		return Stop{fmt.Errorf("the access token may not post: %w", err)}
 	case code >= 400 && code < 500 && code != http.StatusTooManyRequests && code != http.StatusRequestTimeout:
 		b.log.Error("the server refused a post; the rest of that answer is dropped", "reply_to", p.Reply, "error", err)
 		s.Outbox = slices.DeleteFunc(s.Outbox, func(o post) bool { return o.Reply == p.Reply })
@@ -449,14 +544,15 @@ func (b *Bridge) drop(q question, say string) error {
 // ask checks the target and then sends the first waiting question.
 func (b *Bridge) ask(ctx context.Context) {
 	s := b.store
-	q, bot, known := s.Queue[0], s.Bot, s.Chat
+	q, find := s.Queue[0], b.target(ctx)
 	b.sending = true
 	b.start(func() func() error {
-		chat, err := b.target(ctx, bot, known)
+		p, err := find()
 		return func() error {
 			b.sending = false
+			b.moved(p)
 			if ctx.Err() != nil {
-				return nil
+				return s.save()
 			}
 			if time.Since(q.At) > queueAge {
 				return b.drop(q, sayExpired)
@@ -471,25 +567,28 @@ func (b *Bridge) ask(ctx context.Context) {
 			}
 			// From here until the id is saved, the result of the send is unknown.
 			open := q
-			open.Sent, open.Text = time.Now(), ""
+			open.Sent, open.Text, open.Mailbox = time.Now(), "", p.mailbox
 			s.Queue = s.Queue[1:]
 			s.Open = &open
 			if err := s.save(); err != nil {
 				return err
 			}
-			b.send(q, chat)
+			if b.deadBox == p.mailbox {
+				b.deadBox = "" // It is back.
+			}
+			b.send(q, p)
 			return nil
 		}
 	})
 }
 
-func (b *Bridge) send(q question, chat string) {
+func (b *Bridge) send(q question, p place) {
 	b.sending = true
 	b.start(func() func() error {
 		// A stop of the bridge must not cut a send in the middle.
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		sent, err := b.orca.Send(ctx, b.cfg.Terminal, b.cfg.Bot, chat, subject, questionBody(b.cfg.Channel, q))
+		sent, err := b.orca.Send(ctx, p.mailbox, b.cfg.Bot, p.chat, subject, questionBody(b.cfg.Channel, q))
 		return func() error {
 			b.sending = false
 			s := b.store
@@ -517,37 +616,112 @@ func (b *Bridge) send(q question, chat string) {
 	})
 }
 
+// readMail waits for mail to the present mailbox. Mail to a closed one never
+// comes, so a question from there is lost: for it, readMail looks at the mail
+// from before the end, and then at the chat itself.
 func (b *Bridge) readMail(ctx context.Context) {
+	box := b.mailbox()
+	var lost []question
+	var boxes []string
+	wait := false
+	for _, q := range b.store.sent() {
+		from := q.Mailbox
+		if from == "" {
+			from = b.cfg.Terminal
+		}
+		if from == box && from != b.deadBox {
+			wait = true
+			continue
+		}
+		lost = append(lost, q)
+		if from != "" && !slices.Contains(boxes, from) {
+			boxes = append(boxes, from)
+		}
+	}
 	b.checking = true
 	all := b.recheck
 	b.recheck = false
 	b.start(func() func() error {
-		var mail []orca.Message
+		mail, ended, lostErr := b.readLost(ctx, boxes, lost)
+		var fresh []orca.Message
 		var err error
-		if all {
-			mail, err = b.orca.All(ctx, b.cfg.Terminal)
-		} else {
-			mail, err = b.orca.Wait(ctx, b.cfg.Terminal, b.mailWait)
+		switch {
+		case wait && all:
+			fresh, err = b.orca.All(ctx, box)
+		case wait:
+			fresh, err = b.orca.Wait(ctx, box, b.mailWait)
 		}
 		return func() error {
 			b.checking = false
-			if err != nil {
+			switch {
+			case orca.Gone(err):
+				b.log.Warn("the mailbox terminal is gone", "terminal", box)
+				b.deadBox = box
+			case err != nil:
 				b.mailFailed(ctx, err)
-				return nil
+			case lostErr != nil && !wait:
+				b.mailFailed(ctx, lostErr)
+			default:
+				b.checkFails = 0
+				if lostErr != nil {
+					b.log.Debug("a chat could not be read", "error", lostErr)
+				}
+				if !wait && b.store.Open != nil {
+					b.checkAfter = time.Now().Add(5 * b.tick)
+				} else if !wait {
+					// Only late answers are missing, and that can take a day.
+					b.checkAfter = time.Now().Add(60 * b.tick)
+				} else if !all && len(fresh) == 0 {
+					// A wait that ends at once must not make a busy loop.
+					b.checkAfter = time.Now().Add(b.tick)
+				}
 			}
-			b.checkFails = 0
-			if !all && len(mail) == 0 {
-				// A wait that ends at once must not make a busy loop.
-				b.checkAfter = time.Now().Add(b.tick)
-			}
-			for _, m := range mail {
+			for _, m := range append(mail, fresh...) {
 				if err := b.answer(ctx, m); err != nil {
+					return err
+				}
+			}
+			for _, t := range ended {
+				// An end with no text can also be a turn that just begins.
+				if b.store.find(t.q.ID) == nil || t.text == "" && time.Since(t.q.Sent) < time.Minute {
+					continue
+				}
+				if err := b.deliver(t.q, t.text); err != nil {
 					return err
 				}
 			}
 			return nil
 		}
 	})
+}
+
+// turn is what the chat says about a question whose turn has ended.
+type turn struct {
+	q    question
+	text string
+}
+
+// readLost looks for answers to questions whose mailbox is gone. One failure
+// does not hide the other results.
+func (b *Bridge) readLost(ctx context.Context, boxes []string, lost []question) (mail []orca.Message, ended []turn, failed error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for _, box := range boxes {
+		old, err := b.orca.All(ctx, box)
+		mail = append(mail, old...)
+		if err != nil && !orca.Gone(err) {
+			failed = err
+		}
+	}
+	for _, q := range lost {
+		text, done, err := b.orca.Turn(ctx, q.Chat, q.ID)
+		if err != nil {
+			failed = err
+		} else if done {
+			ended = append(ended, turn{q, text})
+		}
+	}
+	return mail, ended, failed
 }
 
 func (b *Bridge) mailFailed(ctx context.Context, err error) {

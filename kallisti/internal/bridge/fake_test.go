@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,6 +51,8 @@ type mail struct {
 	Thread  string `json:"thread_id"`
 	Payload string `json:"payload"`
 	WasRead bool   `json:"was_read"`
+	// To is the mailbox, or "" for each one.
+	To string `json:"to"`
 }
 
 // orcaWorld is what the fake program keeps on disk between calls.
@@ -64,7 +67,18 @@ type orcaWorld struct {
 	Env       string   `json:"env"`
 	// To is the recipient in the receipt, when it is not the chat.
 	To string `json:"to"`
+	// Made are the terminals that the bridge made. Dead are closed ones, which
+	// get no mail. NoWorkspace refuses a new one.
+	Made        []string `json:"made"`
+	Dead        []string `json:"dead"`
+	NoWorkspace bool     `json:"no_workspace"`
+	// State is what a chat says about its newest turn.
+	State string `json:"state"`
+	// Reads counts the looks at a chat.
+	Reads int `json:"reads"`
 }
+
+func madeTerminal(n int) string { return fmt.Sprintf("term_00000000-0000-4000-8000-1%011d", n) }
 
 func withWorld(dir string, f func(*orcaWorld)) error {
 	path := filepath.Join(dir, "world.json")
@@ -129,7 +143,19 @@ func fakeOrca(dir string, args []string) int {
 		}
 		switch args[0] + " " + args[1] {
 		case "terminal show":
-			out = map[string]any{"terminal": map[string]any{"connected": true, "orphaned": w.Closed}}
+			switch box := flag("--terminal"); {
+			case slices.Contains(w.Dead, box):
+				code = "terminal_handle_stale"
+			default:
+				out = map[string]any{"terminal": map[string]any{"connected": true, "orphaned": w.Closed && box == terminal}}
+			}
+		case "terminal create":
+			if w.NoWorkspace {
+				code = "selector_not_found"
+				return
+			}
+			w.Made = append(w.Made, madeTerminal(len(w.Made)+1))
+			out = map[string]any{"terminal": map[string]any{"handle": w.Made[len(w.Made)-1]}}
 		case "bot chats":
 			chats := []map[string]any{{"id": homeID, "home": true}}
 			for _, c := range w.Chats {
@@ -138,7 +164,8 @@ func fakeOrca(dir string, args []string) int {
 			out = map[string]any{"chats": chats}
 		case "agent read":
 			text := "[Reply: orca orchestration reply --id msg_q" + strconv.Itoa(len(w.Questions)) + " --body '...']"
-			out = map[string]any{"entries": []map[string]any{
+			w.Reads++
+			out = map[string]any{"state": w.State, "entries": []map[string]any{
 				{"kind": "message", "role": "user", "text": "x\n" + text}, {"kind": "message", "role": "assistant", "text": "from the transcript"},
 			}}
 		case "orchestration send":
@@ -149,6 +176,7 @@ func fakeOrca(dir string, args []string) int {
 			}
 			n := len(w.Questions)
 			a := answerMail(n, "answer "+strconv.Itoa(n))
+			a.To = flag("--from")
 			to := "orca_session_id:" + chatID
 			if w.To != "" {
 				to = w.To
@@ -172,7 +200,14 @@ func fakeOrca(dir string, args []string) int {
 			out = map[string]any{"message": map[string]any{"id": "msg_q" + strconv.Itoa(n), "to_handle": to}}
 		case "orchestration check":
 			found := []mail{}
+			if slices.Contains(w.Dead, flag("--terminal")) && !has("--all") {
+				code = "stable_pane_required"
+				return
+			}
 			for i := range w.Mail {
+				if w.Mail[i].To != "" && w.Mail[i].To != flag("--terminal") {
+					continue
+				}
 				if has("--all") || !w.Mail[i].WasRead {
 					found = append(found, w.Mail[i])
 				}
@@ -227,6 +262,8 @@ type chatServer struct {
 	lose              bool
 	reactStatus       int
 	calls             int
+	// down answers each request with this status.
+	down int
 }
 
 func newChatServer(t *testing.T) *chatServer {
@@ -243,6 +280,11 @@ func (s *chatServer) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	s.calls++
+	if s.down != 0 {
+		w.WriteHeader(s.down)
+		s.mu.Unlock()
+		return
+	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/agent/")
 	base := "channels/" + strconv.Itoa(channel) + "/messages"
 	switch {
@@ -352,6 +394,8 @@ func (s *chatServer) event(event string, m map[string]any) {
 	defer s.mu.Unlock()
 	s.sendLocked(event, m)
 }
+
+func (s *chatServer) setDown(status int) { s.mu.Lock(); defer s.mu.Unlock(); s.down = status }
 
 func (s *chatServer) cutStreams() {
 	s.mu.Lock()

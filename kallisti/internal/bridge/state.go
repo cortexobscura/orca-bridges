@@ -28,6 +28,9 @@ type question struct {
 	// ID and Chat are Orca's. Without them, the result of the send is unknown.
 	ID   string `json:"question_id,omitempty"`
 	Chat string `json:"chat_id,omitempty"`
+	// Mailbox is the terminal that sent it, so the answer goes there. Without
+	// one it is the terminal of the configuration.
+	Mailbox string `json:"mailbox,omitempty"`
 }
 
 // post is one chat message that still has to be stored by the server.
@@ -62,6 +65,19 @@ type state struct {
 	Open    *question  `json:"open,omitempty"`
 	Late    []question `json:"late,omitempty"`
 	Outbox  []post     `json:"outbox,omitempty"`
+	// Mailbox is a terminal that the bridge made, because the one in the
+	// configuration, MailboxFor, was gone. A new configuration ends its use.
+	Mailbox    string `json:"mailbox,omitempty"`
+	MailboxFor string `json:"mailbox_for,omitempty"`
+}
+
+// sent returns the questions that Orca has and that still need an answer.
+func (s *state) sent() []question {
+	var qs []question
+	if s.Open != nil && s.Open.ID != "" {
+		qs = append(qs, *s.Open)
+	}
+	return append(qs, s.Late...)
 }
 
 const stateVersion = 1
@@ -162,6 +178,12 @@ func Running(stateFile string) (pid int, running bool, err error) {
 		pid = 0
 	}
 	return pid, true, nil
+}
+
+// Work counts what a state file holds, for a status command.
+func Work(c Config) (waiting, open, unposted int, err error) {
+	s, err := loadState(c)
+	return len(s.Queue), len(s.sent()), len(s.Outbox), err
 }
 
 func (s *store) close() {

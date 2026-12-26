@@ -2,6 +2,7 @@ package orca
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -291,5 +292,88 @@ func TestCheckTimeoutArgument(t *testing.T) {
 	args := waitArgs("term_1", 90*time.Second)
 	if i := slices.Index(args, "--timeout-ms"); i < 0 || args[i+1] != "90000" {
 		t.Fatalf("got %v", args)
+	}
+}
+
+func TestGone(t *testing.T) {
+	refusal := func(code string) string { return `{"ok":false,"error":{"code":"` + code + `"}}` }
+	for raw, gone := range map[string]bool{
+		`{"ok":true,"result":{"terminal":{"connected":true,"orphaned":true}}}`: true,
+		refusal("terminal_handle_stale"):                                       true,
+		refusal("terminal_not_found"):                                          true,
+		refusal("stable_pane_required"):                                        true,
+		refusal("runtime_unavailable"):                                         false,
+		refusal("selector_not_found"):                                          false,
+		`{"ok":true,"result":{}}`:                                              false,
+		`{"ok":true,"result":{"terminal":{"connected":true}}}`:                 false,
+		`not json`: false,
+		``:         false,
+	} {
+		if err := parseTerminal([]byte(raw)); Gone(err) != gone {
+			t.Errorf("%s: got %v", raw, err)
+		}
+	}
+	if Gone(context.DeadlineExceeded) {
+		t.Error("a timeout proves nothing")
+	}
+}
+
+func TestParseCreated(t *testing.T) {
+	const handle = "term_00000000-0000-4000-8000-000000000009"
+	got, err := parseCreated([]byte(`{"ok":true,"result":{"terminal":{"handle":"` + handle + `"}}}`))
+	if err != nil || got != handle {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	for _, raw := range []string{`{"ok":true,"result":{}}`, `{"ok":true,"result":{"terminal":{"handle":"--json"}}}`, `{"ok":false}`} {
+		if got, err := parseCreated([]byte(raw)); err == nil {
+			t.Errorf("%s: got %q", raw, got)
+		}
+	}
+}
+
+func TestParseTurn(t *testing.T) {
+	raw := func(state string, entries ...Entry) []byte {
+		list := []map[string]string{}
+		for _, e := range entries {
+			list = append(list, map[string]string{"kind": e.Kind, "role": e.Role, "text": e.Text})
+		}
+		result := map[string]any{"entries": list}
+		if state != "" {
+			result["state"] = state
+		}
+		b, err := json.Marshal(map[string]any{"ok": true, "result": result})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	say := Entry{Kind: "message", Role: "assistant", Text: "pong"}
+	for name, c := range map[string]struct {
+		raw   []byte
+		text  string
+		ended bool
+	}{
+		"done":            {raw("done", asked("msg_1", "a"), say), "pong", true},
+		"done, no text":   {raw("done", asked("msg_1", "a")), "", true},
+		"still working":   {raw("working", asked("msg_1", "a"), say), "pong", false},
+		"unknown state":   {raw("", asked("msg_1", "a"), say), "pong", false},
+		"not arrived yet": {raw("done", asked("msg_0", "a"), say), "", false},
+	} {
+		text, ended, err := parseTurn(c.raw, "msg_1")
+		if err != nil || text != c.text || ended != c.ended {
+			t.Errorf("%s: got %q, %v, %v", name, text, ended, err)
+		}
+	}
+}
+
+func TestCreateTerminalArguments(t *testing.T) {
+	c, dir := fakeOrca(t, `{"ok":true,"result":{"terminal":{"handle":"term_00000000-0000-4000-8000-000000000009"}}}`)
+	if _, err := c.CreateTerminal(t.Context(), "/a/work space", "kali-bridge"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "args"))
+	want := "terminal\ncreate\n--worktree\npath:/a/work space\n--title\nkali-bridge\n--keep-open\n--json\n"
+	if err != nil || string(got) != want {
+		t.Errorf("got %q, %v", got, err)
 	}
 }
