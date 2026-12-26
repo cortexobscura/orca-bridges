@@ -22,7 +22,7 @@ echo "$*" >> calls
 case "$1" in
 print) test -f loaded ;;
 bootstrap) test ! -f refuse && test ! -f loaded && cp "$3" loaded ;;
-bootout) test -f loaded && rm loaded; exit 36 ;;
+bootout) test -f loaded && rm loaded; while test -f runs; do sleep 0.01; done; exit 36 ;;
 kickstart) test -f loaded ;;
 esac
 `
@@ -32,6 +32,41 @@ func write(t *testing.T, path, text string, mode os.FileMode) {
 	if err := os.WriteFile(path, []byte(text), mode); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// bridgeOfLaunchd has the lock of the state file while launchd has the agent, as
+// the real bridge does. With a file named crash it does not start.
+func bridgeOfLaunchd(t *testing.T, dir string) {
+	in := func(name string) string { return filepath.Join(dir, name) }
+	end, ended := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(end); <-ended })
+	go func() {
+		defer close(ended)
+		var lock *os.File
+		for {
+			switch want := exists(in("loaded")) && !exists(in("crash")); {
+			case want && lock == nil:
+				_ = os.WriteFile(in("runs"), nil, 0o600)
+				if f, err := os.OpenFile(in("state.json.lock"), os.O_CREATE|os.O_RDWR, 0o600); err == nil {
+					_ = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+					lock = f
+				}
+			case !want && lock != nil:
+				_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+				_ = lock.Close()
+				lock = nil
+				_ = os.Remove(in("runs"))
+			}
+			select {
+			case <-end:
+				if lock != nil {
+					_ = lock.Close()
+				}
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}()
 }
 
 // agent returns an agent whose files are all in one temporary folder.
@@ -52,10 +87,11 @@ func agent(t *testing.T) (*Agent, *bytes.Buffer, string) {
 	}
 	write(t, in("config.json"), string(config), 0o600)
 	out := &bytes.Buffer{}
+	bridgeOfLaunchd(t, dir)
 	return &Agent{
 		Label: "test.kali", Bin: "/opt/kali & co/<kali>", Config: in("config.json"), Log: in("logs/kali.log"),
 		Plist: in("LaunchAgents/test.kali.plist"), Launchctl: in("launchctl"), Out: out,
-		Patience: 5 * time.Second, Poll: 10 * time.Millisecond,
+		Patience: 5 * time.Second, StartWait: 5 * time.Second, Poll: 10 * time.Millisecond,
 	}, out, dir
 }
 
@@ -135,7 +171,11 @@ func TestInstallStopStartUninstall(t *testing.T) {
 	if running, err := a.Status(); err != nil || running || !strings.Contains(out.String(), "stopped until the next login") {
 		t.Errorf("got %v, %v, %s", running, err, out)
 	}
+	// The launchd file names the configuration, so start does not need it.
+	config := a.Config
+	a.Config = filepath.Join(dir, "none.json")
 	step("start", a.Start, true, true)
+	a.Config = config
 	step("uninstall", a.Uninstall, false, false)
 	step("uninstall again", a.Uninstall, false, false)
 	for _, name := range []string{"config.json", "token"} {
@@ -284,5 +324,176 @@ func TestCrashFile(t *testing.T) {
 	files, err := filepath.Glob(path + "*")
 	if err != nil || len(files) != 1+logOld {
 		t.Errorf("%v, %v", files, err)
+	}
+}
+
+// launchd takes the agent, but no bridge comes up.
+func TestNoBridgeAfterTheStart(t *testing.T) {
+	a, out, dir := agent(t)
+	a.StartWait = 50 * time.Millisecond
+	write(t, filepath.Join(dir, "crash"), "", 0o600)
+	for _, do := range []func() error{a.Install, a.Start} {
+		if err := do(); err == nil || !strings.Contains(err.Error(), "no bridge runs, see `kali status`") {
+			t.Errorf("got %v", err)
+		}
+	}
+	if strings.Contains(out.String(), "started") {
+		t.Errorf("printed %s", out)
+	}
+}
+
+// A wrong edit while the bridge runs must not take away stop and status.
+func TestBrokenConfiguration(t *testing.T) {
+	for name, c := range map[string]struct {
+		spoil func(string) string
+		known bool // the state file
+	}{
+		"wrong value": {func(s string) string { return strings.Replace(s, `"channel_id":9`, `"channel_id":0`, 1) }, true},
+		"new field":   {func(s string) string { return strings.Replace(s, `{`, `{"new":1,`, 1) }, true},
+		"no json":     {func(s string) string { return s[:len(s)-1] }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, out, dir := agent(t)
+			if err := a.Install(); err != nil {
+				t.Fatal(err)
+			}
+			good, err := os.ReadFile(a.Config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, a.Config, c.spoil(string(good)), 0o600)
+			out.Reset()
+			running, err := a.Status()
+			if err == nil || !strings.Contains(err.Error(), "config") || running != c.known {
+				t.Errorf("status: %v, %v", running, err)
+			}
+			for want, there := range map[string]bool{"bridge: running": c.known, "bridge: not known": !c.known, "automatic start: on": true} {
+				if strings.Contains(out.String(), want) != there {
+					t.Errorf("%q is %v in %s", want, !there, out)
+				}
+			}
+			if err := a.Start(); err == nil || !strings.Contains(err.Error(), "config") {
+				t.Errorf("start: %v", err)
+			}
+			out.Reset()
+			err = a.Stop()
+			if exists(filepath.Join(dir, "loaded")) || exists(filepath.Join(dir, "runs")) {
+				t.Error("the bridge still runs")
+			}
+			if c.known && (err != nil || !strings.Contains(out.String(), "stopped\nrepair this before the next start: config")) {
+				t.Errorf("stop: %v, %s", err, out)
+			}
+			if !c.known && (err == nil || !strings.Contains(err.Error(), "can still run")) {
+				t.Errorf("stop: %v", err)
+			}
+		})
+	}
+}
+
+func TestStatusShowsALogThatCannotBeOpened(t *testing.T) {
+	const fault = "cannot be opened for writing"
+	for name, c := range map[string]struct {
+		prepare func(t *testing.T, a *Agent)
+		bad     bool
+	}{
+		"never started": {func(*testing.T, *Agent) {}, false},
+		"good": {func(t *testing.T, a *Agent) {
+			l, err := OpenLog(a.Log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = l.Close()
+		}, false},
+		"a folder":        {func(t *testing.T, a *Agent) { mkdir(t, a.Log, 0o700) }, true},
+		"no folder there": {func(t *testing.T, a *Agent) { write(t, filepath.Dir(a.Log), "", 0o600) }, true},
+		"read only": {func(t *testing.T, a *Agent) {
+			mkdir(t, filepath.Dir(a.Log), 0o700)
+			write(t, a.Log, "old line\n", 0o400)
+		}, true},
+		"folder read only": {func(t *testing.T, a *Agent) { mkdir(t, filepath.Dir(a.Log), 0o500) }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if os.Getuid() == 0 && strings.Contains(name, "read only") {
+				t.Skip("root can write everywhere")
+			}
+			a, out, _ := agent(t)
+			c.prepare(t, a)
+			before := exists(a.Log)
+			if _, err := a.Status(); err != nil || strings.Contains(out.String(), fault) != c.bad {
+				t.Errorf("%v, %s", err, out)
+			}
+			if exists(a.Log) != before {
+				t.Error("status made the log")
+			}
+			// The service agrees.
+			if l, err := OpenLog(a.Log); (err != nil) != c.bad {
+				t.Errorf("open: %v", err)
+			} else if err == nil {
+				_ = l.Close()
+			}
+		})
+	}
+}
+
+func mkdir(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// No line is lost when the old log cannot move.
+func TestLogThatCannotRotate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kali.log")
+	// A folder with something in it cannot be replaced by a file.
+	mkdir(t, filepath.Join(path+".1", "x"), 0o700)
+	mkdir(t, filepath.Join(path+".2", "x"), 0o700)
+	write(t, path+".3", "oldest\n", 0o600)
+	l, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	l.max = 100
+	want := ""
+	for i := range 30 {
+		line := strings.Repeat(string(rune('A'+i)), 39) + "\n"
+		want += line
+		if _, err := l.Write([]byte(line)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// #nosec G304 -- a file of this test.
+	if got, err := os.ReadFile(path); err != nil || string(got) != want {
+		t.Errorf("%d of %d bytes, %v", len(got), len(want), err)
+	}
+	// It rotates again when it can.
+	if err := os.RemoveAll(path + ".2"); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		if _, err := l.Write([]byte(strings.Repeat("z", 39) + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if info, err := os.Stat(path + ".1"); err != nil || info.IsDir() {
+		t.Errorf("no rotation: %v, %v", info, err)
+	}
+}
+
+func TestLogClosesItsMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kali.log")
+	write(t, path, "old\n", 0o600)
+	// #nosec G302 -- the wrong mode is the test.
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	l, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("%v, %v", info, err)
 	}
 }

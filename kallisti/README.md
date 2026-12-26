@@ -137,14 +137,16 @@ this uses launchd, the service manager of macos, so it is not for [linux](#linux
 | command | what it does |
 |---|---|
 | `kali install` | writes `~/Library/LaunchAgents/com.github.cortexobscura.kali.plist` and starts the bridge, now and at each login |
-| `kali status` | says if a bridge runs, if the automatic start is on, how many questions are open, and shows the last log lines. the exit code is 1 when no bridge runs |
-| `kali stop` | stops the bridge, also one in a terminal. it starts again at the next login |
-| `kali start` | starts it again after a stop |
+| `kali status` | says if a bridge runs, if the automatic start is on, how many questions are open, if the log cannot be opened, and shows the last log lines. an error in the configuration comes at the end. the exit code is 1 when no bridge runs or something is wrong |
+| `kali stop` | stops the bridge, also one in a terminal, and also when the configuration has an error. it starts again at the next login |
+| `kali start` | starts it again after a stop, with the configuration from the installation |
 | `kali uninstall` | ends the automatic start. your configuration, token, state and log stay |
 | `kali plist` | prints the launchd file and changes nothing |
 | `kali post` | posts a text in the channel; see [messages that the bot starts](#messages-that-the-bot-starts) |
 
 a stop waits for a send to orca that has begun, for a minute at most.
+
+`kali install` and `kali start` wait up to 10 seconds for a running bridge. if none comes, they say `no bridge runs, see kali status` and end with exit code 1. the automatic start stays on, so launchd still tries it each 30 seconds.
 
 for a new version: `kali stop`, build to the same path, `kali start`. an older version cannot read a state file with the new mailbox fields or `own_messages`.
 

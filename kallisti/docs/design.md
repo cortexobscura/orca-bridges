@@ -315,7 +315,7 @@ the bridge trusts the kallisti server, and the tls connection to it, for three f
 
 - logs have ids, roles, sizes, times and error codes. they have no message text, answer text, names or credentials. log only the `code` of an orca error; its message can repeat input.
 - the access token is in a file outside the repository that only the user can read. its path comes from the configuration, and the bridge refuses a file that others can read. the token goes only in the `Authorization` header, over https, to the configured host. it is never in a log, in a message to the bot, or in the environment of the cli.
-- the state file has mode 0600.
+- the state file has mode 0600. a file with another mode gets it at the start.
 - orca itself keeps the questions and answers in its chat history and its mail database. the bridge cannot prevent that.
 - the state file keeps at most 5000 ids of handled messages, and always those that count for the rate.
 
@@ -345,10 +345,10 @@ later: more channels, one orca chat for each owner.
 
 - **when it starts again:** launchd starts it after a crash or an error, 30 seconds between two starts. it does not after exit code 0. the bridge gives 0 after a clean stop, and also when the server refuses the token or the channel: a loop of refused sign-ins helps nobody.
 - **waiting:** a start by hand ends with an error when the server or orca is away. the service waits for the server with a growing delay. for orca it does not wait: it reads the channel, tells an owner one time that the bot is offline, and keeps the messages until orca is there.
-- **one bridge for each state file:** a lock on `<state file>.lock`. the system frees it when the process ends, also after a crash. the file has the process id for `stop` and `status`. a state file that is a link is refused, because two names would be two locks. two state files with one configuration are not detected.
+- **one bridge for each state file:** a lock on `<state file>.lock`. the system frees it when the process ends, also after a crash. the file has the process id for `stop` and `status`. a state file that is a link is refused, because two names would be two locks. a lock file that is a link is refused too, because the bridge writes into it. two state files with one configuration are not detected.
 - **environment:** the launchd file sets no variables. the service also removes each `ORCA_*` variable at its start, and the orca client passes only four variables.
-- **log:** the program writes it, because launchd has no size limit. 1 mib and three old files, mode 0600. `/dev/null` gets the rest. a go crash report goes to its own file, and the report is the only text there.
-- **stop:** `launchctl bootout` sends sigterm. a send that has begun can end first, so its result is known. launchd waits 90 seconds for that.
+- **log:** the program writes it, because launchd has no size limit. 1 mib and three old files, mode 0600, which an older file gets too. when the old files cannot move, the log goes on in the same file, and each line tries it again. `/dev/null` gets the rest, so when the log cannot be opened, only `kali status` can say it. a go crash report goes to its own file, and the report is the only text there.
+- **stop:** `launchctl bootout` sends sigterm. a send that has begun can end first, so its result is known. launchd waits 90 seconds for that. `kali stop` does this before it reads the configuration, so a wrong edit cannot keep the bridge running.
 
 ## open questions
 

@@ -44,6 +44,9 @@ func (l *Log) open() error {
 		_ = f.Close()
 		return err
 	}
+	// The file can be from another program. A wrong mode is no reason to have no
+	// log.
+	_ = f.Chmod(0o600)
 	l.f, l.size = f, info.Size()
 	return nil
 }
@@ -65,9 +68,9 @@ func (l *Log) rotate() error {
 	if l.f != nil {
 		_ = l.f.Close()
 		l.f = nil
-		if err := shift(l.path); err != nil {
-			return err
-		}
+		// When the old files cannot move, the log goes on in the same one: a file
+		// that is too large is better than lost lines.
+		_ = shift(l.path)
 	}
 	return l.open()
 }
