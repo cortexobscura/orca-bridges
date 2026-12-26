@@ -161,3 +161,26 @@ Also: I found no downgrade path for `dc.db` in `src/sql/migrations.rs` (Source).
 | Are the calls the same in 2.49.0, 2.56.0, 2.65.0 and 2.73.0? | Yes, for all methods and fields that the plan names. | E, `--openrpc` | Checked |
 
 Not proven: the real send limits of the relay, `state` 24 in a live run, the Linux and Intel binaries, a move to another machine, and that a second device of the owner has the same key.
+
+## Milestone 1: the path is proven, except for the owner's client
+
+Date: 2026-12-26. `delta-probe live` ran on macOS arm64 with the pinned v2.73.0, between three new test accounts on cm.dctui.me. It took one minute and sent 14 messages and reactions, without the handshakes. Run it again with `go run ./cmd/delta-probe live`; it needs `sqlite3`.
+
+| Point of the milestone | Result | How the probe knows |
+|---|---|---|
+| Pairing by link and code | Works | Both sides name the same two key fingerprints for the paired chat |
+| A third account with the same name | Ignored | It joined first with the same link, and sent a text, then the right code after the pairing, then a text. The bot had all three. It paired with the other account, read none of the three as an order, and sent the stranger nothing |
+| Three messages sent while the child was killed | Each arrived one time, in order | SIGKILL; each message was on the relay before the restart; the bot looked again for 5 seconds after the third |
+| An answer that a kill left at `state` 20 | Arrived one time after `resend_messages` | After a restart, a newer message went out and this one stayed at 20. After the call, the owner had one copy |
+| Text, reply and reaction | Work in both directions | Text, `quote.text` and `IncomingReaction` on both sides |
+| The same in the owner's real client | **Not done yet** | The owner runs `delta-probe echo` with Delta Chat Desktop |
+
+`delta-probe echo` itself was tested with a test account that played the owner.
+
+New facts from this work:
+
+| Question | Answer | Evidence | Status |
+|---|---|---|---|
+| Which kills leave a message with no send job? | Nearly all of them come in the first millisecond after `send_msg`: 122 of 235 kills there, against 4 of 2,757 kills from 1 to 12 ms. These are kills aimed at the send, so it is not the rate in real use. | E (offline copy) | Checked |
+| Can the owner write at once after opening the link? | No. Until the handshake is complete, `send_msg` gives error -1, "key is missing", and keeps no copy of the text. | E | Checked |
+| Does a blocked contact give `IncomingMsg`? | No. | E | Checked |
