@@ -162,7 +162,7 @@ Also: I found no downgrade path for `dc.db` in `src/sql/migrations.rs` (Source).
 
 Not proven: the real send limits of the relay, `state` 24 in a live run, the Linux and Intel binaries, a move to another machine, and that a second device of the owner has the same key.
 
-## Milestone 1: the path is proven, except for the owner's client
+## Milestone 1: the path is proven
 
 Date: 2026-12-26. `delta-probe live` ran on macOS arm64 with the pinned v2.73.0, between three new test accounts on cm.dctui.me. It took one minute and sent 14 messages and reactions, without the handshakes. Run it again with `go run ./cmd/delta-probe live`; it needs `sqlite3`.
 
@@ -173,7 +173,7 @@ Date: 2026-12-26. `delta-probe live` ran on macOS arm64 with the pinned v2.73.0,
 | Three messages sent while the child was killed | Each arrived one time, in order | SIGKILL; each message was on the relay before the restart; the bot looked again for 5 seconds after the third |
 | An answer that a kill left at `state` 20 | Arrived one time after `resend_messages` | After a restart, a newer message went out and this one stayed at 20. After the call, the owner had one copy |
 | Text, reply and reaction | Work in both directions | Text, `quote.text` and `IncomingReaction` on both sides |
-| The same in the owner's real client | **Not done yet** | The owner runs `delta-probe echo` with Delta Chat Desktop |
+| The same in the owner's real client | Works | The owner did the whole list of `delta-probe echo` with the latest Delta Chat Desktop on 2026-12-26: link, code, text, reply, and reactions both ways. The exact version is not known. iOS was not tested |
 
 `delta-probe echo` itself was tested with a test account that played the owner.
 
@@ -184,3 +184,14 @@ New facts from this work:
 | Which kills leave a message with no send job? | Nearly all of them come in the first millisecond after `send_msg`: 122 of 235 kills there, against 4 of 2,757 kills from 1 to 12 ms. These are kills aimed at the send, so it is not the rate in real use. | E (offline copy) | Checked |
 | Can the owner write at once after opening the link? | No. Until the handshake is complete, `send_msg` gives error -1, "key is missing", and keeps no copy of the text. | E | Checked |
 | Does a blocked contact give `IncomingMsg`? | No. | E | Checked |
+
+## Milestone 2: the contract and the watch
+
+Date: 2026-12-26.
+
+| Question | Answer | Evidence | Status |
+|---|---|---|---|
+| Does core work the same on Linux? | Yes. The arm64 binary passed the contract, the tests with no network and the whole live test in a container. | E | Checked |
+| Can an account move to another system? | Yes. Copies of stopped account folders from macOS worked on Linux, with the same keys. | E | Checked |
+| Does an update of core keep the accounts? | Accounts that v2.72.0 had used worked with v2.73.0 in the live test. | E | Checked |
+| Can the handshake fail by itself? | It did one time: with v2.72.0 and two new accounts, the key did not come in 60 seconds. Two later tries with v2.72.0 and other accounts worked. The changelog of v2.73.0 has a fix for the order of two steps in the handshake; that this was the cause is Assumed. | E | Checked, one case |

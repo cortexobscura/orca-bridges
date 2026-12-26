@@ -262,7 +262,7 @@ Files have mode 0600. The core made its files with 0600 and its folder with 0700
 
 1. **Fake rpc server.** A small Go program on stdin and stdout. It can answer in another order, answer late, send a line that is too long, hang, die, drop a field, and lose a message. It runs all rows of the crash table and each rule for `state`. It runs in each pull request.
 2. **Real binary, no network.** Start, version, contract, errors, lock, end of stdin, file modes. It runs in each pull request, on Linux. We run it by hand on macOS before a pin change.
-3. **Real binary with the relay.** Two new test accounts for each run: one is the bot, one plays the owner with `secure_join`. Pair, text, reply, reaction, a stranger, `resend_messages`, and a kill of the child and of the bridge. It runs in `core-watch.yml` and by hand with `make live`, never in a normal pull request.
+3. **Real binary with the relay.** Three new test accounts for each run: one is the bot, one plays the owner with `secure_join`, one is a stranger. In `core-watch.yml`, the pinned core first sends a message between the last two, so that a relay that is away does not look like a bad release. Pair, text, reply, reaction, a stranger, `resend_messages`, and a kill of the child and of the bridge. It runs in `core-watch.yml` and by hand with `make live`, never in a normal pull request.
 4. **Interop with the owner's own client.** A list of about ten steps in `docs/interop.md`, done by hand by the owner: pair, text, long answer, reply, both ways of a reaction, an edit, a second device. We do it before the first real use, and again when a core update changes one of these paths.
 
 CI jobs as in kali: `build`, `test`, `lint`, `gosec`, `vuln`. New: `contract` (test 2) and `core-watch`.
