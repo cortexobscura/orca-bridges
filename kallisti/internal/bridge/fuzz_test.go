@@ -6,8 +6,6 @@ import (
 	"testing"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/cortexobscura/kali/internal/kallisti"
 )
 
 // A chat user writes this text. A quote or code must never address the bridge.
@@ -67,29 +65,42 @@ func FuzzSplit(f *testing.F) {
 	f.Add(strings.Repeat("line\n", 900), 6000)
 	f.Add("\xff\x1b[0m\u202e", 100)
 	f.Add(strings.Repeat(" ", 3000)+"x", 2500)
+	f.Add(strings.Repeat("a", 94)+" @hereby and more", 100)
+	f.Add(strings.Repeat("a", partChars-6)+" @hereby and more", 6000)
+	f.Add("@hereby and more", 187*32+5)
+	f.Add("@everyones and more", 187*32+9)
 	f.Fuzz(func(t *testing.T, answer string, limit int) {
 		if limit < 100 || limit > 20000 {
 			return
 		}
-		parts := split(answer, limit)
-		total := 0
-		for _, p := range parts {
-			n := utf8.RuneCountInString(p)
-			total += n
-			if n > kallisti.MaxText || strings.TrimSpace(p) == "" || !utf8.ValidString(p) {
-				t.Errorf("a part has %d characters: %q", n, p)
-			}
-			if strings.ContainsFunc(p, func(r rune) bool { return r != '\n' && r != '\t' && unicode.IsControl(r) }) {
-				t.Errorf("a control character is left: %q", p)
-			}
-		}
-		if total > limit+len(cutNote) {
-			t.Errorf("%d characters, the limit is %d", total, limit)
-		}
-		// This looks at whole answers only: a cut inside "@hereby" still makes
-		// "@here", which is a known gap.
-		if len(parts) == 1 && !strings.HasSuffix(parts[0], cutNote) && pingAll.MatchString(parts[0]) {
-			t.Errorf("the answer calls the channel: %q", parts[0])
-		}
+		checkSplit(t, answer, limit)
+		// A cut seldom meets a word by chance, so this puts the first
+		// characters at the cut between two messages and at the last cut.
+		room := limit % 32
+		checkSplit(t, strings.Repeat("a", partChars-1-room)+" "+answer, limit)
+		checkSplit(t, strings.Repeat("a", 99-room)+" "+answer, 100)
 	})
+}
+
+func checkSplit(t *testing.T, answer string, limit int) {
+	t.Helper()
+	parts := split(answer, limit)
+	checkParts(t, parts)
+	total := 0
+	for _, p := range parts {
+		n := utf8.RuneCountInString(p)
+		total += n
+		if strings.TrimSpace(p) == "" || !utf8.ValidString(p) {
+			t.Errorf("a part has %d characters: %q", n, p)
+		}
+		if strings.ContainsFunc(p, func(r rune) bool { return r != '\n' && r != '\t' && unicode.IsControl(r) }) {
+			t.Errorf("a control character is left: %q", p)
+		}
+		if pingAll.MatchString(p) {
+			t.Errorf("a part can call the channel: %q", p)
+		}
+	}
+	if total > limit+len(cutNote) {
+		t.Errorf("%d characters, the limit is %d", total, limit)
+	}
 }

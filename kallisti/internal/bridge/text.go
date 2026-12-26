@@ -205,7 +205,18 @@ const partChars = kallisti.MaxText - 100
 
 const cutNote = "\n[the answer was longer and is cut here]"
 
+// pingAll finds each mention of the whole channel that the server knows, and
+// some more: the server also looks at the character before the @. Its rule is
+// mentionPattern in kallisti 96465e1, server/internal/sidecar/reads.go.
 var pingAll = regexp.MustCompile(`(?i)@(everyone|here)\b`)
+
+var pingAtEnd = regexp.MustCompile(`(?i)@(everyone|here)$`)
+
+// uncall returns how many of the first n characters of r to keep, so that a cut
+// inside a word such as @hereby does not leave a mention of the whole channel.
+func uncall(r []rune, n int) int {
+	return n - len(pingAtEnd.FindString(string(r[:n])))
+}
 
 // split turns an answer into chat messages of at most partChars characters, up
 // to limit characters in total. It cuts after a line where it can.
@@ -221,7 +232,7 @@ func split(answer string, limit int) []string {
 	r := []rune(answer)
 	cut := len(r) > limit
 	if cut {
-		r = r[:limit]
+		r = r[:uncall(r, limit)]
 	}
 	var parts []string
 	for len(r) > 0 {
@@ -233,6 +244,7 @@ func split(answer string, limit int) []string {
 					break
 				}
 			}
+			n = uncall(r, n)
 		}
 		if part := string(r[:n]); strings.TrimSpace(part) != "" {
 			parts = append(parts, part)
