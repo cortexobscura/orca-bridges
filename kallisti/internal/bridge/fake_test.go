@@ -76,6 +76,10 @@ type orcaWorld struct {
 	State string `json:"state"`
 	// NoText leaves the text of the bot out of the chat.
 	NoText bool `json:"no_text"`
+	// Tools is how many tool calls follow the question in the chat. Approval
+	// leaves one of them open for a person.
+	Tools    int  `json:"tools"`
+	Approval bool `json:"approval"`
 	// Answers replaces the text of the first answers.
 	Answers []string `json:"answers"`
 	// Reads counts the looks at a chat.
@@ -170,10 +174,18 @@ func fakeOrca(dir string, args []string) int {
 			text := "[Reply: orca orchestration reply --id msg_q" + strconv.Itoa(len(w.Questions)) + " --body '...']"
 			w.Reads++
 			entries := []map[string]any{{"kind": "message", "role": "user", "text": "x\n" + text}}
+			for range w.Tools {
+				entries = append(entries, map[string]any{"kind": "tool", "name": "Bash", "state": "completed"})
+			}
 			if !w.NoText {
 				entries = append(entries, map[string]any{"kind": "message", "role": "assistant", "text": "from the transcript"})
 			}
-			out = map[string]any{"state": w.State, "entries": entries}
+			state := w.State
+			if w.Approval {
+				entries, state = append(entries, map[string]any{"kind": "approval", "text": "run a command", "pending": true}), ""
+			}
+			limit, _ := strconv.Atoi(flag("--limit"))
+			out = map[string]any{"state": state, "entries": entries[max(0, len(entries)-min(limit, 100)):]}
 		case "orchestration send":
 			w.Questions = append(w.Questions, stdin)
 			w.Env = strings.Join(os.Environ(), "\n")

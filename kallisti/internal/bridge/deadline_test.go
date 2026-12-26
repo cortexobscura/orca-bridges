@@ -53,7 +53,7 @@ printf '{"ok":true,"result":{"state":"done","entries":[`
 	b := newWorld(t, "answer").bridge(false)
 	b.orca = orca.New(bin)
 	b.lostWait = 2 * time.Second
-	_, ended, err := b.readLost(t.Context(), nil, []question{
+	_, ended, _, err := b.readLost(t.Context(), nil, []question{
 		{ID: "msg_1", Chat: chatID}, {ID: "msg_2", Chat: chatID}, {ID: "msg_3", Chat: chatID},
 		{ID: "msg_4", Chat: chatB}, {ID: "msg_5", Chat: chatB},
 	})

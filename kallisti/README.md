@@ -270,6 +270,7 @@ each other message of an owner goes to the bot too, marked as not clearly addres
 - a 👀 reaction: the bridge has the question.
 - the answer, as a reply, or one emoji as a reaction, for example for a "thanks". a long answer comes in more than one message, and is cut after 6000 characters.
 - "no answer yet": the bot needs longer than 10 minutes. the answer still comes if it arrives in one day.
+- "the bot ended its turn, but i cannot read its answer from here": the bot worked for so long that orca no longer shows the bridge your question. the answer can be in the chat in orca. please ask again.
 - "i do not know if the bot got your question": the bridge or orca stopped in the middle of the send. the bridge never sends a question two times.
 - a short refusal: too many questions, or too long.
 - the offline message; see [when orca is closed](#when-orca-is-closed).

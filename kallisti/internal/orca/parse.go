@@ -275,6 +275,8 @@ type Entry struct {
 	Kind string `json:"kind"`
 	Role string `json:"role"`
 	Text string `json:"text"`
+	// Pending is true for an approval or a question that waits for a person.
+	Pending bool `json:"pending"`
 }
 
 func parseTranscript(raw []byte) ([]Entry, error) {
@@ -294,9 +296,13 @@ func parseTranscript(raw []byte) ([]Entry, error) {
 type Turn struct {
 	// Text is the last thing the bot said in the turn of the question, or "".
 	Text string
+	// Found is true when the entries that Orca gave have the question. It gives
+	// 100 at most, and each tool call is one, so a long turn pushes it out.
+	Found bool
 	// Done is true when the chat has the question and its newest turn ended
-	// well. Working is true while a turn runs. Orca gives a state only when it
-	// knows one, so both can be false: after a failed turn, for example.
+	// well. Working is true while a turn runs or waits for a person. Orca gives a
+	// state only when it knows one, so both can be false: after a failed turn,
+	// for example.
 	Done, Working bool
 }
 
@@ -315,7 +321,9 @@ func parseTurn(raw []byte, question string) (Turn, error) {
 	asked := slices.ContainsFunc(entries, func(e Entry) bool { return asks(e, question) })
 	// No text is no error here: the caller sees that the turn ended.
 	text, _ := TranscriptAnswer(entries, question)
-	return Turn{Text: text, Done: asked && r.State == "done", Working: r.State == "working"}, nil
+	// Orca gives no state while an approval is open.
+	waits := slices.ContainsFunc(entries, func(e Entry) bool { return e.Pending })
+	return Turn{Text: text, Found: asked, Done: asked && r.State == "done", Working: r.State == "working" || waits}, nil
 }
 
 // asks reports whether an entry is the delivery of a question.

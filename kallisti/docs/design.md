@@ -56,6 +56,8 @@ the bridge runs the cli with an argument array and no shell. `$ORCA` is `/Applic
 
    - for a message with no clear address, the bridge says nothing and keeps the question for a late answer.
    - for a clear question, it looks at the chat until two looks, 5 seconds apart, find that it does not work. `state` in the result is `working` while a turn runs. **[read]** only then it posts the text from the chat, or "the bot ended its turn without an answer". after that last text a real answer still counts, for one day.
+   - **a long turn hides the question.** `agent read` gives at most 100 entries and has no cursor, and each tool call is one entry. **[read]** when the question is not in them, the bridge cannot know if there is an answer. it says "the bot ended its turn, but i cannot read its answer from here. please ask again." it does not post the newest text, because that can belong to another question.
+   - **an open approval is not the end.** orca gives no `state` while an approval or a question to a person is open. its entry then has `pending: true`. **[read]** in orca 1.4.323, not reproduced with a real approval. the bridge takes such a chat as one that works.
 
    **orca clears that payload later.** when the bot replies after the notice, orca sets the payload of the notice to null in its database. **[read]** a later `check --all` then shows mail with the thread of the question, the sender of the chat and no mark, and its body is orca's own text and not the bot's. so the bridge takes mail for an answer only when its payload has `botAnswer` and its `requestId` is the question. orca uses the same test. **[read]**
 
@@ -78,7 +80,7 @@ so an answer to a question from a closed mailbox never arrives. the bridge does 
 
 - only a result that proves the end makes a new terminal. an orca that does not run, a timeout or an unknown answer does not.
 - at most one new terminal each minute, and none in a dry run. its handle goes into the state file, together with the configured handle that it replaces. a change of the configuration ends its use.
-- each question keeps the handle that sent it. when that one is gone, the bridge reads its old mail with `check --all`, and then the chat with `agent read`. it takes the text only when the question is in the chat and orca says that the newest turn is `done`. it never sends the question again.
+- each question keeps the handle that sent it. when that one is gone, the bridge reads its old mail with `check --all`, and then the chat with `agent read`. it takes the text only when the question is in the chat and orca says that the newest turn is `done`. it never sends the question again. when two looks with a pause find a chat that does not work and no longer shows the question, the bridge says that it cannot read the answer, and closes the question.
 - if the bot runs its reply command after the mailbox closed, the command fails, and the bot can write about that failure in its chat. the user can then see this text as the answer. **[not tested]**
 
 ### environment

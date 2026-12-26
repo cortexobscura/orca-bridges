@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 )
 
 // noticeMail is Orca's word that a turn ended with no answer. Orca sends it from
@@ -95,4 +96,92 @@ func TestAnswerAfterTheTurnEnded(t *testing.T) {
 	w.set(func(o *orcaWorld) { o.Mail = append(o.Mail, answerMail(1, "the disk")) })
 	w.expect(sayNothing, "answer 2", "the disk")
 	w.eventually("settled", func() bool { return len(w.saved().Late) == 0 })
+}
+
+// Orca gives the newest 100 entries of a chat, and each tool call is one. The
+// bridge does not say that there is no answer when it cannot see the question,
+// and it does not post a text that can belong to another one.
+func TestNoticeAfterALongTurn(t *testing.T) {
+	t.Parallel()
+	for tools, want := range map[int]string{98: "from the transcript", 99: sayUnread, 300: sayUnread} {
+		t.Run(strconv.Itoa(tools), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, "notice")
+			w.set(func(o *orcaWorld) { o.State, o.Tools = "done", tools })
+			w.begin(w.bridge(false))
+			w.server.say(message(11, owner, "@kali long work"))
+			w.expect(want)
+			if want != sayUnread {
+				return
+			}
+			w.set(func(o *orcaWorld) { o.Mail = append(o.Mail, answerMail(1, "by mail")) })
+			w.expect(want, "by mail")
+		})
+	}
+}
+
+// Without a mailbox no answer can come by mail, so the question is closed. A
+// chat that works or waits for a person is not at its end.
+func TestLostMailboxAfterALongTurn(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		ended, unsure bool
+		want          []string
+	}{
+		"open":         {want: []string{sayUnread}},
+		"told before":  {ended: true},
+		"no clear one": {unsure: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, "silent")
+			w.set(func(o *orcaWorld) {
+				o.Questions, o.Dead, o.State, o.Tools = []string{"x"}, []string{terminal}, "working", 150
+			})
+			sent := time.Now().Add(-2 * time.Minute)
+			w.seed(func(s *state) {
+				s.Late = []question{{Message: 11, User: owner, At: sent, Sent: sent, ID: "msg_q1", Chat: chatID, Ended: c.ended, Unsure: c.unsure}}
+			})
+			w.begin(w.asService())
+			looks := func(what string) {
+				t.Helper()
+				n := len(w.calls("read"))
+				w.eventually(what, func() bool { return len(w.calls("read")) >= n+3 })
+				if got := w.server.texts(); len(got) != 0 || len(w.saved().Late) != 1 {
+					t.Fatalf("%s: posted %q", what, got)
+				}
+			}
+			looks("looks while the bot works")
+			w.set(func(o *orcaWorld) { o.State, o.Approval = "", true })
+			looks("looks while an approval is open")
+			w.set(func(o *orcaWorld) { o.State, o.Approval = "done", false })
+			w.eventually("closed", func() bool { return len(w.saved().Late) == 0 })
+			w.expect(c.want...)
+		})
+	}
+}
+
+// A question that Orca just took can still be on its way to the chat.
+func TestLostQuestionThatJustBegan(t *testing.T) {
+	now := time.Now()
+	b := &Bridge{unread: map[string]time.Time{"msg_1": now.Add(-time.Hour)}, store: &store{}}
+	b.store.Open = &question{ID: "msg_1", Sent: now}
+	if err := b.giveUp([]string{"msg_1"}); err != nil || b.store.Open == nil || len(b.store.Outbox) != 0 {
+		t.Errorf("closed: %v, %+v", err, b.store.Outbox)
+	}
+}
+
+// Orca gives no state while an approval is open, and the bot has not ended.
+func TestNoticeWhileAnApprovalIsOpen(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "notice")
+	w.set(func(o *orcaWorld) { o.Approval, o.NoText = true, true })
+	w.begin(w.bridge(false))
+	w.server.say(message(11, owner, "@kali push it"))
+	w.eventually("four looks at the chat", func() bool { return len(w.calls("read")) >= 4 })
+	if got := w.server.texts(); len(got) != 0 {
+		t.Fatalf("posted %q while the bot waits", got)
+	}
+	w.set(func(o *orcaWorld) { o.Approval, o.NoText, o.State = false, false, "done" })
+	w.expect("from the transcript")
 }
