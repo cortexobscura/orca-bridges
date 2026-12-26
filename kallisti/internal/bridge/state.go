@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 )
@@ -101,9 +103,29 @@ func openStore(c Config) (*store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("state file: %w", err)
 	}
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	for try := 0; ; try++ {
+		if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+			break
+		}
+		if try == 3 {
+			_ = lock.Close()
+			return nil, errors.New("state file: another bridge uses it")
+		}
+		// Running looks at the lock for a moment.
+		time.Sleep(20 * time.Millisecond)
+	}
+	// A save replaces the file, so a link would end, and two names of one file
+	// would have two locks.
+	if info, err := os.Lstat(c.StateFile); err == nil && !info.Mode().IsRegular() {
 		_ = lock.Close()
-		return nil, errors.New("state file: another bridge uses it")
+		return nil, errors.New("state file: is not a regular file")
+	}
+	if err = lock.Truncate(0); err == nil {
+		_, err = lock.WriteAt([]byte(strconv.Itoa(os.Getpid())), 0)
+	}
+	if err != nil {
+		_ = lock.Close()
+		return nil, fmt.Errorf("state file: %w", err)
 	}
 	s, err := loadState(c)
 	if err != nil {
@@ -111,6 +133,35 @@ func openStore(c Config) (*store, error) {
 		return nil, err
 	}
 	return &store{state: s, path: c.StateFile, lock: lock}, nil
+}
+
+// Running reports whether a bridge uses the state file, and its process id. The
+// id is 0 for a version that did not write it.
+func Running(stateFile string) (pid int, running bool, err error) {
+	// #nosec G304 -- the path is operator configuration.
+	lock, err := os.Open(stateFile + ".lock")
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	defer lock.Close()
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err == nil {
+		return 0, false, syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	}
+	if !errors.Is(err, syscall.EWOULDBLOCK) {
+		return 0, false, err
+	}
+	b, err := io.ReadAll(io.LimitReader(lock, 32))
+	if err != nil {
+		return 0, true, err
+	}
+	pid, err = strconv.Atoi(string(b))
+	if err != nil || pid < 2 {
+		pid = 0
+	}
+	return pid, true, nil
 }
 
 func (s *store) close() {
