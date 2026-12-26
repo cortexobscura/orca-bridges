@@ -154,6 +154,7 @@ func (s *store) write() error {
 	if err != nil {
 		return fmt.Errorf("save state: %w", err)
 	}
+	// #nosec G304 -- the folder of the state file is operator configuration.
 	d, err := os.Open(dir)
 	if err != nil {
 		return fmt.Errorf("save state: %w", err)
