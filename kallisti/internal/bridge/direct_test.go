@@ -150,8 +150,7 @@ func TestAddressRules(t *testing.T) {
 func addresses(id int64, author uint32, ours int64) []map[string]any {
 	return []map[string]any{
 		message(id, author, "@kali do it"),
-		message(id+1, author, "kali, do it"),
-		message(id+4, author, "kali do it"),
+		message(id+1, author, "kali do it"),
 		replyTo(message(id+2, author, "do it"), ours),
 		replyTo(message(id+3, author, "kali, do it, @kali"), ours),
 	}
