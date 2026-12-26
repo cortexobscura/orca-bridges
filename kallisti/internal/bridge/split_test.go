@@ -73,3 +73,17 @@ func TestMentionsAtEachPlaceStayInTheLimit(t *testing.T) {
 		checkParts(t, split(strings.Repeat(unit, 5000), 20000))
 	}
 }
+
+// docs/design.md gives these numbers for the default limit.
+func TestMessagesOfTheLongestAnswer(t *testing.T) {
+	limit := defaults().Limits.AnswerChars
+	if n := len(split(strings.Repeat("a", 2*limit), limit)); n != 4 {
+		t.Errorf("%d messages with no line break", n)
+	}
+	// A cut goes to the last line break in the second half of a message, so
+	// these lines give the shortest messages.
+	line := strings.Repeat("a", partChars/2) + "\n"
+	if n := len(split(strings.Repeat(line, 20), limit)); n != 6 {
+		t.Errorf("%d messages with the worst line breaks", n)
+	}
+}

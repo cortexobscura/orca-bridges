@@ -219,7 +219,7 @@ the bridge trusts the kallisti server, and the tls connection to it, for three f
 | open questions | 1 |
 | waiting questions | 4; then a short "busy" reply |
 | wait for an answer | 10 minutes; then a "no answer yet" reply |
-| answer | 6000 characters in 3 messages, with a note when cut |
+| answer | 6000 characters, with a note when cut. a message takes at most 1900 of them and ends after a line break where it can: 4 messages with no line breaks, and never more than 6 |
 
 - logs have ids, sizes, times and error codes. they have no message text, answer text, names or credentials. log only the `code` of an orca error; its message can repeat input.
 - the access token is in a file outside the repository that only the user can read. its path comes from the configuration, and the bridge refuses a file that others can read. the token goes only in the `Authorization` header, over https, to the configured host. it is never in a log, in a message to the bot, or in the environment of the cli.
