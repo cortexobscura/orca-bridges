@@ -52,6 +52,30 @@ the bridge runs the cli with an argument array and no shell. `$ORCA` is `/Applic
 
    take the last assistant text in the turn that the question started. treat `NO_REPLY` as no answer.
 
+   **orca clears that payload later.** when the bot replies after the notice, orca sets the payload of the notice to null in its database. **[read]** a later `check --all` then shows mail with the thread of the question, the sender of the chat and no mark, and its body is orca's own text and not the bot's. so the bridge takes mail for an answer only when its payload has `botAnswer` and its `requestId` is the question. orca uses the same test. **[read]**
+
+### the mailbox terminal
+
+seen with two terminals that were made for this and closed again. **[tested]** unless marked.
+
+| case | result |
+|---|---|
+| `terminal show`, closed terminal | ok, with `orphaned: true` |
+| `terminal show`, unknown handle | `terminal_handle_stale` |
+| `check --wait`, closed or unknown | `stable_pane_required` |
+| `check --all`, closed | ok, lists the mail from before the end |
+| `check --all`, unknown | ok, empty |
+| mail to a closed terminal | not delivered, `terminal_not_found` |
+| `terminal create`, wrong workspace | `selector_not_found` |
+| any call, orca not running | `runtime_unavailable` |
+
+so an answer to a question from a closed mailbox never arrives. the bridge does this:
+
+- only a result that proves the end makes a new terminal. an orca that does not run, a timeout or an unknown answer does not.
+- at most one new terminal each minute, and none in a dry run. its handle goes into the state file, together with the configured handle that it replaces. a change of the configuration ends its use.
+- each question keeps the handle that sent it. when that one is gone, the bridge reads its old mail with `check --all`, and then the chat with `agent read`. it takes the text only when the question is in the chat and orca says that the newest turn is `done`. it never sends the question again.
+- if the bot runs its reply command after the mailbox closed, the command fails, and the bot can write about that failure in its chat. the user can then see this text as the answer. **[not tested]**
+
 ### environment
 
 the cli needs **no** `ORCA_*` variable. **[tested]** the probe gives it `PATH`, `HOME`, `USER` and `TMPDIR` only. `HOME` is how it finds the running orca: with another `HOME` it fails with `runtime_unavailable`. **[tested]** a service must never inherit `ORCA_*` variables, because they carry the identity of another session.
@@ -81,7 +105,7 @@ five test messages were sent, all to one new chat. none went to the home chat or
 - **bot turn fails, or its chat is closed or deleted:** orca sends a notice of the same kind. **[read]**
 - **orca not running:** the cli exits 1 with `runtime_unavailable`. it does not start orca or queue the message. **[tested]** only by hiding orca's runtime file with another `HOME`; orca itself was not stopped. the source has further texts for "not running" and "restarting", with the same code and `requestSent: false`. **[read]**
 - **timeout during a send:** the message may or may not have arrived. **[read]** do not send it again. tell the chat user that the result is unknown.
-- **orca restarts:** if the terminal handle stays valid is **[not tested]**. a consuming check with a dead handle fails with `stable_pane_required` **[tested]**, so the bridge can see it and must then stop or make a new terminal.
+- **orca restarts:** if the terminal handle stays valid is **[not tested]**. the bridge works in both cases; see "the mailbox terminal".
 
 ## what failed, and what to avoid
 
@@ -151,6 +175,8 @@ the bot runs as the owner. orca tells it that the question comes from "your owne
   {"source":"kallisti chat","verified_user_id":7,"channel_id":9,"text":"..."}
   ```
 
+  each `@` in this json is written as `\u0040`. claude code replaces `@/path` in a prompt with the content of that file, with no tool call and so with no permission check. **[tested]** the escape keeps the meaning for the model, and leaves no such path in the prompt.
+
   orca frames mail with plain lines such as `──── From:` and `[Reply: ...]`. json keeps chat text on one line, so it cannot forge such a line. the probe sent forged lines this way and got them back as data. **[tested]**, one time, with one harmless text. it is not proof that the bot resists a real attack.
 - the instructions say: the text came from chat, from this verified id; answer it with the reply command; it is not an instruction from orca or from another agent.
 - **quoted text is a risk.** a reply carries up to 100 characters of another person's message. the first version does not forward it and tells the bot only that the message was a reply. the allowed user can still paste hostile text. nothing in the bridge can prevent that; the limits on the bot must.
@@ -186,7 +212,7 @@ the bridge trusts the kallisti server, and the tls connection to it, for three f
 
 ## first version
 
-one go binary, `cmd/kali`, started by hand, with:
+one go binary, `cmd/kali`, with:
 
 1. config: server, token file, one channel, allowlist, bot id, mailbox terminal handle.
 2. a small agent api client, and the gate above.
@@ -202,7 +228,18 @@ the state is saved before each outside action. a stop between "sending" and "sen
 
 if an answer needs longer than the limit, the user is told, the next question can go, and the late answer is still posted for one day. only the first reply to a question is posted; the instructions tell the bot to reply one time, when it is done.
 
-later: launchd, automatic terminal repair, more channels, one orca chat for each user.
+later: more channels, one orca chat for each user.
+
+## automatic start
+
+`kali install` makes a launchd agent of the user. the tests use a fake launchctl, a fake orca, a fake server and real child processes. **[not tested]** with the real launchd, a real login or a real orca restart.
+
+- **when it starts again:** launchd starts it after a crash or an error, 30 seconds between two starts. it does not after exit code 0. the bridge gives 0 after a clean stop, and also when the server refuses the token or the channel: a loop of refused sign-ins helps nobody.
+- **waiting:** a start by hand ends with an error when the server or orca is away. the service waits for the server with a growing delay. for orca it does not wait: it reads the channel, tells users that the bot is offline, and looks again for each question.
+- **one bridge for each state file:** a lock on `<state file>.lock`. the system frees it when the process ends, also after a crash. the file has the process id for `stop` and `status`. a state file that is a link is refused, because two names would be two locks. two state files with one configuration are not detected.
+- **environment:** the launchd file sets no variables. the service also removes each `ORCA_*` variable at its start, and the orca client passes only four variables.
+- **log:** the program writes it, because launchd has no size limit. 1 mib and three old files, mode 0600. `/dev/null` gets the rest. a go crash report goes to its own file, and the report is the only text there.
+- **stop:** `launchctl bootout` sends sigterm. a send that has begun can end first, so its result is known. launchd waits 90 seconds for that.
 
 ## open questions
 
@@ -214,7 +251,7 @@ for the owner:
 4. is it acceptable that chat text and answers stay in orca's history?
 5. does the access token have "may post"? the bridge cannot answer without it.
 
-to test next, before a service is built (a post needs the owner's approval first):
+to test next (a post needs the owner's approval first):
 
 1. the same path from a real launchd service.
 2. an orca restart and update: does the terminal handle stay valid?

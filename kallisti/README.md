@@ -4,7 +4,7 @@ a go bridge between a kallisti chat user and an orca bot.
 
 an allowed user writes `@kali <question>` in one channel. the bridge gives the question to the bot, and posts the bot's answer as a reply. only the registered user ids in the allowlist can reach the bot.
 
-status: first version, started by hand. [docs/design.md](docs/design.md) has the reasons, the test results and the security design.
+status: first version. it can run by hand, or start by itself at login. [docs/design.md](docs/design.md) has the reasons, the test results and the security design.
 
 ## what to know before you start it
 
@@ -55,8 +55,9 @@ you need go 1.27.5, a running orca, and a kallisti account for the bridge that s
    | `chat_id` | `new`: the bridge starts its own chat and remembers it. or the id of an open chat, but not the home chat |
    | `mailbox_terminal` | the handle from step 3 |
    | `state_file` | where the bridge keeps its state |
+   | `mailbox_workspace` | optional: a folder that orca has as a workspace. with it, the bridge makes a new mailbox terminal there when the old one is gone. automatic start needs it. `mailbox_terminal` can then be empty |
 
-   all paths are absolute. optional fields are `orca_bin` and `limits`; see below.
+   all paths are absolute. other optional fields are `orca_bin` and `limits`; see below.
 
 5. check it offline. this calls neither orca nor the server:
 
@@ -75,6 +76,43 @@ you need go 1.27.5, a running orca, and a kallisti account for the bridge that s
    ```
    bin/kali -config config.json
    ```
+
+## start at login
+
+this uses launchd, the service manager of macos. it runs as you, only while you are logged in, and gets no `ORCA_*` variables.
+
+1. do the steps above, set `mailbox_workspace`, and put the configuration at `~/.config/kali/config.json`. another path works with `-config <file>` on each command.
+2. if a bridge runs in a terminal, stop it there with ctrl-c. two bridges cannot use one state file.
+3. build the program at a path that stays. launchd keeps this path, so do not use a worktree:
+
+   ```
+   mkdir -p ~/.local/bin
+   go build -trimpath -o ~/.local/bin/kali ./cmd/kali
+   ```
+
+4. check it, look at the launchd file, and install:
+
+   ```
+   ~/.local/bin/kali -config ~/.config/kali/config.json -check-config
+   ~/.local/bin/kali plist
+   ~/.local/bin/kali install
+   ~/.local/bin/kali status
+   ```
+
+| command | what it does |
+|---|---|
+| `kali install` | writes `~/Library/LaunchAgents/com.github.cortexobscura.kali.plist` and starts the bridge, now and at each login |
+| `kali status` | says if a bridge runs, if the automatic start is on, how many questions are open, and shows the last log lines. the exit code is 1 when no bridge runs |
+| `kali stop` | stops the bridge, also one in a terminal. it starts again at the next login |
+| `kali start` | starts it again after a stop |
+| `kali uninstall` | ends the automatic start. your configuration, token, state and log stay |
+| `kali plist` | prints the launchd file and changes nothing |
+
+a stop waits for a send to orca that has begun, for a minute at most.
+
+for a new version: `kali stop`, build to the same path, `kali start`. an older version cannot read a state file with the new mailbox fields.
+
+the log is `~/Library/Logs/kali/kali.log`. at 1 mib it moves to `kali.log.1`, and three old files stay. the report of a program crash goes to `kali.log.crash`.
 
 ## what the user sees
 
@@ -99,9 +137,18 @@ the defaults of `limits`:
 
 ## when it stops
 
-the bridge ends with an error that names the cause when it needs you: the token is refused or may not post, or the state cannot be saved. a lost connection is repaired by itself.
+the bridge ends with an error that names the cause when it needs you: the token is refused or may not post, the account does not see the channel, or the state cannot be saved. a lost connection is repaired by itself.
 
-if the mailbox terminal was closed, make a new one and change `mailbox_terminal`. answers to questions that were open go to the old one, so ask those again.
+started by launchd, it also behaves like this:
+
+- **a crash or another error:** it starts again after 30 seconds.
+- **the token or the channel is refused:** a new start cannot repair this, so it stays stopped. `kali status` shows the reason. repair it, then `kali start`.
+- **the server or orca is not there yet:** it waits and tries again. until orca is there, a question gets "the bot is offline".
+
+when the mailbox terminal is gone:
+
+- **with `mailbox_workspace`:** the next question makes a new terminal with the name `kali-bridge`, at most one each minute. the answer to a question that was open is read from the bot's chat, when the bot has finished. no question is sent again. an old `kali-bridge` tab can stay in orca; you can close it.
+- **without it:** each new question is refused. make a terminal, change `mailbox_terminal`, and start the bridge again.
 
 logs have ids, sizes, times and error codes, and no message text. `-v` also logs dropped messages from the channel, by id. the state file has the text of waiting questions and of answers that are not posted yet.
 
