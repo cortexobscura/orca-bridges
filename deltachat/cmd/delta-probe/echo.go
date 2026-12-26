@@ -4,33 +4,34 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"time"
 
+	"github.com/cortexobscura/kali-delta/internal/bridge"
 	"github.com/cortexobscura/kali-delta/internal/deltachat"
 )
 
 // maxEcho is the limit of the plan for one part of an answer.
 const maxEcho = 3000
 
-func echo(ctx context.Context, binary, dir string) error {
-	bot := &party{binary: binary, dir: filepath.Join(dir, "bot"), name: "kali-delta probe", bot: true}
+func echo(ctx context.Context, s settings) error {
+	bot := &party{settings: s.in("bot"), name: "kali-delta probe", bot: true}
 	defer bot.stop()
-	fmt.Println("starting the test bot on cm.dctui.me")
+	fmt.Println("starting the test bot on", s.relay)
 	if err := bot.start(ctx); err != nil {
 		return err
 	}
-	o, err := bot.invite(ctx, func(link, code string) {
+	o, err := bridge.Invite(ctx, bot, bot.account, bot.events, func(link, code string, until time.Time) error {
 		fmt.Printf("\ninvite link:\n%s\n\ncode: %s\n\n", link, code)
 		fmt.Printf("open the link in Delta Chat and send the code as the first message, before %s.\n",
-			time.Now().Add(inviteTime).Format("15:04"))
+			until.Format("15:04"))
 		fmt.Println("do not give the link or the code to anyone.")
-	})
+		return nil
+	}, func(text string) { fmt.Println(text) })
 	if err != nil {
 		return err
 	}
 	fmt.Println("\npaired. the link and the code do not work any more. ctrl-c ends the bot.")
-	if _, err := bot.say(ctx, o.chat, "paired. send a text, reply to a message of mine, and react to one.", 0); err != nil {
+	if _, err := bot.say(ctx, o.Chat, "paired. send a text, reply to a message of mine, and react to one.", 0); err != nil {
 		return err
 	}
 
@@ -41,7 +42,7 @@ func echo(ctx context.Context, binary, dir string) error {
 	for {
 		messages, err := in.look(ctx, bot, bot.account)
 		for _, m := range messages {
-			if err := bot.answer(ctx, o.chat, m); err != nil {
+			if err := bot.answer(ctx, o.Chat, m); err != nil {
 				return endOf(ctx, err)
 			}
 			fmt.Println("answered a message")
@@ -64,8 +65,8 @@ func echo(ctx context.Context, binary, dir string) error {
 			if !ok {
 				return endOf(ctx, errors.New("core ended"))
 			}
-			if e.Kind == deltachat.IncomingReaction && e.ContactID == o.contact && e.ChatID == o.chat {
-				if _, err := bot.say(ctx, o.chat, "your reaction: "+e.Reaction, e.MsgID); err != nil {
+			if e.Kind == deltachat.IncomingReaction && e.ContactID == o.Contact && e.ChatID == o.Chat {
+				if _, err := bot.say(ctx, o.Chat, "your reaction: "+e.Reaction, e.MsgID); err != nil {
 					return endOf(ctx, err)
 				}
 				fmt.Println("answered a reaction")

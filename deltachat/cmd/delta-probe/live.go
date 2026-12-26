@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cortexobscura/kali-delta/internal/bridge"
 	"github.com/cortexobscura/kali-delta/internal/deltachat"
 )
 
@@ -32,17 +33,17 @@ type probe struct {
 	run                string   // ends each text, so that a folder can be used again
 }
 
-func newProbe(binary, dir string) *probe {
+func newProbe(s settings) *probe {
 	return &probe{
 		run:      " " + rand.Text()[:4],
-		bot:      party{binary: binary, dir: filepath.Join(dir, "bot"), name: "kali-delta probe", bot: true},
-		own:      party{binary: binary, dir: filepath.Join(dir, "owner"), name: "Owner"},
-		stranger: party{binary: binary, dir: filepath.Join(dir, "stranger"), name: "Owner"},
+		bot:      party{settings: s.in("bot"), name: "kali-delta probe", bot: true},
+		own:      party{settings: s.in("owner"), name: "Owner"},
+		stranger: party{settings: s.in("stranger"), name: "Owner"},
 	}
 }
 
-func live(ctx context.Context, binary, dir string) error {
-	p := newProbe(binary, dir)
+func live(ctx context.Context, s settings) error {
+	p := newProbe(s)
 	parties := []*party{&p.bot, &p.own, &p.stranger}
 	defer func() {
 		sent := 0
@@ -78,8 +79,8 @@ func live(ctx context.Context, binary, dir string) error {
 
 // control shows that the relay works, with nothing of the bot. When live fails
 // with a new core and control works with the pinned one, the new core is wrong.
-func control(ctx context.Context, binary, dir string) error {
-	p := newProbe(binary, dir)
+func control(ctx context.Context, s settings) error {
+	p := newProbe(s)
 	for _, one := range []*party{&p.own, &p.stranger} {
 		defer one.stop()
 		if err := one.start(ctx); err != nil {
@@ -260,13 +261,16 @@ func (p *probe) botGets(ctx context.Context, texts ...string) ([]incoming, error
 
 func (p *probe) pairing(ctx context.Context) error {
 	type result struct {
-		owner
+		bridge.Owner
 		err error
 	}
 	type secret struct{ link, code string }
 	secrets, paired := make(chan secret, 1), make(chan result, 1)
 	go func() {
-		o, err := p.bot.invite(ctx, func(link, code string) { secrets <- secret{link, code} })
+		o, err := bridge.Invite(ctx, p.bot, p.bot.account, p.bot.events, func(link, code string, _ time.Time) error {
+			secrets <- secret{link, code}
+			return nil
+		}, func(string) {})
 		paired <- result{o, err}
 	}()
 	var s secret
@@ -302,7 +306,7 @@ func (p *probe) pairing(ctx context.Context) error {
 	if r.err != nil {
 		return r.err
 	}
-	p.in = inbox{r.owner, map[uint32]bool{}}
+	p.in = inbox{r.Owner, map[uint32]bool{}}
 
 	// The code is worth nothing now, also for the stranger who learns it.
 	_, err = p.stranger.say(ctx, p.strangerChat, p.strangerTexts[1], 0)
@@ -325,7 +329,7 @@ func (p *probe) bothWays(ctx context.Context) error {
 	if err := p.own.reaction(ctx, asked, "👀"); err != nil {
 		return err
 	}
-	answered, err := p.bot.say(ctx, p.in.chat, answer, got[0].id)
+	answered, err := p.bot.say(ctx, p.in.Chat, answer, got[0].id)
 	if err != nil {
 		return err
 	}
@@ -341,7 +345,7 @@ func (p *probe) bothWays(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if prints != p.in.prints {
+	if prints != p.in.Fingerprints {
 		return errors.New("the paired contact does not have the key of the owner")
 	}
 
@@ -358,8 +362,8 @@ func (p *probe) bothWays(ctx context.Context) error {
 		return err
 	}
 	return p.bot.event(ctx, "reaction of the owner", func(e deltachat.Event) bool {
-		return e == deltachat.Event{Kind: deltachat.IncomingReaction, ChatID: p.in.chat,
-			MsgID: answered, ContactID: p.in.contact, Reaction: "👍"}
+		return e == deltachat.Event{Kind: deltachat.IncomingReaction, ChatID: p.in.Chat,
+			MsgID: answered, ContactID: p.in.Contact, Reaction: "👍"}
 	})
 }
 
@@ -378,7 +382,7 @@ func (p *probe) killed(ctx context.Context) error {
 	if err := p.bot.start(ctx); err != nil {
 		return err
 	}
-	if err := p.in.check(ctx, &p.bot, p.bot.account); err != nil {
+	if err := p.in.Check(ctx, p.bot, p.bot.account); err != nil {
 		return err
 	}
 	_, err := p.botGets(ctx, texts...)
@@ -408,14 +412,14 @@ func (p *probe) leftPending(ctx context.Context) error {
 		if err := try.open(ctx); err != nil {
 			return err
 		}
-		ids, err := try.MessageIDs(ctx, try.account, p.in.chat)
+		ids, err := try.MessageIDs(ctx, try.account, p.in.Chat)
 		if err != nil {
 			return err
 		}
 		highest = slices.Max(ids)
 		ended := make(chan struct{})
 		go func() {
-			_, _ = try.Send(ctx, try.account, p.in.chat, text, 0)
+			_, _ = try.Send(ctx, try.account, p.in.Chat, text, 0)
 			close(ended)
 		}()
 		// Most holes come from a kill in the first millisecond.
@@ -437,7 +441,7 @@ func (p *probe) leftPending(ctx context.Context) error {
 		return err
 	}
 	// The rule after a crash in a send: the same text above the saved id.
-	found, err := p.bot.find(ctx, p.in.chat, deltachat.SelfID, text)
+	found, err := p.bot.find(ctx, p.in.Chat, deltachat.SelfID, text)
 	if err != nil {
 		return err
 	}
@@ -445,7 +449,7 @@ func (p *probe) leftPending(ctx context.Context) error {
 		return fmt.Errorf("found %d messages with the text", len(found))
 	}
 	// A second message goes out, so the bot is online, and the first one stays.
-	id, err := p.bot.say(ctx, p.in.chat, control, 0)
+	id, err := p.bot.say(ctx, p.in.Chat, control, 0)
 	if err != nil {
 		return err
 	}
@@ -506,12 +510,12 @@ func (p *probe) ignored(ctx context.Context) error {
 	// The bot must have all three texts, or the test shows nothing.
 	var from incoming
 	err := p.bot.event(ctx, "message of the stranger", func(e deltachat.Event) bool {
-		if e.Kind != deltachat.IncomingMsg || e.ChatID == p.in.chat {
+		if e.Kind != deltachat.IncomingMsg || e.ChatID == p.in.Chat {
 			return false
 		}
 		m, err := p.bot.Message(ctx, p.bot.account, e.MsgID)
 		from = incoming{e.MsgID, m}
-		return err == nil && m.Text == text && m.FromID != p.in.contact
+		return err == nil && m.Text == text && m.FromID != p.in.Contact
 	})
 	if err != nil {
 		return err

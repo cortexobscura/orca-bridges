@@ -5,27 +5,37 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
+	"github.com/cortexobscura/kali-delta/internal/bridge"
 	"github.com/cortexobscura/kali-delta/internal/deltachat"
 )
 
 const (
-	relay = "dcaccount:cm.dctui.me"
 	// sendPause keeps an account below the limits that we assume for the relay.
 	sendPause = 2 * time.Second
 	lookPause = 30 * time.Second
 )
 
+// settings are the choices of the operator. dir is a folder for the test accounts.
+type settings struct{ binary, dir, relay string }
+
+// in is the same with the folder of one account.
+func (s settings) in(name string) settings {
+	s.dir = filepath.Join(s.dir, name)
+	return s
+}
+
 // party is one test account and the core that runs it.
 type party struct {
-	binary, dir string
-	name        string // the display name
-	bot         bool
+	settings
+	name string // the display name
+	bot  bool
 
 	*deltachat.Client
 	account  uint32
-	events   chan deltachat.Event // closed when the core ends
+	events   <-chan deltachat.Event // closed when the core ends
 	lastSend time.Time
 	sent     int
 }
@@ -70,7 +80,7 @@ func (p *party) create(ctx context.Context) (err error) {
 	if err := p.SetConfig(ctx, p.account, "displayname", p.name); err != nil {
 		return err
 	}
-	return p.AddTransport(ctx, p.account, relay)
+	return p.AddTransport(ctx, p.account, "dcaccount:"+p.relay)
 }
 
 // start opens the account and goes online.
@@ -84,23 +94,7 @@ func (p *party) start(ctx context.Context) error {
 // online returns when the account has read its inbox. A new account that shows an
 // invite link before that can lose the handshake.
 func (p *party) online(ctx context.Context) error {
-	p.events = make(chan deltachat.Event, 1000)
-	go func(c *deltachat.Client, events chan<- deltachat.Event) {
-		defer close(events)
-		for {
-			batch, err := c.Events(ctx, p.account)
-			if err != nil {
-				return
-			}
-			for _, e := range batch {
-				select {
-				case events <- e:
-				case <-ctx.Done():
-					return
-				}
-			}
-		}
-	}(p.Client, p.events)
+	p.events = bridge.Listen(ctx, p.Client, p.account)
 	if err := p.StartIO(ctx, p.account); err != nil {
 		return err
 	}

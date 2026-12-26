@@ -71,6 +71,8 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.look.outputs.version }}
+          # a variable of the repo can name another relay for the test accounts.
+          TEST_RELAY: ${{ vars.TEST_RELAY }}
         run: ./scripts/watch-test.sh "$VERSION" "$RUNNER_TEMP/result"
       - id: result
         run: |
