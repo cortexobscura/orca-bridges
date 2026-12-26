@@ -1,6 +1,6 @@
-.PHONY: check build test lint gosec vuln
+.PHONY: check build test lint gosec vuln contract live pin
 
-check: build test lint gosec vuln
+check: build test lint gosec vuln contract
 
 # the bridge will run on macos and linux, so ci proves the build for both. the
 # output is thrown away.
@@ -19,9 +19,22 @@ test:
 lint:
 	test -z "$$(gofmt -l cmd internal)"
 	go vet ./...
+	go vet -tags core ./...
 
 gosec:
 	gosec ./...
 
 vuln:
 	govulncheck ./...
+
+# the tests that run the pinned core, with no network account. the core is kept
+# in bin/, and its digest is checked at each use.
+contract:
+	CORE="$$(go run ./cmd/delta-probe fetch -dir bin)" go test -tags core -count=1 -timeout 2m -run '^TestCore' ./internal/deltachat
+
+# makes three test accounts on cm.dctui.me and sends about 25 messages.
+live:
+	go run ./cmd/delta-probe live
+
+pin:
+	./scripts/pin.sh "$(VERSION)"
