@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -334,6 +335,28 @@ func TestRefusedPostToAMember(t *testing.T) {
 	}
 }
 
+// The patterns of the server (sidecar/previews.go) and of the web client
+// (linkPreview.ts, markdown.ts) at 811bcaf. A match makes a card or a link.
+var linkForms = []*regexp.Regexp{
+	regexp.MustCompile(`https?://[^\s<>"|]+[^\s<>".,:;!?)\]'*_~|]`),
+	regexp.MustCompile(`https?://[^\s<|\x00]+[^\s<.,:;!?)\]'"*_~|\x00]`),
+	regexp.MustCompile(`https?://\S+`),
+}
+
+func TestTitleMakesNoLink(t *testing.T) {
+	for _, title := range []string{
+		"fix https://evil.example/card now", "http://evil.example", "[a](https://evil.example/x)", "<https://evil.example>",
+		"https:\u200b//evil.example", "https:\x00//evil.example", "xhttps://a.b/https://c.d", "||x|| https://evil.example ||y||",
+		"https://https://https://", "`https://evil.example`",
+	} {
+		for _, form := range linkForms {
+			if got := quoteTitle(title); form.MatchString(got) {
+				t.Errorf("%q: %q has a link", title, got)
+			}
+		}
+	}
+}
+
 func TestPullRequestsForMembers(t *testing.T) {
 	t.Parallel()
 	w := withMember(t, "answer")
@@ -396,7 +419,7 @@ func TestPullsText(t *testing.T) {
 }
 
 func FuzzQuoteTitle(f *testing.F) {
-	for _, s := range []string{"fix: x", "@everyone @here", "`@kali` [a](https://b)", "\n> x\r\n", "\u202e\u200b\xff", "＠kali", strings.Repeat("@", 300)} {
+	for _, s := range []string{"fix: x", "@everyone @here", "`@kali` [a](https://b)", "\n> x\r\n", "\u202e\u200b\xff", "＠kali", "https://b.c/d", strings.Repeat("@", 300)} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, title string) {
@@ -408,6 +431,9 @@ func FuzzQuoteTitle(f *testing.F) {
 		}
 		if strings.Contains(strings.ReplaceAll(in, "@\u200b", ""), "@") {
 			t.Errorf("a mention is left: %q", got)
+		}
+		if strings.Contains(got, "://") {
+			t.Errorf("a link is left: %q", got)
 		}
 	})
 }

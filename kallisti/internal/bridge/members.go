@@ -259,7 +259,8 @@ func (b *Bridge) fetchPulls(ctx context.Context) {
 var spaces = regexp.MustCompile(`\s+`)
 
 // quoteTitle makes a title from GitHub harmless: one short line of code, which
-// calls nobody, links nowhere and hides nothing.
+// calls nobody and hides nothing. The server and the web client also look for
+// links inside code, to make a preview card, and each link needs "://".
 func quoteTitle(title string) string {
 	title = strings.Map(func(r rune) rune {
 		switch {
@@ -279,7 +280,7 @@ func quoteTitle(title string) string {
 	if len(r) == 0 {
 		return "(no title)"
 	}
-	return "`" + strings.ReplaceAll(string(r), "@", "@\u200b") + "`"
+	return "`" + strings.NewReplacer("@", "@\u200b", "://", ":\u200b//").Replace(string(r)) + "`"
 }
 
 // pullsText is one chat message about the repositories. It never names one
