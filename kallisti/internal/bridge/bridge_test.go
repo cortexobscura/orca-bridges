@@ -375,6 +375,16 @@ func TestLimits(t *testing.T) {
 	}
 }
 
+func TestStopDuringTheStart(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "answer")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := w.bridge(false).Run(ctx); err != nil {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestDryRunChangesNothing(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, "answer")

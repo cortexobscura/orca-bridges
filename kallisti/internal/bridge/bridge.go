@@ -164,11 +164,13 @@ func (b *Bridge) Run(ctx context.Context) error {
 	defer close(b.dead)
 	defer cancel()
 
-	if err := b.check(ctx); err != nil {
-		return err
-	}
-	if err := b.begin(ctx); err != nil {
-		return err
+	for _, step := range []func(context.Context) error{b.check, b.begin} {
+		if err := step(ctx); err != nil {
+			if ctx.Err() != nil {
+				return nil // A stop during the start is no failure.
+			}
+			return err
+		}
 	}
 	b.log.Info("bridge started", "channel", b.cfg.Channel, "allowed", len(b.cfg.Allowed), "dry_run", b.dry)
 
