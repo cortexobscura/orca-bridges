@@ -218,7 +218,35 @@ func (c *Client) WithdrawInvites(ctx context.Context, account uint32) error {
 	if err != nil {
 		return err
 	}
-	return c.do(ctx, "set_config_from_qr", account, link)
+	return Hide(c.do(ctx, "set_config_from_qr", account, link), link)
+}
+
+type hidden struct {
+	error
+	text string
+}
+
+func (h hidden) Error() string { return h.text }
+func (h hidden) Unwrap() error { return h.error }
+
+var linkParts = regexp.MustCompile(`[#&=?/:]+`)
+
+// Hide takes secrets out of the text of an error. Core can repeat a link, or
+// one of its parts, in an error or in its log.
+func Hide(err error, secrets ...string) error {
+	if err == nil {
+		return nil
+	}
+	text := err.Error()
+	for _, secret := range secrets {
+		text = strings.ReplaceAll(text, secret, "[hidden]")
+		for _, part := range linkParts.Split(secret, -1) {
+			if len(part) >= 8 {
+				text = strings.ReplaceAll(text, part, "[hidden]")
+			}
+		}
+	}
+	return hidden{err, text}
 }
 
 // Join opens an invite link and returns the chat. Only test accounts that play

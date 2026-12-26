@@ -80,6 +80,21 @@ const releases = "https://github.com/chatmail/core/releases/download/"
 // maxBinary is far above the 17 MB of a release file.
 const maxBinary = 100 << 20
 
+// Version is the pinned release, such as v2.73.0.
+func Version() string {
+	p, err := readPin()
+	if err != nil {
+		panic(err) // pin.json is a part of this program, and a test reads it
+	}
+	return p.Version
+}
+
+// Path is where Fetch puts the pinned core in dir.
+func Path(dir string) (string, error) {
+	_, asset, _, err := pinned()
+	return filepath.Join(dir, asset), err
+}
+
 // Fetch downloads the pinned core into dir, unless it is there, and returns its
 // path. The file gets its name, and may be executed, only after its digest was
 // right.

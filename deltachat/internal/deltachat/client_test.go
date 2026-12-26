@@ -379,3 +379,18 @@ func TestParseFingerprints(t *testing.T) {
 		}
 	}
 }
+
+func TestHide(t *testing.T) {
+	const link = "https://i.example.org/#ABCDEF0123456789&i=INVITENUMBER&s=AUTHTOKEN&n=x"
+	cause := &RPCError{Code: -1, Message: "bad " + link + " or AUTHTOKEN in the text"}
+	err := Hide(fmt.Errorf("call: %w", cause), link, "CODE2345")
+	if got := err.Error(); got != "call: core error -1: bad [hidden] or [hidden] in the text" {
+		t.Errorf("got %s", got)
+	}
+	if _, ok := errors.AsType[*RPCError](err); !ok {
+		t.Error("the kind of the error is lost")
+	}
+	if Hide(nil, link) != nil {
+		t.Error("no error became one")
+	}
+}
