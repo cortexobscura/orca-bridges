@@ -113,4 +113,6 @@ make check
 
 this runs `build`, `test`, `lint`, `gosec` and `vuln`, the same targets as ci. the last two need the tools and versions that `.github/workflows/check.yml` installs.
 
+the release workflow is turned off. `.github/workflows/release.yml` says how to turn it on.
+
 `cmd/orca-probe` sends real test messages to a bot; see the design.

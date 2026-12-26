@@ -1,0 +1,62 @@
+# DISABLED. this workflow cannot publish anything as it is now:
+#   - no tag push starts it. the only trigger is a start by hand.
+#   - the job has `if: false`, so a start by hand skips it.
+#   - its token can only read, so it could not make a release.
+#
+# to enable it, change all three in one pull request:
+#   1. replace `workflow_dispatch:` with
+#        push:
+#          tags: ['v*']
+#   2. remove the `if: false` line of the job.
+#   3. in the permissions of the job, change `contents: read` to `contents: write`.
+# then a pushed tag such as v0.1.0, on a commit of master, publishes a release.
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: release
+    if: false # the guard, see the top of this file.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Accept only a tag on master
+        run: |
+          test "$GITHUB_REF_TYPE" = tag
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/master
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: make test
+      - name: Build the bridge for macs
+        env:
+          CGO_ENABLED: '0'
+          GOOS: darwin
+        run: |
+          mkdir -p dist
+          for arch in arm64 amd64; do
+            GOARCH="$arch" go build -trimpath -o "dist/kali-darwin-$arch" ./cmd/kali
+          done
+          cd dist
+          sha256sum kali-darwin-* > SHA256SUMS
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" dist/*
+          --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
