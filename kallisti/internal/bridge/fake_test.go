@@ -96,7 +96,7 @@ func withWorld(dir string, f func(*orcaWorld)) error {
 
 func answerMail(n int, body string) mail {
 	id := strconv.Itoa(n)
-	return mail{ID: "msg_a" + id, From: "orca_session_id:" + chatID, Type: "status", Body: body, Thread: "msg_q" + id, Payload: `{"botAnswer":{}}`}
+	return mail{ID: "msg_a" + id, From: "orca_session_id:" + chatID, Type: "status", Body: body, Thread: "msg_q" + id, Payload: `{"requestId":"msg_q` + id + `","botAnswer":{}}`}
 }
 
 func fakeOrca(dir string, args []string) int {

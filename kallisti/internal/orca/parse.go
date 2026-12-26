@@ -66,12 +66,8 @@ type Message struct {
 	Payload  string `json:"payload"`
 }
 
-// EndedWithoutReply reports whether m is Orca's own notice that the bot's turn
-// ended with no mailed answer. It has the thread id and the sender of a real
-// answer; only the payload tells them apart.
-func EndedWithoutReply(m Message) bool { return noticeOf(m) != "" }
-
-// noticeOf returns the id of the question that a notice is about.
+// noticeOf returns the id of the question that a notice is about. A notice is
+// Orca's own word that the bot's turn ended with no mailed answer.
 func noticeOf(m Message) string {
 	var p struct {
 		Notice string `json:"botRequestNotice"`
@@ -208,7 +204,20 @@ func CheckChat(id string, chats []Chat) error {
 
 // AnswerFor reports whether m answers the question with this id and comes from
 // the chat the question went to. Other mail is never an answer.
+//
+// Orca marks an answer to a bot request in its payload, and so must the answer
+// here. When an answer follows a notice, Orca clears the payload of the notice,
+// and a later look at old mail shows it with nothing that says what it is.
 func AnswerFor(m Message, question, chat string) bool {
+	var p struct {
+		Request string          `json:"requestId"`
+		Answer  json.RawMessage `json:"botAnswer"`
+	}
+	return fromChat(m, question, chat) && json.Unmarshal([]byte(m.Payload), &p) == nil &&
+		p.Request == question && len(p.Answer) > 0
+}
+
+func fromChat(m Message, question, chat string) bool {
 	return question != "" && chat != "" && m.ThreadID == question && m.ID != question &&
 		m.From == session+chat
 }
@@ -217,7 +226,12 @@ func AnswerFor(m Message, question, chat string) bool {
 // ended with no mailed answer. Orca sends it from the address the question had,
 // which is a run when the chat belongs to one. That does not prove who wrote
 // it, so a notice only starts a read of the chat, and its text is never used.
+// Mail from the chat that says nothing about itself is handled the same way: it
+// is a notice that Orca cleared, or an answer that Orca did not mark.
 func NoticeFor(m Message, question, chat string) bool {
+	if noticeOf(m) == "" {
+		return fromChat(m, question, chat) && !AnswerFor(m, question, chat)
+	}
 	return question != "" && chat != "" && m.ThreadID == question && m.ID != question &&
 		noticeOf(m) == question && (m.From == session+chat || strings.HasPrefix(m.From, "run:"))
 }

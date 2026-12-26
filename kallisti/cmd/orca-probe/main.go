@@ -162,7 +162,7 @@ func run(ctx context.Context, args []string) error {
 				o.Answer, o.Type, o.From = m.ID, m.Type, m.From
 				o.RoundTrip = time.Since(sent[i]).Seconds()
 				o.Via = "mail"
-				if orca.EndedWithoutReply(m) {
+				if orca.NoticeFor(m, o.Question, out.Chat) {
 					entries, err := c.Transcript(ctx, out.Chat)
 					if err == nil {
 						m.Body, err = orca.TranscriptAnswer(entries, o.Question)

@@ -565,12 +565,12 @@ func (b *Bridge) mailFailed(ctx context.Context, err error) {
 // that question's id, counts, and Orca's notice about that question.
 func (b *Bridge) answer(ctx context.Context, m orca.Message) error {
 	q := b.store.find(m.ThreadID)
-	if q == nil || !orca.AnswerFor(m, q.ID, q.Chat) && !orca.NoticeFor(m, q.ID, q.Chat) {
+	if q != nil && orca.AnswerFor(m, q.ID, q.Chat) {
+		return b.deliver(*q, m.Body)
+	}
+	if q == nil || !orca.NoticeFor(m, q.ID, q.Chat) {
 		b.log.Debug("mail for no open question", "mail", m.ID)
 		return nil
-	}
-	if !orca.EndedWithoutReply(m) {
-		return b.deliver(*q, m.Body)
 	}
 	if b.reading[q.ID] || ctx.Err() != nil {
 		return nil

@@ -242,6 +242,34 @@ func TestBotEndsWithoutMail(t *testing.T) {
 	w.expect("from the transcript")
 }
 
+// Orca clears the payload of a notice when an answer follows it. After a
+// restart the bridge reads old mail again, and must not post the notice.
+func TestClearedNoticeIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]string{"answer follows": "the real answer", "alone": "from the transcript"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, "silent")
+			stop := w.begin(w.bridge(false))
+			w.server.say(message(11, owner, "@kali hello"))
+			w.eventually("sent", func() bool { s, err := loadState(w.cfg); return err == nil && s.Open != nil && s.Open.ID != "" })
+			if err := stop(); err != nil {
+				t.Fatal(err)
+			}
+			w.set(func(o *orcaWorld) {
+				notice := answerMail(1, "the turn ended without a reply")
+				notice.ID, notice.Payload, notice.WasRead = "msg_n1", "", true
+				o.Mail = append(o.Mail, notice)
+				if name == "answer follows" {
+					o.Mail = append(o.Mail, answerMail(1, "the real answer"))
+				}
+			})
+			w.begin(w.bridge(false))
+			w.expect(want)
+		})
+	}
+}
+
 // A chat that started a worker belongs to a run, and Orca then gives the run
 // as the recipient of each question.
 func TestChatWithARun(t *testing.T) {

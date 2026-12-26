@@ -131,16 +131,18 @@ func TestParseMessages(t *testing.T) {
 }
 
 func TestAnswerFor(t *testing.T) {
-	good := Message{ID: "msg_2", ThreadID: "msg_1", From: "orca_session_id:" + testChat}
+	good := Message{ID: "msg_2", ThreadID: "msg_1", From: "orca_session_id:" + testChat, Payload: `{"requestId":"msg_1","botAnswer":{}}`}
 	if !AnswerFor(good, "msg_1", testChat) {
 		t.Fatal("refused the answer")
 	}
-	otherThread, otherSender, run, noThread := good, good, good, good
+	otherThread, otherSender, run, noThread, cleared, otherRequest := good, good, good, good, good, good
+	cleared.Payload = ""
+	otherRequest.Payload = `{"requestId":"msg_9","botAnswer":{}}`
 	run.From = "run:run_1"
 	otherThread.ThreadID = "msg_9"
 	otherSender.From = "orca_session_id:" + homeChat
 	noThread.ThreadID = ""
-	for _, m := range []Message{otherThread, otherSender, run, noThread} {
+	for _, m := range []Message{otherThread, otherSender, run, noThread, cleared, otherRequest} {
 		if AnswerFor(m, "msg_1", testChat) {
 			t.Errorf("accepted %+v", m)
 		}
@@ -150,7 +152,7 @@ func TestAnswerFor(t *testing.T) {
 	}
 }
 
-func TestEndedWithoutReply(t *testing.T) {
+func TestNoticeOf(t *testing.T) {
 	for payload, want := range map[string]bool{
 		`{"botRequestNotice":"msg_1"}`:                          true,
 		`{"requestId":"msg_1","botAnswer":{"from":"kali"}}`:     false,
@@ -158,7 +160,7 @@ func TestEndedWithoutReply(t *testing.T) {
 		``:     false,
 		`null`: false,
 	} {
-		if got := EndedWithoutReply(Message{Payload: payload}); got != want {
+		if got := noticeOf(Message{Payload: payload}) != ""; got != want {
 			t.Errorf("%s: got %v", payload, got)
 		}
 	}
@@ -168,6 +170,15 @@ func TestNoticeFor(t *testing.T) {
 	good := Message{ID: "msg_2", ThreadID: "msg_1", From: "run:run_1", Payload: `{"botRequestNotice":"msg_1"}`}
 	fromChat := good
 	fromChat.From = "orca_session_id:" + testChat
+	cleared := fromChat
+	cleared.Payload = ""
+	if !NoticeFor(cleared, "msg_1", testChat) {
+		t.Fatal("a cleared notice must start a read of the chat")
+	}
+	cleared.From = good.From
+	if NoticeFor(cleared, "msg_1", testChat) {
+		t.Fatal("accepted unmarked mail from a run")
+	}
 	if !NoticeFor(good, "msg_1", testChat) || !NoticeFor(fromChat, "msg_1", testChat) {
 		t.Fatal("refused the notice")
 	}
@@ -176,7 +187,7 @@ func TestNoticeFor(t *testing.T) {
 	otherChat.From = "orca_session_id:" + homeChat
 	terminal.From = "term_1"
 	otherQuestion.Payload = `{"botRequestNotice":"msg_9"}`
-	answer.Payload = `{"botAnswer":{}}`
+	answer.From, answer.Payload = fromChat.From, `{"requestId":"msg_1","botAnswer":{}}`
 	for _, m := range []Message{otherThread, otherChat, terminal, otherQuestion, answer} {
 		if NoticeFor(m, "msg_1", testChat) {
 			t.Errorf("accepted %+v", m)
