@@ -21,6 +21,10 @@ const usage = `usage:
       minutes, and then answers the person who sent the code, until ctrl-c
   delta-probe live [-core file] [-dir folder]
       checks milestone 1 of docs/plan.md between three test accounts
+  delta-probe control [-core file] [-dir folder]
+      sends one message between two of these accounts, to see if the relay works
+  delta-probe fetch [-dir folder]
+      downloads the pinned core, if it is not there, and prints its path
 
 -core is the pinned deltachat-rpc-server. without it, the probe downloads it.
 -dir is the folder for the test accounts. without it, the probe makes a new one,
@@ -38,7 +42,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
-	commands := map[string]func(context.Context, string, string) error{"echo": echo, "live": live}
+	commands := map[string]func(context.Context, string, string) error{
+		"echo": echo, "live": live, "control": control, "fetch": fetch,
+	}
 	if len(args) == 0 || commands[args[0]] == nil {
 		return errors.New("name a command\n" + usage)
 	}
@@ -63,12 +69,22 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println("folder of the test accounts:", *dir)
-	if *binary == "" {
+	if args[0] != "fetch" {
+		fmt.Println("folder of the test accounts:", *dir)
+	}
+	if *binary == "" && args[0] != "fetch" {
 		fmt.Println("downloading the pinned core")
 		if *binary, err = deltachat.Fetch(ctx, *dir); err != nil {
 			return err
 		}
 	}
 	return commands[args[0]](ctx, *binary, *dir)
+}
+
+func fetch(ctx context.Context, _, dir string) error {
+	path, err := deltachat.Fetch(ctx, dir)
+	if err == nil {
+		fmt.Println(path)
+	}
+	return err
 }

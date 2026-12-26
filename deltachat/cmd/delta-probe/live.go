@@ -32,13 +32,17 @@ type probe struct {
 	run                string   // ends each text, so that a folder can be used again
 }
 
-func live(ctx context.Context, binary, dir string) error {
-	p := &probe{
+func newProbe(binary, dir string) *probe {
+	return &probe{
 		run:      " " + rand.Text()[:4],
 		bot:      party{binary: binary, dir: filepath.Join(dir, "bot"), name: "kali-delta probe", bot: true},
 		own:      party{binary: binary, dir: filepath.Join(dir, "owner"), name: "Owner"},
 		stranger: party{binary: binary, dir: filepath.Join(dir, "stranger"), name: "Owner"},
 	}
+}
+
+func live(ctx context.Context, binary, dir string) error {
+	p := newProbe(binary, dir)
 	parties := []*party{&p.bot, &p.own, &p.stranger}
 	defer func() {
 		sent := 0
@@ -69,6 +73,38 @@ func live(ctx context.Context, binary, dir string) error {
 		}
 		fmt.Printf("ok: %s (%.0f s)\n", step.name, time.Since(begin).Seconds())
 	}
+	return nil
+}
+
+// control shows that the relay works, with nothing of the bot. When live fails
+// with a new core and control works with the pinned one, the new core is wrong.
+func control(ctx context.Context, binary, dir string) error {
+	p := newProbe(binary, dir)
+	for _, one := range []*party{&p.own, &p.stranger} {
+		defer one.stop()
+		if err := one.start(ctx); err != nil {
+			return err
+		}
+	}
+	link, err := p.stranger.InviteLink(ctx, p.stranger.account)
+	if err != nil {
+		return err
+	}
+	text := "control" + p.run
+	if _, _, err := p.own.join(ctx, link, text); err != nil {
+		return err
+	}
+	err = p.stranger.event(ctx, "the control message", func(e deltachat.Event) bool {
+		m, err := p.stranger.Message(ctx, p.stranger.account, e.MsgID)
+		return err == nil && m.Text == text
+	})
+	if err != nil {
+		return err
+	}
+	if err := p.stranger.WithdrawInvites(ctx, p.stranger.account); err != nil {
+		return err
+	}
+	fmt.Println("ok: the relay delivers a message")
 	return nil
 }
 
@@ -360,8 +396,8 @@ func (p *probe) leftPending(ctx context.Context) error {
 	var highest uint32
 	tries := 0
 	for hole := false; !hole; tries++ {
-		if tries == 200 {
-			return errors.New("200 kills left no message without a job")
+		if tries == 600 {
+			return errors.New("600 kills left no message without a job")
 		}
 		if err := os.RemoveAll(try.dir); err != nil {
 			return err

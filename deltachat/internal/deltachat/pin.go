@@ -80,14 +80,19 @@ const releases = "https://github.com/chatmail/core/releases/download/"
 // maxBinary is far above the 17 MB of a release file.
 const maxBinary = 100 << 20
 
-// Fetch downloads the pinned core into dir and returns its path. The file gets
-// its name, and may be executed, only after its digest was right.
+// Fetch downloads the pinned core into dir, unless it is there, and returns its
+// path. The file gets its name, and may be executed, only after its digest was
+// right.
 func Fetch(ctx context.Context, dir string) (string, error) {
 	version, asset, digest, err := pinned()
 	if err != nil {
 		return "", err
 	}
-	return fetch(ctx, releases+version+"/"+asset, digest, filepath.Join(dir, asset))
+	path := filepath.Join(dir, asset)
+	if verify(path, digest) == nil {
+		return path, nil
+	}
+	return fetch(ctx, releases+version+"/"+asset, digest, path)
 }
 
 func fetch(ctx context.Context, url, digest, path string) (_ string, err error) {
