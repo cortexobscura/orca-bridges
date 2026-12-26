@@ -95,13 +95,16 @@ func (o *outage) trim(l Limits, now time.Time) bool {
 	return len(o.Missed) != n
 }
 
-// ownerCommand answers an owner with no model, as a member always is.
+// ownerCommand answers an owner with no model, as a member always is. The fixed
+// words go with the owner's answers, so no pause of the members drops them. The
+// list of pull requests does not: the bot gets what is posted there as context,
+// and strangers write the titles. The caller saves the state.
 func (b *Bridge) ownerCommand(message int64, do command, now time.Time) {
 	switch do {
 	case cmdHelp:
-		b.tellMember(message, now, sayOwnerHelp)
+		b.store.enqueue(message, now, sayOwnerHelp)
 	case cmdStatus:
-		b.tellMember(message, now, "I am running, since "+clock(b.members.started)+". The bot is offline, since "+clock(b.store.Outage.Since)+".")
+		b.store.enqueue(message, now, "I am running, since "+clock(b.members.started)+". The bot is offline, since "+clock(b.store.Outage.Since)+".")
 	default:
 		b.command(message, do, now)
 	}

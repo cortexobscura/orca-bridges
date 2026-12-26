@@ -222,11 +222,12 @@ func (b *Bridge) postToMember(ctx context.Context, p post) {
 			// The pause leaves room in the server's rate for the owner.
 			d.postAfter = time.Now().Add(b.tick)
 			code := kallisti.Status(err)
-			if code == http.StatusTooManyRequests {
+			if code == http.StatusTooManyRequests && b.cfg.count(roleMember) > 0 {
 				b.pauseMembers()
 				return nil
 			}
-			if err != nil && (code < 400 || code >= 500 || code == http.StatusRequestTimeout) {
+			// With no member, this is a reply to an owner, and it is tried again.
+			if err != nil && (code < 400 || code >= 500 || code == http.StatusRequestTimeout || code == http.StatusTooManyRequests) {
 				wait := b.backoff(d.fails)
 				d.fails++
 				d.postAfter = time.Now().Add(wait)

@@ -533,3 +533,60 @@ func TestMemberNeedsNoMention(t *testing.T) {
 		t.Errorf("after a restart: got %q", got)
 	}
 }
+
+// Slow mode can refuse the reply to an owner's command. With no member there is
+// no pause, and with one the pause must not drop the reply.
+func TestOwnerCommandAfterTooManyPosts(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		member  bool
+		command string
+		want    string
+	}{
+		"status":            {false, "status", "I am running, since 20"},
+		"status and member": {true, "status", "I am running, since 20"},
+		"help and member":   {true, "help", sayOwnerHelp},
+		"prs":               {false, "prs", "example/kali (20"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := withMember(t, "offline")
+			if !c.member {
+				w.cfg.Users = w.cfg.Users[:1]
+			}
+			w.seed(func(s *state) { s.Outage = &outage{Since: time.Now(), Told: true} })
+			w.server.failPosts, w.server.status = 4, 429
+			b, _ := w.memberBridge()
+			b.Service = true
+			w.begin(b)
+			w.server.say(message(11, owner, "@kali "+c.command))
+			if got := w.posts(1); len(got) != 1 || !strings.HasPrefix(got[0], c.want) {
+				t.Errorf("got %q", got)
+			}
+			// The titles of strangers must not get to the bot as context.
+			w.eventually("the id is saved", func() bool { s := w.saved(); return len(s.Own)+len(s.OwnMember) == 1 })
+			if n := len(w.saved().OwnMember); (n == 1) != (c.command == "prs") {
+				t.Errorf("%d ids of replies to members", n)
+			}
+		})
+	}
+}
+
+// A reply that is refused again and again waits longer each time.
+func TestTooManyPostsWithNoMember(t *testing.T) {
+	w := withMember(t, "answer")
+	w.cfg.Users = w.cfg.Users[:1]
+	w.server.failPosts, w.server.status = 3, 429
+	b, _ := w.memberBridge()
+	b.retryMin, b.retryMax = time.Second, time.Minute
+	b.tellMember(11, time.Now(), "prs")
+	for want := range 3 {
+		b.postToMember(t.Context(), b.members.outbox[0])
+		if err := (<-b.results)(); err != nil {
+			t.Fatal(err)
+		}
+		if wait := time.Until(b.members.postAfter); wait > time.Second<<want || wait < time.Second<<want-500*time.Millisecond || len(b.members.outbox) != 1 {
+			t.Errorf("after %d failures: a wait of %v, %d replies", want+1, wait, len(b.members.outbox))
+		}
+	}
+}
