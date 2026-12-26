@@ -209,7 +209,7 @@ A `send_msg` that reaches its deadline can still finish later. So the bridge fir
 
 - One question is open at a time. Each Orca question id is answered one time, and then removed in the same write that fills the outbox.
 - A late answer counts for one day.
-- A lock on the state file and the core's own lock stop a second bridge on one Mac. Section 7 covers a second Mac.
+- A lock in the data folder and the core's own lock stop a second bridge on one Mac. A copy of the folder has its own locks, so there is one more lock for each account, in the cache folder of the user. Section 7 covers a second Mac.
 
 ### long answers and limits
 

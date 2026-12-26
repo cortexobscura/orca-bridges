@@ -198,3 +198,19 @@ Date: 2026-12-26.
 | Is it fixed in core? | Yes, on its main branch: commit `41a4c51d3` of 2026-12-22, "fetch messages that arrived before the first SELECT of a folder". It is in no release yet. The wait below can stay after that. | upstream git | Source |
 | How to prevent it? | Show the link after the first `ImapInboxIdle` event. It came 0.8 s after the setup, and then the handshake worked. After this first time, mail that comes while the account is offline is read. | E | Checked |
 | How to repair it? | Open the same link again. The handshake was then complete after 2.2 s. | E | Checked |
+
+## Milestone 5: the service
+
+Date: 2026-12-26. The built program ran as a real launchd agent on macOS 26 arm64, and as a real systemd user unit in an Ubuntu 24.04 container on arm64. It used new test accounts on cm.dctui.me, a temporary data folder with a label of its own, and a stand-in for the Orca CLI. Both systems gave the same results.
+
+| Question | Answer | Status |
+|---|---|---|
+| Stop in the middle of a question, then start | The answer came while no bridge ran. The owner got it one time. A message that was sent in this time went to the bot | Checked |
+| SIGKILL in the middle of a question | The service started the bridge again after 24 s (launchd) and 30 s (systemd). The owner got the answer one time | Checked |
+| Stop during a send to Orca | The stop waited 6 s for the send. The question was sent one time, and its answer came after the next start | Checked |
+| A bridge in a terminal, also of the version before the service | `install` and `start` are refused, and the terminal bridge goes on | Checked |
+| The service comes on while a terminal bridge runs, as at a login | It gets no lock. It took over 27 s after the other one ended | Checked |
+| A bridge in a terminal, or in a copy of the folder, while the service runs | Refused | Checked |
+| Start at login | systemd: after a new start of the user session, the bridge ran. launchd: the agent has `RunAtLoad` and started when it was loaded; a real login was not done | systemd Checked; launchd Assumed |
+
+Not tested: the service with a real Orca, a power cut, a sleep of the Mac under launchd, a move to another machine, and a week of use.

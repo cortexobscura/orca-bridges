@@ -2,7 +2,7 @@
 
 a bridge between delta chat and an orca bot, in go. one person writes to a bot in delta chat, and an orca bot answers.
 
-**it is not ready.** you can pair it with your delta chat and talk to your bot while `kali-delta run` works in a terminal. the service that starts it at login is not written. see `docs/plan.md`.
+**it is new.** it works in a terminal and as a service that starts at login. nobody has used the service for a long time yet. `docs/plan.md` says how it works and what can go wrong.
 
 ## what you need
 
@@ -98,6 +98,8 @@ now write to the bot. it works until you press ctrl-c. nothing gets lost while i
 - you can order all work from the chat. the bot is told to ask for your confirmation in orca before it deletes something, or changes credentials or access. this is a rule in words: kali-delta cannot enforce it.
 - secrets with a known form, such as tokens, private keys and invite links, are taken out of an answer. this helps against accidents only.
 
+to run it without a terminal, see [start at login](#start-at-login).
+
 the log on the screen has ids and states. it never has the text of a message, an address or a key.
 
 ## name, picture and bio
@@ -116,9 +118,88 @@ change `display_name`, `avatar` or `bio` in `config.json` and start `run` again.
 bin/kali-delta status
 ```
 
-it says if the account is there, and if the owner is paired and still has the same key. after the pairing it also says how many messages wait, and when the last one came and went. it shows no text and no secret, and does not go online. the exit code is 1 when something is missing. it also works while `run` is active. `setup` and `pair` do not: stop `run` first.
+it says if the account is there, and if the owner is paired and still has the same key. after the pairing it also says how many messages wait, and when the last one came and went. then it says if a bridge runs and who started it, if the [service](#start-at-login) is on, and shows the last lines of its log. it shows no text and no secret, and does not go online. the exit code is 1 when something is missing or no bridge runs. it also works while a bridge runs. `setup` and `pair` do not: use `kali-delta stop` first.
 
 each command takes `-dir <folder>` for another data folder.
+
+## start at login
+
+the service runs as you, with launchd on macos and with systemd on linux. it starts when you log in, and again 30 seconds after a crash.
+
+1. do the [setup](#setup) and [pair](#pair), and see one answer of your bot with [run](#run).
+2. **stop the bridge in the terminal with ctrl-c.** `install` refuses while it runs.
+3. build the program at a path that stays, because the service keeps this path:
+
+   ```sh
+   mkdir -p ~/.local/bin
+   go build -trimpath -o ~/.local/bin/kali-delta ./cmd/kali-delta
+   ```
+
+4. install the service and look at it:
+
+   ```sh
+   ~/.local/bin/kali-delta install
+   ~/.local/bin/kali-delta status
+   ```
+
+   macos says that a new item can run in the background. leave it on in system settings, general, login items.
+
+| command | what it does |
+| --- | --- |
+| `install` | writes the service file and starts the bridge, now and at each login |
+| `stop` | stops the bridge, also one in a terminal. the service starts again at the next login |
+| `start` | starts the service again after a stop |
+| `uninstall` | ends the service. the data folder and the log stay |
+| `plist` | prints the file for launchd or systemd and changes nothing |
+
+- a stop waits for a question that is on its way to orca, for a minute at most. nothing gets lost: an answer that comes in this time is there after the start.
+- **a new version, or a change in `config.json`:** `stop`, build to the same path, `start`.
+- when something needs you, such as a new pairing, the service stays off. `status` shows the reason. repair it, then `start`.
+- **the log** is `~/Library/Logs/kali-delta/kali-delta.log`, on linux `~/.local/state/kali-delta/kali-delta.log`. at 1 mib it moves to `.log.1`, and three old files stay. the report of a program crash goes to `.log.crash`.
+- **linux:** set `orca_bin` in `config.json`, because the service can have another `PATH` than your terminal. the service ends when you log out. without systemd, let the service manager of the host start `kali-delta run`.
+- each data folder has a service of its own. for another folder, use `-dir` on each command. its log has a number in the name.
+
+**two bridges never work with one account at the same time.** a second one in the same folder ends with an error. when you start a bridge in a terminal and the service comes on later, the service waits and takes over within 30 seconds after yours ends. a copy of the folder, such as a backup, is refused while the other one runs. this protects one user on one computer. nothing protects a second computer, see [move](#move-to-another-computer).
+
+## backup
+
+do this after the pairing, and before each new version of core:
+
+```sh
+kali-delta stop
+cp -Rp ~/.config/kali-delta <a new folder in an encrypted place>
+kali-delta start
+```
+
+copy the whole folder, never only `state.json` or only `accounts/`. it has secrets, see [below](#keep-secret).
+
+to use a backup, stop the bridge, move the present folder away and put the whole backup in its place. **an old backup is a last way out.** it does not know what happened after it: messages that came later are lost for the bot, because core deletes them from the relay, and what was still waiting in the backup can be sent again.
+
+## a new version of core
+
+a new version of kali-delta can bring a new core. there is no way back to an older core, so make a [backup](#backup) first:
+
+1. `kali-delta stop`, and copy the folder.
+2. build the new version to the same path.
+3. `kali-delta setup`. it downloads the new core and keeps the account.
+4. `kali-delta start`, then do the short list in `docs/interop.md`.
+
+## move to another computer
+
+**two computers with one account split your messages, and nothing stops them.** so the old one ends first.
+
+1. on the new computer, install orca with your bot, and build kali-delta of the same version or a newer one.
+2. on the old one, wait until `kali-delta status` says `waiting: 0 for the bot, 0 for the owner` and has no line `open:`.
+3. on the old one: `kali-delta uninstall`. `status` must say that no bridge runs. then rename the folder, so that it cannot start by mistake:
+
+   ```sh
+   mv ~/.config/kali-delta ~/.config/kali-delta.moved
+   ```
+
+4. copy this folder over an encrypted way to `~/.config/kali-delta` on the new computer, with its modes, for example with `scp -rp`. it must have mode 700.
+5. there, change `mailbox_workspace`, and `bot_id`, `avatar` and `orca_bin` if they are different. `orca bot list` prints the id. set `chat_id` to `new`, and remove `mailbox_terminal`.
+6. `kali-delta setup`, which gets the core for this computer, then `kali-delta install`. you do not pair again.
+7. write one message. exactly one answer must come. then delete the old folder.
 
 ## keep secret
 
@@ -126,11 +207,12 @@ each command takes `-dir <folder>` for another data folder.
 - the whole folder `~/.config/kali-delta`, above all `accounts/`: it has the private key of the bot, its password on the relay, and all messages in plain text. put it in no repository and in no backup that is not encrypted.
 - your phone and computer with delta chat. whoever has them can write to the bot as you.
 
-never run two copies of the folder at the same time.
+never run two copies of the folder at the same time, see [move](#move-to-another-computer).
 
 ## for developers
 
 - `make check` runs what ci runs. it needs `gosec` and `govulncheck`, and downloads the pinned core into `bin/`.
+- `docs/interop.md` is the list to do by hand with a real delta chat app.
 - `make live` makes three test accounts and tests the pinned core with them. the variable `TEST_RELAY` names the relay. without it, it is cm.dctui.me.
 - `make pin VERSION=v2.x.y` writes a new pin. it needs `gh` and `jq`.
 - `core-watch` tests each new release of core and writes an issue about it. a failed run says nothing about the release: the test could not run, and the next day tries again.
