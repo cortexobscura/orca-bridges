@@ -71,7 +71,8 @@ type Client struct {
 // computer only.
 func CheckServer(server string) error {
 	u, err := url.Parse(server)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+	// A parsed URL does not show an empty fragment, so this looks at the text.
+	if err != nil || strings.ContainsAny(server, "?#") || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") {
 		return errors.New("server must be an origin such as https://chat.example.org")
 	}
 	if u.Scheme == "https" {
