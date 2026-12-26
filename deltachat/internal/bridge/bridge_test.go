@@ -30,6 +30,7 @@ type database struct {
 	contacts   []uint32   // the ones that the database has
 	mu         sync.Mutex // for messages
 	messages   map[uint32]deltachat.Message
+	world      // see fake_test.go
 }
 
 // fakeCore has the 1:1 chat of a contact at its id plus 100.
@@ -43,6 +44,7 @@ type fakeCore struct {
 	fail      map[string]error // by method, one time
 	online    bool
 	stopped   bool
+	done      chan struct{}
 }
 
 const link = "https://i.example.org/#FINGERPRINT0123456789&i=INVITENUMBER12&s=AUTHTOKEN1234"
@@ -92,14 +94,22 @@ func (f *fakeCore) Events(ctx context.Context, _ uint32) ([]deltachat.Event, err
 	select {
 	case e := <-f.events:
 		return []deltachat.Event{e}, nil
+	case <-f.done:
+		return nil, errDead
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
 }
 
-func (f *fakeCore) Message(_ context.Context, _, id uint32) (deltachat.Message, error) {
+func (f *fakeCore) Message(ctx context.Context, _, id uint32) (deltachat.Message, error) {
+	if err := f.enter(ctx, "Message"); err != nil {
+		return deltachat.Message{}, err
+	}
 	f.db.mu.Lock()
 	defer f.db.mu.Unlock()
+	if err := f.db.broken[id]; err != nil {
+		return deltachat.Message{}, err
+	}
 	m, ok := f.db.messages[id]
 	if !ok {
 		return m, &deltachat.RPCError{Code: -1, Message: "does not exist"}
@@ -137,7 +147,10 @@ func (f *fakeCore) WithdrawInvites(ctx context.Context, _ uint32) error {
 	return nil
 }
 
-func (f *fakeCore) Stop() { f.stopped = true }
+func (f *fakeCore) Stop() {
+	f.stopped = true
+	f.Kill()
+}
 
 // receive gives the bot a message with the id.
 func (f *fakeCore) receive(id, chat, from uint32, text string) {
@@ -177,8 +190,12 @@ func (s *screen) Reset() {
 type fixture struct {
 	*Folder
 	core     *fakeCore
+	db       *database
+	mu       sync.Mutex // for core
 	terminal screen
 	out      bytes.Buffer
+	log      safeLog
+	stop     func() // ends the running bridge
 }
 
 const configJSON = `{"relay": "relay.example.org", "display_name": "test bot"}`
@@ -198,6 +215,8 @@ func newFixture(t *testing.T) *fixture {
 	}
 	x := &fixture{Folder: f, core: &fakeCore{t: t, fail: map[string]error{},
 		db: &database{key: "KEY", contacts: []uint32{11, 12}, messages: map[uint32]deltachat.Message{}}}}
+	x.db = x.core.db
+	f.sync = func(*os.File) error { return nil }
 	f.fetch = func(_ context.Context, dir string) (string, error) {
 		path, err := deltachat.Path(dir)
 		if err == nil {
@@ -206,8 +225,10 @@ func newFixture(t *testing.T) *fixture {
 		return path, err
 	}
 	f.start = func(string, string) (Core, error) {
+		x.mu.Lock()
+		defer x.mu.Unlock()
 		next := *x.core
-		next.events, next.online, next.stopped = make(chan deltachat.Event, 100), false, false
+		next.events, next.online, next.stopped, next.done = make(chan deltachat.Event, 100), false, false, make(chan struct{})
 		x.core = &next
 		return x.core, nil
 	}
@@ -350,7 +371,7 @@ func TestPairEnds(t *testing.T) {
 				x := newFixture(t)
 				x.setup(t)
 				old := Owner{Contact: 12, Chat: 112, Floor: 5, Fingerprints: [2]string{"BOT", "KEY12"}}
-				if err := x.saveState(state{&old}); err != nil {
+				if err := x.saveState(state{Owner: &old}); err != nil {
 					t.Fatal(err)
 				}
 				begin := time.Now()

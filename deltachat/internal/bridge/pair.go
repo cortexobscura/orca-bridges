@@ -29,7 +29,7 @@ func (o Owner) complete() bool {
 	return o.Contact != 0 && o.Chat != 0 && o.Floor != 0 && o.Fingerprints[0] != "" && o.Fingerprints[1] != ""
 }
 
-// Core is the part of the client that setup and pairing use.
+// Core is the part of the client that the bridge uses.
 type Core interface {
 	AccountIDs(ctx context.Context) ([]uint32, error)
 	AddAccount(ctx context.Context) (uint32, error)
@@ -43,6 +43,13 @@ type Core interface {
 	Fingerprints(ctx context.Context, account, contact uint32) ([2]string, error)
 	InviteLink(ctx context.Context, account uint32) (string, error)
 	WithdrawInvites(ctx context.Context, account uint32) error
+	MessageIDs(ctx context.Context, account, chat uint32) ([]uint32, error)
+	Send(ctx context.Context, account, chat uint32, text string, quoted uint32) (uint32, error)
+	Resend(ctx context.Context, account uint32, ids ...uint32) error
+	React(ctx context.Context, account, id uint32, emoji string) error
+	MaybeNetwork(ctx context.Context) error
+	Done() <-chan struct{}
+	Kill()
 	Stop()
 }
 

@@ -1,0 +1,301 @@
+package bridge
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/cortexobscura/kali-delta/internal/deltachat"
+)
+
+const (
+	// An event can be lost, so the bridge reads the chat this often anyway.
+	lookEach = 30 * time.Second
+	tick     = time.Second
+	// The pause after each message or reaction, for the limits of the relay.
+	pause    = 2 * time.Second
+	retryMin = time.Second
+	retryMax = time.Minute
+	// So many looks in a row with no answer mean that core hangs.
+	maxMisses = 2
+	// A tick that comes this late means that the machine slept.
+	slept = 15 * time.Second
+)
+
+// Stop is an error that a new start cannot repair, so a service must not try.
+type Stop struct{ error }
+
+// Unwrap gives the cause.
+func (s Stop) Unwrap() error { return s.error }
+
+// Bridge connects the owner with the bot. Run owns all of its state; every other
+// goroutine makes outside calls and hands the result back.
+type Bridge struct {
+	folder *Folder
+	log    *slog.Logger
+	state  state
+	// failed is the first error of a save. Nothing is saved after it.
+	failed error
+
+	// The tests replace these.
+	now  func() time.Time
+	save func(state) error
+
+	results chan func() error
+	pending int
+
+	// core is nil while there is none. It is replaced after each end.
+	core                       Core
+	account                    uint32
+	events                     <-chan deltachat.Event
+	born                       time.Time
+	connecting                 bool
+	connectAfter               time.Time
+	connectFails               int
+	lastTick                   time.Time
+	looking, giving, stranging bool
+
+	inbox  inbox
+	outbox outbox
+}
+
+func newBridge(f *Folder, log *slog.Logger) (*Bridge, error) {
+	s, err := f.loadState()
+	if err != nil {
+		return nil, Stop{err}
+	}
+	if s.Owner == nil {
+		return nil, Stop{errors.New("there is no owner yet: run kali-delta pair")}
+	}
+	return &Bridge{
+		folder: f, log: log, state: s, save: f.saveState,
+		// The wall clock, because the other one can stand still while a machine
+		// sleeps.
+		now:     func() time.Time { return time.Now().Round(0) },
+		results: make(chan func() error),
+		inbox:   inbox{fails: map[uint32]int{}, since: map[uint32]time.Time{}},
+	}, nil
+}
+
+// start makes outside calls in a goroutine. Run applies what it returns.
+func (b *Bridge) start(call func() func() error) {
+	b.pending++
+	go func() { b.results <- call() }()
+}
+
+// commit saves the state. After an error the file is older than the memory, so
+// nothing may follow.
+func (b *Bridge) commit() error {
+	if b.failed == nil {
+		b.failed = b.save(b.state)
+	}
+	return b.failed
+}
+
+func backoff(fails int) time.Duration { return min(retryMin<<min(fails, 16), retryMax) }
+
+// reason is an error for the log. The text of core can have addresses, links and
+// what it wrote to stderr, so it is left out.
+func reason(err error) string {
+	if e, ok := errors.AsType[*deltachat.RPCError](err); ok {
+		return fmt.Sprintf("core refused the call with code %d", e.Code)
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "core gave no answer in time"
+	case errors.Is(err, context.Canceled):
+		return "stopped"
+	}
+	return "core ended, or its answer was not usable"
+}
+
+// run works until ctx ends or an error needs the operator. The caller has the
+// lock of the folder.
+func (b *Bridge) run(ctx context.Context) (err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer func() {
+		cancel()
+		// Calls that already started end, and their results are kept.
+		for b.pending > 0 {
+			if e := b.apply(<-b.results); err == nil {
+				err = e
+			}
+		}
+		if b.core != nil {
+			b.core.Stop()
+		}
+	}()
+	ticks := time.NewTicker(tick)
+	defer ticks.Stop()
+	b.lastTick = b.now()
+	for {
+		b.launch(ctx)
+		var done <-chan struct{}
+		if b.core != nil {
+			done = b.core.Done()
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case apply := <-b.results:
+			err = b.apply(apply)
+		case e, ok := <-b.events:
+			if ok {
+				b.event(ctx, e)
+			} else {
+				b.events = nil // the looks go on without them
+			}
+		case <-done:
+			b.ended()
+		case <-ticks.C:
+			b.clock(ctx)
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func (b *Bridge) apply(result func() error) error {
+	b.pending--
+	return result()
+}
+
+// launch starts the calls that the state asks for, one of each kind at a time.
+func (b *Bridge) launch(ctx context.Context) {
+	now := b.now()
+	if ctx.Err() != nil {
+		return
+	}
+	if b.core == nil {
+		if !b.connecting && !now.Before(b.connectAfter) {
+			b.connect(ctx)
+		}
+		return
+	}
+	if !b.looking && !now.Before(b.inbox.after) {
+		b.look(ctx)
+	}
+	if b.outbox.ready && !b.giving && !now.Before(b.outbox.after) {
+		b.give(ctx)
+	}
+}
+
+// connect starts core, checks that the owner is the same one, and goes online.
+func (b *Bridge) connect(ctx context.Context) {
+	b.connecting = true
+	owner := *b.state.Owner
+	b.start(func() func() error {
+		c, account, events, err := b.folder.connect(ctx, owner)
+		return func() error {
+			b.connecting = false
+			if errors.As(err, new(Stop)) {
+				return err
+			}
+			if err != nil {
+				b.retryCore(reason(err))
+				return nil
+			}
+			now := b.now()
+			b.core, b.account, b.events, b.born = c, account, events, now
+			b.inbox.after, b.inbox.compare, b.inbox.misses = now, true, 0
+			b.outbox.after, b.outbox.kept, b.outbox.again, b.outbox.ready = now, map[uint32]bool{}, nil, false
+			b.log.Info("core runs")
+			return nil
+		}
+	})
+}
+
+func (f *Folder) connect(ctx context.Context, owner Owner) (Core, uint32, <-chan deltachat.Event, error) {
+	c, account, configured, err := f.open(ctx)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	var events <-chan deltachat.Event
+	if !configured {
+		err = Stop{errNoAccount}
+	} else if err = owner.Check(ctx, c, account); errors.Is(err, errOtherOwner) {
+		err = Stop{fmt.Errorf("%w: run kali-delta pair", err)}
+	}
+	if err == nil {
+		events = Listen(ctx, c, account)
+		err = c.StartIO(ctx, account)
+	}
+	if err != nil {
+		c.Stop()
+		return nil, 0, nil, err
+	}
+	return c, account, events, nil
+}
+
+// ended notes that core is gone.
+func (b *Bridge) ended() {
+	b.core, b.events = nil, nil
+	if b.now().Sub(b.born) > retryMax {
+		b.connectFails = 0
+	}
+	b.retryCore("core ended")
+}
+
+func (b *Bridge) retryCore(why string) {
+	wait := backoff(b.connectFails)
+	b.connectFails++
+	b.connectAfter = b.now().Add(wait)
+	b.log.Warn("core does not run", "reason", why, "retry_in", wait)
+}
+
+// clock finds a sleep of the machine. The connection of core can be dead after
+// it, and core alone needs minutes to see that.
+func (b *Bridge) clock(ctx context.Context) {
+	now := b.now()
+	jump := now.Sub(b.lastTick) - tick
+	b.lastTick = now
+	if jump > -slept && jump < slept {
+		return
+	}
+	// A clock that was set back would make each wait longer.
+	b.connectAfter, b.inbox.after, b.outbox.after = now, now, now
+	if b.core == nil {
+		return
+	}
+	c := b.core
+	b.start(func() func() error {
+		err := c.MaybeNetwork(ctx)
+		return func() error {
+			if err != nil {
+				b.log.Warn("core was not told about the network", "reason", reason(err))
+			}
+			return nil
+		}
+	})
+}
+
+// event uses an event only as a sign to look now.
+func (b *Bridge) event(ctx context.Context, e deltachat.Event) {
+	if e.Kind != deltachat.IncomingMsg {
+		return
+	}
+	if e.ChatID == b.state.Owner.Chat {
+		b.inbox.after, b.inbox.compare = b.now(), true
+		return
+	}
+	// Someone else, or a group. They get no answer and no reaction, and in a
+	// flood not even a line in the log for each one.
+	if b.stranging || b.core == nil {
+		return
+	}
+	b.stranging = true
+	c, account := b.core, b.account
+	b.start(func() func() error {
+		m, err := c.Message(ctx, account, e.MsgID)
+		return func() error {
+			b.stranging = false
+			if err == nil && !m.IsInfo {
+				b.log.Info("a message outside of the owner's chat is ignored", "contact", m.FromID)
+			}
+			return nil
+		}
+	})
+}

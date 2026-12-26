@@ -24,6 +24,7 @@ type Folder struct {
 	// The tests replace these.
 	fetch func(ctx context.Context, dir string) (string, error)
 	start func(binary, accounts string) (Core, error)
+	sync  func(*os.File) error // a real one takes some milliseconds
 }
 
 // Open checks the folder and reads config.json. It changes nothing.
@@ -40,7 +41,7 @@ func Open(dir string) (*Folder, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Folder{dir: dir, config: c, fetch: deltachat.Fetch,
+	return &Folder{dir: dir, config: c, fetch: deltachat.Fetch, sync: (*os.File).Sync,
 		start: func(binary, accounts string) (Core, error) { return deltachat.Start(binary, accounts) }}, nil
 }
 
@@ -58,11 +59,11 @@ func (f *Folder) open(ctx context.Context) (c Core, account uint32, configured b
 		_, err = os.Stat(binary)
 	}
 	if err != nil {
-		return nil, 0, false, fmt.Errorf("the pinned core is not there: run kali-delta setup: %w", err)
+		return nil, 0, false, Stop{fmt.Errorf("the pinned core is not there: run kali-delta setup: %w", err)}
 	}
 	started, err := f.start(binary, f.accounts())
 	if err != nil {
-		return nil, 0, false, err
+		return nil, 0, false, Stop{err}
 	}
 	defer func() {
 		if err != nil {
@@ -74,7 +75,7 @@ func (f *Folder) open(ctx context.Context) (c Core, account uint32, configured b
 		return started, 0, false, err
 	}
 	if len(ids) > 1 {
-		return nil, 0, false, fmt.Errorf("the accounts folder has %d accounts and not one", len(ids))
+		return nil, 0, false, Stop{fmt.Errorf("the accounts folder has %d accounts and not one", len(ids))}
 	}
 	if configured, err = started.IsConfigured(ctx, ids[0]); err == nil && configured {
 		err = started.WithdrawInvites(ctx, ids[0])
@@ -195,12 +196,19 @@ func (f *Folder) Pair(ctx context.Context, terminal, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	s.Owner = &o
+	s.adopt(o)
 	if err := f.saveState(s); err != nil {
 		return err
 	}
 	_, err = fmt.Fprintln(out, "paired. the link and the code do not work any more.")
 	return err
+}
+
+func when(t time.Time) string {
+	if t.IsZero() {
+		return "never"
+	}
+	return t.Local().Format("2006-01-02 15:04")
 }
 
 // Status says what is there, with no secret. It does not go online. ready is
@@ -221,6 +229,14 @@ func (f *Folder) Status(ctx context.Context, out io.Writer) (ready bool, err err
 	s, stateErr := f.loadState()
 	if stateErr != nil {
 		return false, stateErr
+	}
+	if s.Owner != nil {
+		say("waiting", "%d for the bot, %d for the owner", len(s.Queue), len(s.Outbox))
+		say("last in", "%s", when(s.LastMessage))
+		say("last out", "%s", when(s.LastDelivery))
+		if s.GivenUp > 0 {
+			say("lost", "%d for the owner that could not be delivered", s.GivenUp)
+		}
 	}
 	unlock, lockErr := f.lock()
 	if errors.Is(lockErr, errRunning) {
