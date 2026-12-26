@@ -150,6 +150,26 @@ func TestInstallStopStartUninstall(t *testing.T) {
 	}
 }
 
+func TestNoLaunchd(t *testing.T) {
+	a, out, dir := agent(t)
+	a.Launchctl, a.Plist, a.Log = "", "", ""
+	render := func() error { _, err := a.Render(); return err }
+	for name, do := range map[string]func() error{"install": a.Install, "uninstall": a.Uninstall, "start": a.Start, "plist": render} {
+		if err := do(); err == nil || !strings.Contains(err.Error(), "in the foreground") || !strings.Contains(err.Error(), "service manager") {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+	if err := a.Stop(); err != nil {
+		t.Errorf("stop: %v", err)
+	}
+	if running, err := a.Status(); err != nil || running || !strings.Contains(out.String(), "only on macos") || strings.Contains(out.String(), "log:") {
+		t.Errorf("status: %v, %v, %s", running, err, out)
+	}
+	if exists(filepath.Join(dir, "calls")) {
+		t.Error("launchctl was called")
+	}
+}
+
 func TestInstallRefuses(t *testing.T) {
 	for name, spoil := range map[string]func(a *Agent, dir string){
 		"no token":         func(_ *Agent, dir string) { _ = os.Remove(filepath.Join(dir, "token")) },

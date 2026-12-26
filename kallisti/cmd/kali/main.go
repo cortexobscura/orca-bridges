@@ -30,6 +30,7 @@ const usage = `usage:
   kali post      [-config <file>] [-file <text file>]
                                     post a text in the channel, through the running bridge;
                                     without -file it reads the text from stdin
+install, uninstall, start and plist need launchd, so they work only on macos.
 the default configuration of these commands is ~/.config/kali/config.json`
 
 var errNotRunning = errors.New("no bridge is running")

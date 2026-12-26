@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -30,7 +31,8 @@ type Agent struct {
 	Label, Bin, Config, Log string
 	// Plist is the file in the LaunchAgents folder of the user.
 	Plist string
-	// Launchctl is the program that controls launchd.
+	// Launchctl is the program that controls launchd. It is empty on a system
+	// without launchd, and then Plist and Log are empty too.
 	Launchctl string
 	Out       io.Writer
 	// Patience bounds the wait for a bridge to end, and Poll is its step.
@@ -53,12 +55,20 @@ func New(config string, out io.Writer) (*Agent, error) {
 	if config, err = filepath.Abs(config); err != nil {
 		return nil, err
 	}
-	return &Agent{
-		Label: Label, Bin: bin, Config: config,
-		Log:       filepath.Join(home, "Library", "Logs", "kali", "kali.log"),
-		Plist:     filepath.Join(home, "Library", "LaunchAgents", Label+".plist"),
-		Launchctl: "/bin/launchctl", Out: out, Patience: 100 * time.Second, Poll: 200 * time.Millisecond,
-	}, nil
+	a := &Agent{Label: Label, Bin: bin, Config: config, Out: out, Patience: 100 * time.Second, Poll: 200 * time.Millisecond}
+	if runtime.GOOS == "darwin" {
+		a.Log = filepath.Join(home, "Library", "Logs", "kali", "kali.log")
+		a.Plist = filepath.Join(home, "Library", "LaunchAgents", Label+".plist")
+		a.Launchctl = "/bin/launchctl"
+	}
+	return a, nil
+}
+
+func (a *Agent) needLaunchd() error {
+	if a.Launchctl == "" {
+		return errors.New("this command needs launchd, which only macos has; run the bridge in the foreground with kali -config <file>, or under the service manager of this host")
+	}
+	return nil
 }
 
 //go:embed agent.plist
@@ -66,6 +76,9 @@ var plist string
 
 // Render returns the launchd file.
 func (a *Agent) Render() ([]byte, error) {
+	if err := a.needLaunchd(); err != nil {
+		return nil, err
+	}
 	t, err := template.New("plist").Funcs(template.FuncMap{"xml": func(s string) (string, error) {
 		var b strings.Builder
 		err := xml.EscapeText(&b, []byte(s))
@@ -96,6 +109,9 @@ func (a *Agent) launchctl(args ...string) (string, error) {
 // loaded reports whether launchd knows the agent. It then starts it again after
 // a crash.
 func (a *Agent) loaded() bool {
+	if a.Launchctl == "" {
+		return false
+	}
 	_, err := a.launchctl("print", a.target())
 	return err == nil
 }
@@ -129,6 +145,9 @@ func (a *Agent) say(format string, args ...any) { _, _ = fmt.Fprintf(a.Out, form
 // Install writes the launchd file and starts the agent. It changes nothing when
 // the configuration is wrong or another bridge runs.
 func (a *Agent) Install() error {
+	if err := a.needLaunchd(); err != nil {
+		return err
+	}
 	c, err := bridge.LoadConfig(a.Config)
 	if err != nil {
 		return err
@@ -172,6 +191,9 @@ func (a *Agent) Install() error {
 
 // Uninstall stops the agent and removes the launchd file, and nothing else.
 func (a *Agent) Uninstall() error {
+	if err := a.needLaunchd(); err != nil {
+		return err
+	}
 	if err := a.unload(); err != nil {
 		return err
 	}
@@ -184,6 +206,9 @@ func (a *Agent) Uninstall() error {
 
 // Start starts an installed agent that was stopped.
 func (a *Agent) Start() error {
+	if err := a.needLaunchd(); err != nil {
+		return err
+	}
 	if _, err := os.Stat(a.Plist); err != nil {
 		return errors.New("not installed")
 	}
@@ -252,6 +277,8 @@ func (a *Agent) Status() (bool, error) {
 	}
 	_, statErr := os.Stat(a.Plist)
 	switch {
+	case a.Launchctl == "":
+		a.say("automatic start: only on macos")
 	case a.loaded():
 		a.say("automatic start: on")
 	case statErr == nil:

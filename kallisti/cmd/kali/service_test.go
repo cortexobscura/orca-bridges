@@ -3,12 +3,14 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -135,6 +137,50 @@ func TestStopAndStatusOfARealProcess(t *testing.T) {
 	}
 }
 
+// The commands that need no launchd find and stop a bridge that a person or
+// another service manager started. The configuration names no orca.
+func TestStopAndStatusWithoutLaunchd(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("these commands ask the real launchd on macos")
+	}
+	c := setup(t, "http://127.0.0.1:9")
+	c.start(t)
+	c.running(t)
+	b, err := os.ReadFile(c.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]any
+	if err = json.Unmarshal(b, &config); err != nil {
+		t.Fatal(err)
+	}
+	delete(config, "orca_bin")
+	if b, err = json.Marshal(config); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(c.config, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	var out bytes.Buffer
+	if err = command("status", []string{"-config", c.config}, &out); err != nil ||
+		!strings.Contains(out.String(), "bridge: running, process") || !strings.Contains(out.String(), "only on macos") {
+		t.Errorf("status: %v, %s", err, out.String())
+	}
+	if err = command("stop", []string{"-config", c.config}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.end(t); err != nil {
+		t.Errorf("stop: %v", err)
+	}
+	if err = command("status", []string{"-config", c.config}, &out); !errors.Is(err, errNotRunning) {
+		t.Errorf("status after the stop: %v", err)
+	}
+	if err = run([]string{"-config", c.config, "-check-config"}); err == nil || !strings.Contains(err.Error(), "orca_bin") {
+		t.Errorf("a start with no orca: %v", err)
+	}
+}
+
 // After a crash the lock is free and the next start works.
 func TestStartAfterACrash(t *testing.T) {
 	c := setup(t, "http://127.0.0.1:9")
@@ -185,6 +231,17 @@ func TestCommandsRefuse(t *testing.T) {
 		}
 	}
 	var out bytes.Buffer
+	if runtime.GOOS != "darwin" {
+		for _, name := range []string{"install", "uninstall", "start", "plist"} {
+			if err := command(name, []string{"-config", c.config}, &out); err == nil || !strings.Contains(err.Error(), "in the foreground") {
+				t.Errorf("%s: got %v", name, err)
+			}
+		}
+		if out.Len() != 0 {
+			t.Errorf("printed %s", out.String())
+		}
+		return
+	}
 	if err := command("plist", []string{"-config", c.config}, &out); err != nil || !strings.Contains(out.String(), c.config) {
 		t.Errorf("plist: %v, %s", err, out.String())
 	}
