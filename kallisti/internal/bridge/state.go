@@ -288,11 +288,21 @@ func (s *state) isHandled(id int64) bool {
 }
 
 // remember adds a handled message and forgets old ones. A member's go early, so
-// that members cannot make the state large.
+// that members cannot make the state large. Above maxHandled the oldest ones go,
+// but not those that count for the rate. A reconnect reads at most 1000
+// messages, so it never finds one that was forgotten here.
 func (s *state) remember(c Config, h handled) {
 	s.Handled = slices.DeleteFunc(s.Handled, func(o handled) bool {
 		age := h.At.Sub(o.At)
 		return age > handledAge || age > memberHandledAge && c.role(o.User) == roleMember
+	})
+	over := len(s.Handled) + 1 - maxHandled
+	s.Handled = slices.DeleteFunc(s.Handled, func(o handled) bool {
+		if over <= 0 || o.Asked && h.At.Sub(o.At) <= time.Hour {
+			return false
+		}
+		over--
+		return true
 	})
 	s.Handled = append(s.Handled, h)
 }

@@ -140,7 +140,7 @@ posting needs a token that was made with "may post". it is not confirmed that th
 
 facts from the server code that shape the bridge **[read]**:
 
-- **events are not kept, and the server ends slow streams.** open the stream first, then read the history back to the last seen message id, then drop duplicates by id. a missed message older than 10 minutes is not sent to the bot. on the first start, the newest message id is the start point, so old messages never run.
+- **events are not kept, and the server ends slow streams.** open the stream first, then read the history back to the last seen message id, then drop duplicates by id. a missed message older than 10 minutes is not sent to the bot. at most 1000 messages are read back, and the log warns when there were more. on the first start, the newest message id is the start point, so old messages never run.
 - **a post is safe to repeat.** the same nonce, account and channel give the stored message again for 24 hours. a nonce has at most 64 bytes. save the nonce before the first attempt.
 - **limits:** 5 requests each second with bursts of 10, and 4 streams for each account. http 429 means wait, also for slow mode.
 - a keep-alive line comes each 25 seconds. no data for 60 seconds means the stream is dead: connect again, with a growing delay.
@@ -220,7 +220,7 @@ seen live on 2026-12-26: orca was closed for 4 minutes, each call ended with `ru
 - **catch up:** the messages become one question with `late_messages`, and take the normal path from there. the roles are looked at again for each message. the bot can answer `KALI_SILENT` for it, also when a message in it was clear.
 - **age:** 6 hours. an old order can be dangerous, so each message has its time, and the instructions tell the bot to check that it still makes sense. this is a request to the model.
 - **the name** in the offline message is the chat name from the server. it is only shown, and never compared. it is not saved, so after a restart in the middle it can be `there`.
-- **commands:** the same three as for members, from the same code, with other words for `help` and `status`. they use the list of replies to members, which is in memory.
+- **commands:** the same three as for members, from the same code, with other words for `help` and `status`. the replies to `help` and `status` go with the answers to the owner, so a 429 does not lose them. the one to `prs` uses the list of replies to members, which is in memory: the bot gets the posts to an owner as context, and strangers write the titles.
 
 ### context
 
@@ -315,7 +315,7 @@ the bridge trusts the kallisti server, and the tls connection to it, for three f
 
 - logs have ids, roles, sizes, times and error codes. they have no message text, answer text, names or credentials. log only the `code` of an orca error; its message can repeat input.
 - the access token is in a file outside the repository that only the user can read. its path comes from the configuration, and the bridge refuses a file that others can read. the token goes only in the `Authorization` header, over https, to the configured host. it is never in a log, in a message to the bot, or in the environment of the cli.
-- the state file has mode 0600.
+- the state file has mode 0600. it keeps at most 5000 ids of handled messages, and always those that count for the rate.
 - orca itself keeps the questions and answers in its chat history and its mail database. the bridge cannot prevent that.
 
 ## first version

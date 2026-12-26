@@ -42,6 +42,7 @@ const (
 	// A question that waits in the queue for longer is not sent.
 	queueAge     = 2 * time.Hour
 	handledAge   = 25 * time.Hour
+	maxHandled   = 5000
 	historyPages = 10
 	// How often a post of an answer is tried again after a 400.
 	maxRefusals = 5
@@ -435,13 +436,17 @@ func (b *Bridge) catchUp(ctx context.Context, pass func(kallisti.Message)) error
 	oldest := time.Now().Add(-b.cfg.Limits.missedAge()).UnixMilli()
 	var missed []kallisti.Message
 	before := int64(0)
-	for range historyPages {
+	for pages := 1; ; pages++ {
 		page, more, err := b.server.History(ctx, b.cfg.Channel, before)
 		if err != nil {
 			return err
 		}
 		missed = append(slices.Clone(page), missed...)
 		if !more || len(page) == 0 || page[0].At < oldest || (before != 0 && page[0].ID >= before) {
+			break
+		}
+		if pages == historyPages {
+			b.log.Warn("too many missed messages: the older ones are skipped", "read", len(missed), "oldest", page[0].ID)
 			break
 		}
 		before = page[0].ID

@@ -203,3 +203,67 @@ func TestDryRunLeavesEarlierWork(t *testing.T) {
 		t.Errorf("%d sends and mail checks, posts %q", n, w.server.texts())
 	}
 }
+
+// The state keeps the newest messages, and the rate stays exact.
+func TestHandledMessagesAreBounded(t *testing.T) {
+	now, c := time.Now(), defaults()
+	c.Allowed = []uint32{owner}
+	s := state{Handled: []handled{
+		{Message: 1, User: owner, At: now.Add(-61 * time.Minute), Asked: true},
+		{Message: 2, User: owner, At: now.Add(-59 * time.Minute), Asked: true},
+	}}
+	for i := range int64(maxHandled + 10) {
+		s.remember(c, handled{Message: 10 + i, User: owner, At: now})
+	}
+	if len(s.Handled) != maxHandled || s.isHandled(1) || !s.isHandled(2) || s.isHandled(20) || !s.isHandled(21) || !s.isHandled(10+maxHandled+9) {
+		t.Errorf("%d messages, from %+v", len(s.Handled), s.Handled[:2])
+	}
+	if n := s.asked(owner, now.Add(-time.Hour)); n != 1 {
+		t.Errorf("%d questions in the hour", n)
+	}
+	// The newest one stays also when all others count.
+	for i := range s.Handled {
+		s.Handled[i].At, s.Handled[i].Asked = now, true
+	}
+	s.remember(c, handled{Message: 90000, User: owner, At: now})
+	if !s.isHandled(90000) {
+		t.Error("the newest message is forgotten")
+	}
+}
+
+func TestTooManyMissedMessages(t *testing.T) {
+	t.Parallel()
+	const most = 100 * historyPages
+	for name, c := range map[string]struct {
+		others int
+		old    bool
+		warns  bool
+	}{
+		"all are read":     {most - 2, false, false},
+		"one is skipped":   {most - 1, false, true},
+		"older ones exist": {most + 50, true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, "answer")
+			w.seed(func(*state) {})
+			w.server.say(message(1, owner, "@kali first"))
+			for i := range c.others {
+				m := message(int64(2+i), stranger, "talk")
+				if c.old && i < 100 {
+					m["at"] = time.Now().Add(-time.Hour).UnixMilli()
+				}
+				w.server.say(m)
+			}
+			w.server.say(message(4000, owner, "@kali last"))
+			w.begin(w.bridge(false))
+			w.eventually("the last one is read", func() bool { s := w.saved(); return s.isHandled(4000) })
+			if got := strings.Contains(w.log.String(), "too many missed messages"); got != c.warns {
+				t.Errorf("a warning: %v", got)
+			}
+			if s := w.saved(); s.isHandled(1) != (name == "all are read") {
+				t.Errorf("the first one: %v", s.isHandled(1))
+			}
+		})
+	}
+}
