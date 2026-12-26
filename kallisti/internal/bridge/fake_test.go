@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -210,7 +211,7 @@ type chatServer struct {
 	messages []map[string]any
 	nonces   map[string]int
 	posts    []map[string]any
-	streams  map[chan string]bool
+	streams  map[chan string]context.Context
 	reacted  int
 	// failPosts answers this many posts with status, after storing them when
 	// lose is set.
@@ -221,7 +222,7 @@ type chatServer struct {
 }
 
 func newChatServer(t *testing.T) *chatServer {
-	s := &chatServer{nonces: map[string]int{}, streams: map[chan string]bool{}, reactStatus: http.StatusNoContent}
+	s := &chatServer{nonces: map[string]int{}, streams: map[chan string]context.Context{}, reactStatus: http.StatusNoContent}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.serve))
 	t.Cleanup(func() { s.CloseClientConnections(); s.Close() })
 	return s
@@ -242,9 +243,11 @@ func (s *chatServer) serve(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"channels":[{"id":%d}]}`, channel)
 	case path == "events":
 		events := make(chan string, 100)
-		s.streams[events] = true
+		ctx, end := context.WithCancel(r.Context())
+		s.streams[events] = ctx
 		s.mu.Unlock()
-		defer func() { s.mu.Lock(); delete(s.streams, events); s.mu.Unlock() }()
+		// The end comes first: a sender can hold the lock until it sees it.
+		defer func() { end(); s.mu.Lock(); delete(s.streams, events); s.mu.Unlock() }()
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "event: ready\ndata: {}\n\n")
 		for {
@@ -257,7 +260,7 @@ func (s *chatServer) serve(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				fmt.Fprint(w, ev)
-			case <-r.Context().Done():
+			case <-ctx.Done():
 				return
 			}
 		}
@@ -319,8 +322,11 @@ func (s *chatServer) serve(w http.ResponseWriter, r *http.Request) {
 
 func (s *chatServer) sendLocked(event string, m map[string]any) {
 	b, _ := json.Marshal(map[string]any{"type": event, "message": m})
-	for c := range s.streams {
-		c <- "event: " + event + "\ndata: " + string(b) + "\n\n"
+	for c, ctx := range s.streams {
+		select {
+		case c <- "event: " + event + "\ndata: " + string(b) + "\n\n":
+		case <-ctx.Done(): // Nobody reads a stream that ended.
+		}
 	}
 }
 
@@ -454,3 +460,36 @@ func (w *world) idle() bool {
 }
 
 var errStopped = errors.New("test stop")
+
+// A bridge that stopped leaves its stream in the server for a moment. A flood
+// of messages in that moment must not block the server.
+func TestFakeServerSendsToAStreamThatEnds(t *testing.T) {
+	t.Parallel()
+	s := newChatServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := httptest.NewRequest(http.MethodGet, "/api/agent/events", nil).WithContext(ctx)
+	r.Header.Set("Authorization", "Bearer "+goodPAT)
+	ended := make(chan struct{})
+	go func() { defer close(ended); s.serve(httptest.NewRecorder(), r) }()
+	for s.open() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		cancel()
+		for i := range 1000 {
+			s.sendLocked("message", message(int64(i), 2002, "talk"))
+		}
+	}()
+	for what, done := range map[string]chan struct{}{"send": sent, "stream": ended} {
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the %s hangs", what)
+		}
+	}
+}
