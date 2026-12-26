@@ -2,7 +2,7 @@
 
 a go bridge between a kallisti chat user and an orca bot.
 
-a user writes `@kali <question>` or `kali <question>` in one channel, or replies to a message from `kali`. the bridge gives an owner's question to the bot, and posts the bot's answer as a reply. a member gets a few fixed commands that the bridge answers itself. only registered user ids in the configuration get an answer, each with its role.
+an owner writes in one channel, with or without the name `kali`. the bridge gives the message to the bot, and posts the bot's answer as a reply. a message that is clearly for `kali` always gets an answer; for each other one the bot decides if it says something. a member gets a few fixed commands that the bridge answers itself. only registered user ids in the configuration get an answer, each with its role.
 
 status: first version. it can run by hand, or start by itself at login. [docs/design.md](docs/design.md) has the reasons, the test results and the security design.
 
@@ -10,8 +10,9 @@ status: first version. it can run by hand, or start by itself at login. [docs/de
 
 - the bot acts as you on this mac. an owner has the reach of that bot, so give this role to yourself only. a member never reaches it. a person who controls the chat server can write as that id.
 - everyone in the channel can read the answers.
-- the bridge tells the bot to do nothing that is hard to undo and to share no secrets. this is a request to the model, not a control. the permission settings of the bot are the control.
-- questions and answers stay in orca's own history.
+- **the trust boundary is the registered user id with the role `owner`.** from chat, an owner can order all work, also a push, a merge and a deploy, with no confirmation in orca. only deletes, credentials and changes of access need a confirmation in orca.
+- the bridge tells the bot this rule, and to share no secrets. this is a request to the model, not a control. the permission settings of the bot are the control.
+- questions, answers and the messages of owners that the bot gets stay in orca's own history. by default, the bot gets each message that an owner writes in the channel, but not one that is for another person. see [messages with no clear address](#messages-with-no-clear-address).
 
 ## setup
 
@@ -57,7 +58,7 @@ you need go 1.27.5, a running orca, and a kallisti account for the bridge that s
    | `state_file` | where the bridge keeps its state |
    | `mailbox_workspace` | optional: a folder that orca has as a workspace. with it, the bridge makes a new mailbox terminal there when the old one is gone. automatic start needs it. `mailbox_terminal` can then be empty |
 
-   all paths are absolute. other optional fields are `public_repositories`, `direct_address`, `orca_bin` and `limits`; see below.
+   all paths are absolute. other optional fields are `public_repositories`, `direct_address`, `unaddressed_messages`, `orca_bin` and `limits`; see below.
 
 5. check it offline. this calls neither orca nor the server:
 
@@ -81,7 +82,7 @@ you need go 1.27.5, a running orca, and a kallisti account for the bridge that s
 
 | role | what this user can do |
 |---|---|
-| `owner` | ask the bot anything, through orca. work that is hard to undo still needs a confirmation in orca |
+| `owner` | ask the bot anything and order all work, through orca. only deletes, credentials and changes of access need a confirmation in orca |
 | `member` | the commands `help`, `status` and `prs`. nothing else: no question to the bot, no work, no private details |
 | each other id | nothing, and no reply |
 
@@ -141,22 +142,25 @@ this uses launchd, the service manager of macos. it runs as you, only while you 
 | `kali start` | starts it again after a stop |
 | `kali uninstall` | ends the automatic start. your configuration, token, state and log stay |
 | `kali plist` | prints the launchd file and changes nothing |
+| `kali post` | posts a text in the channel; see [messages that the bot starts](#messages-that-the-bot-starts) |
 
 a stop waits for a send to orca that has begun, for a minute at most.
 
 for a new version: `kali stop`, build to the same path, `kali start`. an older version cannot read a state file with the new mailbox fields or `own_messages`.
 
+to go back to a version from before `unaddressed_messages`, remove that field and the two `unaddressed_*` limits from the configuration. the state file needs a change only when a question is in it: then remove `first_message_id`, `unaddressed`, `last` and `said` from each entry in `queue`, `open` and `late`.
+
 the log is `~/Library/Logs/kali/kali.log`. at 1 mib it moves to `kali.log.1`, and three old files stay. the report of a program crash goes to `kali.log.crash`.
 
 ## how to address the bot
 
-a message from an owner is a question, and one from a member can be a command, when one of these is true:
+a message from an owner is clearly a question, and one from a member can be a command, when one of these is true:
 
 1. **mention:** it has `@kali`, not in a quote or in code.
 2. **name:** its first word is `kali`, and a space, a comma or a colon and more text follow. one greeting can come first: `hey`, `hi`, `hello`, `ok` or `okay`. quoted lines (`>`) at the start are skipped.
 3. **reply:** it is a reply to a message that this bridge posted, and it has text.
 
-| message | question? |
+| message | clear address? |
 |---|---|
 | `kali what is the status?`, `Kali, status`, `hey kali: status` | yes |
 | `kali is slow today` | yes: fixed rules cannot tell it from a question |
@@ -168,19 +172,53 @@ a message from an owner is a question, and one from a member can be a command, w
 
 a message that starts with `@` and another name, also after a greeting or quoted lines, is for that account: rules 2 and 3 do not apply.
 
-the name is the `username` of the config. `"direct_address": false` turns rules 2 and 3 off; the default is `true`. the rules only decide if a message is a question. who may ask, and what, is in `users`.
+**one thought in several messages:** the bridge waits until an owner wrote nothing for 4 seconds, for 15 seconds at most, and gives the messages to the bot as one question. one clear address counts for all of them. the answer replies to the last one.
+
+the name is the `username` of the config. `"direct_address": false` turns rules 2 and 3 off; the default is `true`. the rules only decide if a message is clearly a question. who may ask, and what, is in `users`.
 
 the bridge knows its newest 1000 answers to owners and its newest 1000 replies to members by id. a reply to a message from before this version, or from before a new state file, needs a mention.
+
+### messages with no clear address
+
+each other message of an owner goes to the bot too, marked as not clearly addressed: `what is the status, kali?`, `kali?`, or one with no name. the bot answers, reacts with one emoji, or stays silent, and it is told to stay silent when it is not sure.
+
+- these messages stay with the bridge: one that starts with `@` and another name, and a reply to a message that is not from `kali`, unless it has `@kali` or starts with `kali`. a reply to your own message counts as such a reply too, because the bridge cannot tell whose it is.
+- the channel sees no 👀 and no word about a failure. the log has it.
+- they have their own rate, and a clear question goes before them.
+- a message of a member or of another person never gets to the bot.
+- `"unaddressed_messages": false` turns this off. the default is `true`, because the owner decided that the bot takes part in the channel, only owners can cause it, and a wrong guess is a silent one. the cost is a turn of the bot for each such thought.
+
+### what the bot gets with a question
+
+- up to 10 earlier messages of the last hour, each cut at 300 characters: only those of owners and of `kali`. replies to members are left out. they are marked as information.
+- text only. **a message with only an image has no text:** with `@kali` it gets "write your question", and else it is dropped. an image next to a text is not passed on, and the bot is not told about it.
 
 ## what the user sees
 
 - a 👀 reaction: the bridge has the question.
-- the answer, as a reply. a long answer comes in more than one message, and is cut after 6000 characters.
+- the answer, as a reply, or one emoji as a reaction, for example for a "thanks". a long answer comes in more than one message, and is cut after 6000 characters.
 - "no answer yet": the bot needs longer than 10 minutes. the answer still comes if it arrives in one day.
 - "i do not know if the bot got your question": the bridge or orca stopped in the middle of the send. the bridge never sends a question two times.
 - a short refusal: too many questions, too long, or the bot is offline.
 
-this is for an owner. a member gets one reply and no reaction.
+this is for a clear question of an owner. a member gets one reply and no reaction.
+
+## messages that the bot starts
+
+each chat of the bot can post in the channel, for example when a worker is done:
+
+```
+~/.local/bin/kali post < message.txt
+~/.local/bin/kali post -file message.txt
+```
+
+- the running bridge posts the text. the command waits and prints `posted, message ids [...]`, or ends with exit code 1 and says why the text is not posted, or that it can be in the channel.
+- `-config <file>` is necessary when the configuration is not at `~/.config/kali/config.json`. each question tells the bot the full command.
+- the text goes through a local socket in the folder `<state_file>.post`, which only your macos user can open. the path of the socket can have about 100 characters; when it is too long, the log says `kali post does not work`.
+- the text can have `answer_chars` characters. it is split like an answer, and cannot call `@everyone` or `@here`.
+- 4 posts each minute and 30 each hour, for all callers together.
+- a reply to such a post is a clear address.
+- do not put a secret or a private path in the text. other people read the channel.
 
 ## limits
 
@@ -191,7 +229,8 @@ the defaults of `limits`:
 | `question_chars` | 2000 |
 | `questions_per_minute`, `questions_per_hour` | 6, 60 for each owner |
 | `member_commands_per_minute`, `member_commands_per_hour` | 4, 30 for each member; at most 10, 60 |
-| `waiting_questions` | 4 |
+| `unaddressed_per_minute`, `unaddressed_per_hour` | 4, 40 for messages with no clear address, of all owners together; a restart sets the count to 0 |
+| `waiting_questions` | 4; the same number holds separately for messages with no clear address |
 | `answer_wait_seconds` | 600 |
 | `answer_chars` | 6000 |
 | `missed_message_seconds` | 600: after a break, older messages are ignored |
