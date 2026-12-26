@@ -166,9 +166,9 @@ func TestNormalTextKeepsItsForm(t *testing.T) {
 	}
 }
 
-// Many starts with no end must not make the search slow.
+// Many starts with no end must not make the search slow. It is not parallel: on
+// one processor the time of the other tests would count too.
 func TestSecretSearchIsFast(t *testing.T) {
-	t.Parallel()
 	began := time.Now()
 	for _, unit := range []string{"-----BEGIN PRIVATE KEY-----\n", "a://b:", "eyJ2Ijo", "Authorization: ", "aB3/", "dclogin:", "i.delta.chat/", "#0A1B2C3D", "https://"} {
 		redact(strings.Repeat(unit, (1<<17)/len(unit)))
