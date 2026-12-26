@@ -11,20 +11,31 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"syscall"
 
 	"github.com/cortexobscura/kali-delta/internal/bridge"
+	"github.com/cortexobscura/kali-delta/internal/service"
 )
 
 const usage = `usage:
-  kali-delta setup  [-dir folder]   download core and make the account of the bot
-  kali-delta pair   [-dir folder]   show an invite link and a code, and wait for the owner
-  kali-delta run    [-dir folder]   connect the owner with the Orca bot, until ctrl-c
-  kali-delta status [-dir folder]   say what is there; exit code 1 when something is missing
+  kali-delta setup     [-dir folder]   download core and make the account of the bot
+  kali-delta pair      [-dir folder]   show an invite link and a code, and wait for the owner
+  kali-delta run       [-dir folder]   connect the owner with the Orca bot, until ctrl-c
+  kali-delta status    [-dir folder]   say what is there and what runs; exit code 1 when
+                                       something is missing or no bridge runs
+  kali-delta install   [-dir folder]   run it as a service, at each login and now
+  kali-delta uninstall [-dir folder]   end that
+  kali-delta stop      [-dir folder]   stop the bridge until the next login or start
+  kali-delta start     [-dir folder]   start the service again after a stop
+  kali-delta plist     [-dir folder]   print the file for launchd or systemd, and change nothing
 the folder must have a config.json, see README.md. the default is ~/.config/kali-delta`
 
-var errNotReady = errors.New("not ready")
+var (
+	errNotReady = errors.New("not ready")
+	commands    = []string{"setup", "pair", "run", "status", "install", "uninstall", "stop", "start", "plist", "service"}
+)
 
 func main() {
 	// A closed terminal ends a pairing too, and then the invite is withdrawn.
@@ -38,34 +49,65 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	if len(args) == 0 || !slices.Contains([]string{"setup", "pair", "run", "status"}, args[0]) {
+	if len(args) == 0 || !slices.Contains(commands, args[0]) {
 		return errors.New(usage)
 	}
-	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	name := args[0]
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.Usage = func() { fmt.Fprintln(os.Stderr, usage) }
 	dir := flags.String("dir", "", "")
+	logPath := new(string)
+	if name == "service" {
+		logPath = flags.String("log", "", "")
+	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	if flags.NArg() > 0 {
+	if flags.NArg() > 0 || name == "service" && *logPath == "" {
 		return errors.New(usage)
 	}
 	if *dir == "" {
-		home, err := os.UserHomeDir()
+		usual, err := service.DefaultDir()
 		if err != nil {
 			return err
 		}
-		*dir = filepath.Join(home, ".config", "kali-delta")
+		*dir = usual
 	}
 	path, err := filepath.Abs(*dir)
 	if err != nil {
 		return err
 	}
+	s, err := service.New(path, out)
+	if err != nil {
+		return err
+	}
+	// These work with a config.json that has an error, so that a wrong edit cannot
+	// keep a bridge running.
+	switch name {
+	case "install":
+		return s.Install()
+	case "uninstall":
+		return s.Uninstall()
+	case "start":
+		return s.Start()
+	case "stop":
+		return s.Stop()
+	case "status":
+		return status(ctx, path, s, out)
+	case "plist":
+		b, err := s.Render()
+		if err == nil {
+			_, err = out.Write(b)
+		}
+		return err
+	case "service":
+		return serve(ctx, path, *logPath)
+	}
 	f, err := bridge.Open(path)
 	if err != nil {
 		return err
 	}
-	switch args[0] {
+	switch name {
 	case "setup":
 		return f.Setup(ctx, out)
 	case "pair":
@@ -76,12 +118,53 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		defer func() { _ = terminal.Close() }()
 		return f.Pair(ctx, terminal, out)
-	case "run":
-		return f.Run(ctx, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	}
-	ready, err := f.Status(ctx, out)
-	if err == nil && !ready {
+	return f.Run(ctx, slog.New(slog.NewTextHandler(os.Stderr, nil)))
+}
+
+// status prints all that can be known. An error in the folder comes at the end.
+func status(ctx context.Context, dir string, s *service.Service, out io.Writer) error {
+	ready := false
+	f, folderErr := bridge.Open(dir)
+	if folderErr == nil {
+		ready, folderErr = f.Status(ctx, out)
+	}
+	running, err := s.Status()
+	if err = errors.Join(folderErr, err); err == nil && !(ready && running) {
 		err = errNotReady
+	}
+	return err
+}
+
+// serve is run for launchd and systemd, with a log file. No error means a clean
+// end, after which they do not start it again.
+func serve(ctx context.Context, dir, logPath string) error {
+	file, err := service.OpenLog(logPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	log := slog.New(slog.NewTextHandler(file, nil))
+	if crash, err := service.OpenCrash(logPath + ".crash"); err != nil {
+		log.Warn("no file for a crash report", "error", err)
+	} else {
+		if err = debug.SetCrashOutput(crash, debug.CrashOptions{}); err != nil {
+			log.Warn("no crash report", "error", err)
+		}
+		_ = crash.Close() // SetCrashOutput keeps its own copy.
+	}
+	f, err := bridge.Open(dir)
+	if err == nil {
+		err = f.Run(ctx, log)
+	}
+	switch {
+	case err == nil:
+		log.Info("bridge stopped")
+	case errors.As(err, new(bridge.Stop)):
+		log.Error("bridge stopped until you repair this and run kali-delta start", "error", err)
+		return nil
+	default:
+		log.Error("bridge ended. the service starts it again", "error", err)
 	}
 	return err
 }
