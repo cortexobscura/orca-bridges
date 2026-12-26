@@ -45,17 +45,19 @@ type Client struct {
 // New returns a client with the environment a service needs.
 func New(bin string) *Client { return &Client{Bin: bin, Env: Env(os.Getenv)} }
 
+// limitedBuffer keeps at most maxOutput bytes. The buffer is not embedded: its
+// ReadFrom would be promoted, and io.Copy would use that and never call Write.
 type limitedBuffer struct {
-	bytes.Buffer
+	buf      bytes.Buffer
 	overflow bool
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > maxOutput {
+	if b.buf.Len()+len(p) > maxOutput {
 		b.overflow = true
 		return 0, errors.New("orca output exceeds limit")
 	}
-	return b.Buffer.Write(p)
+	return b.buf.Write(p)
 }
 
 func (c *Client) run(ctx context.Context, name, stdin string, args ...string) ([]byte, error) {
@@ -76,12 +78,12 @@ func (c *Client) run(ctx context.Context, name, stdin string, args ...string) ([
 	if out.overflow {
 		return nil, errors.New("orca output exceeds limit")
 	}
-	if out.Len() > 0 {
+	if out.buf.Len() > 0 {
 		// The CLI reports failures as JSON on stdout too; the parser decides.
 		if c.Dump != nil {
-			c.Dump(name, out.Bytes())
+			c.Dump(name, out.buf.Bytes())
 		}
-		return out.Bytes(), nil
+		return out.buf.Bytes(), nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("orca %s: %w", name, err)
