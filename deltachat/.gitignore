@@ -1,0 +1,7 @@
+.DS_Store
+/bin/
+/data/
+/secrets/
+config.yaml
+config.json
+.env
