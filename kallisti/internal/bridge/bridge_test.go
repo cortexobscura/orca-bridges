@@ -242,6 +242,37 @@ func TestBotEndsWithoutMail(t *testing.T) {
 	w.expect("from the transcript")
 }
 
+// A chat that started a worker belongs to a run, and Orca then gives the run
+// as the recipient of each question.
+func TestChatWithARun(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "answer")
+	w.begin(w.bridge(false))
+	w.server.say(message(11, owner, "@kali one"))
+	w.expect("answer 1")
+	w.set(func(o *orcaWorld) { o.To = "run:run_1" })
+	w.server.say(message(12, owner, "@kali two"))
+	w.expect("answer 1", "answer 2")
+	w.set(func(o *orcaWorld) { o.Mode = "notice" })
+	w.server.say(message(13, owner, "@kali three"))
+	w.expect("answer 1", "answer 2", "from the transcript")
+	w.set(func(o *orcaWorld) { o.Mode, o.To = "answer", "something new" })
+	w.server.say(message(14, owner, "@kali four"))
+	w.expect("answer 1", "answer 2", "from the transcript", "answer 4")
+	w.set(func(o *orcaWorld) { o.To = "orca_session_id:" + homeID })
+	w.server.say(message(15, owner, "@kali five"))
+	w.expect("answer 1", "answer 2", "from the transcript", "answer 4", sayUnknown)
+}
+
+func TestNewChatNeedsItsID(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "answer")
+	w.set(func(o *orcaWorld) { o.To = "run:run_1" })
+	w.begin(w.bridge(false))
+	w.server.say(message(11, owner, "@kali hello"))
+	w.expect(sayUnknown)
+}
+
 func TestOrcaFailures(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {

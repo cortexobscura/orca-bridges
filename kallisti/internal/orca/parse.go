@@ -69,11 +69,17 @@ type Message struct {
 // EndedWithoutReply reports whether m is Orca's own notice that the bot's turn
 // ended with no mailed answer. It has the thread id and the sender of a real
 // answer; only the payload tells them apart.
-func EndedWithoutReply(m Message) bool {
+func EndedWithoutReply(m Message) bool { return noticeOf(m) != "" }
+
+// noticeOf returns the id of the question that a notice is about.
+func noticeOf(m Message) string {
 	var p struct {
 		Notice string `json:"botRequestNotice"`
 	}
-	return json.Unmarshal([]byte(m.Payload), &p) == nil && p.Notice != ""
+	if json.Unmarshal([]byte(m.Payload), &p) != nil {
+		return ""
+	}
+	return p.Notice
 }
 
 func parseMessages(raw []byte) ([]Message, error) {
@@ -94,21 +100,36 @@ type Sent struct{ ID, Chat string }
 
 const session = "orca_session_id:"
 
-func parseSent(raw []byte) (Sent, error) {
+var messageID = regexp.MustCompile(`^msg_[0-9A-Za-z_-]+$`)
+
+// parseSent reads the receipt of a question for the chat asked, which can be
+// NewChat. Orca addresses a chat that belongs to a run as "run:<id>", so for a
+// known chat only another chat's address is an error. A message id proves that
+// the question was accepted, and an answer still has to come from that chat.
+func parseSent(raw []byte, asked string) (Sent, error) {
 	var r struct {
 		Message struct {
 			ID string `json:"id"`
-			To string `json:"to_handle"`
+			To any    `json:"to_handle"`
 		} `json:"message"`
 	}
 	if err := parseResult(raw, &r); err != nil {
 		return Sent{}, err
 	}
-	chat, ok := strings.CutPrefix(r.Message.To, session)
-	if r.Message.ID == "" || !ok || !ValidID(chat) {
-		return Sent{}, errors.New("orca did not return a message id and chat")
+	if !messageID.MatchString(r.Message.ID) {
+		return Sent{}, errors.New("orca did not return a message id")
 	}
-	return Sent{ID: r.Message.ID, Chat: chat}, nil
+	to, _ := r.Message.To.(string)
+	chat, isChat := strings.CutPrefix(to, session)
+	switch {
+	case asked == NewChat && (!isChat || !ValidID(chat)):
+		return Sent{}, errors.New("orca did not return the id of the new chat")
+	case asked == NewChat:
+		return Sent{ID: r.Message.ID, Chat: chat}, nil
+	case isChat && chat != asked:
+		return Sent{}, errors.New("orca sent the question to another chat")
+	}
+	return Sent{ID: r.Message.ID, Chat: asked}, nil
 }
 
 func parseTerminal(raw []byte) error {
@@ -190,6 +211,15 @@ func CheckChat(id string, chats []Chat) error {
 func AnswerFor(m Message, question, chat string) bool {
 	return question != "" && chat != "" && m.ThreadID == question && m.ID != question &&
 		m.From == session+chat
+}
+
+// NoticeFor reports whether m is Orca's notice that the turn for this question
+// ended with no mailed answer. Orca sends it from the address the question had,
+// which is a run when the chat belongs to one. That does not prove who wrote
+// it, so a notice only starts a read of the chat, and its text is never used.
+func NoticeFor(m Message, question, chat string) bool {
+	return question != "" && chat != "" && m.ThreadID == question && m.ID != question &&
+		noticeOf(m) == question && (m.From == session+chat || strings.HasPrefix(m.From, "run:"))
 }
 
 const noReply = "NO_REPLY"

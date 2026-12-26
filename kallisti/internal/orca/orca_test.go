@@ -21,7 +21,7 @@ const (
 )
 
 func TestParseSent(t *testing.T) {
-	got, err := parseSent([]byte(`{"ok":true,"result":{"message":{"id":"msg_1","to_handle":"orca_session_id:` + testChat + `"},"next":"x"}}`))
+	got, err := parseSent([]byte(`{"ok":true,"result":{"message":{"id":"msg_1","to_handle":"orca_session_id:`+testChat+`"},"next":"x"}}`), NewChat)
 	if err != nil || got != (Sent{ID: "msg_1", Chat: testChat}) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
@@ -34,7 +34,41 @@ func TestParseSent(t *testing.T) {
 		"no result": `{"ok":true}`,
 		"two docs":  `{"ok":true,"result":{"message":{"id":"msg_1"}}}{"ok":true}`,
 	} {
-		if got, err := parseSent([]byte(raw)); err == nil {
+		if got, err := parseSent([]byte(raw), NewChat); err == nil {
+			t.Errorf("%s: accepted as %+v", name, got)
+		}
+	}
+}
+
+func TestParseSentToAKnownChat(t *testing.T) {
+	receipt := func(id, to string) []byte {
+		return []byte(`{"ok":true,"result":{"message":{"id":"` + id + `"` + to + `}}}`)
+	}
+	for name, to := range map[string]string{
+		"chat":       `,"to_handle":"orca_session_id:` + testChat + `"`,
+		"run":        `,"to_handle":"run:run_1"`,
+		"other form": `,"to_handle":"x"`,
+		"bare id":    `,"to_handle":"` + testChat + `"`,
+		"no string":  `,"to_handle":{"a":1}`,
+		"none":       ``,
+	} {
+		if got, err := parseSent(receipt("msg_1", to), testChat); err != nil || got != (Sent{ID: "msg_1", Chat: testChat}) {
+			t.Errorf("%s: got %+v, %v", name, got, err)
+		}
+		if name == "chat" {
+			continue
+		}
+		if got, err := parseSent(receipt("msg_1", to), NewChat); err == nil {
+			t.Errorf("%s: accepted for a new chat as %+v", name, got)
+		}
+	}
+	for name, raw := range map[string][]byte{
+		"another chat": receipt("msg_1", `,"to_handle":"orca_session_id:`+homeChat+`"`),
+		"empty chat":   receipt("msg_1", `,"to_handle":"orca_session_id:"`),
+		"no id":        receipt("", `,"to_handle":"run:run_1"`),
+		"bad id":       receipt("run_1", `,"to_handle":"run:run_1"`),
+	} {
+		if got, err := parseSent(raw, testChat); err == nil {
 			t.Errorf("%s: accepted as %+v", name, got)
 		}
 	}
@@ -51,7 +85,7 @@ func TestNotSent(t *testing.T) {
 		`{"ok":false}`: false,
 		`garbage`:      false,
 	} {
-		_, err := parseSent([]byte(raw))
+		_, err := parseSent([]byte(raw), testChat)
 		if err == nil || NotSent(err) != want {
 			t.Errorf("%s: got %v", raw, err)
 		}
@@ -101,11 +135,12 @@ func TestAnswerFor(t *testing.T) {
 	if !AnswerFor(good, "msg_1", testChat) {
 		t.Fatal("refused the answer")
 	}
-	otherThread, otherSender, noThread := good, good, good
+	otherThread, otherSender, run, noThread := good, good, good, good
+	run.From = "run:run_1"
 	otherThread.ThreadID = "msg_9"
 	otherSender.From = "orca_session_id:" + homeChat
 	noThread.ThreadID = ""
-	for _, m := range []Message{otherThread, otherSender, noThread} {
+	for _, m := range []Message{otherThread, otherSender, run, noThread} {
 		if AnswerFor(m, "msg_1", testChat) {
 			t.Errorf("accepted %+v", m)
 		}
@@ -125,6 +160,26 @@ func TestEndedWithoutReply(t *testing.T) {
 	} {
 		if got := EndedWithoutReply(Message{Payload: payload}); got != want {
 			t.Errorf("%s: got %v", payload, got)
+		}
+	}
+}
+
+func TestNoticeFor(t *testing.T) {
+	good := Message{ID: "msg_2", ThreadID: "msg_1", From: "run:run_1", Payload: `{"botRequestNotice":"msg_1"}`}
+	fromChat := good
+	fromChat.From = "orca_session_id:" + testChat
+	if !NoticeFor(good, "msg_1", testChat) || !NoticeFor(fromChat, "msg_1", testChat) {
+		t.Fatal("refused the notice")
+	}
+	otherThread, otherChat, terminal, otherQuestion, answer := good, good, good, good, good
+	otherThread.ThreadID = "msg_9"
+	otherChat.From = "orca_session_id:" + homeChat
+	terminal.From = "term_1"
+	otherQuestion.Payload = `{"botRequestNotice":"msg_9"}`
+	answer.Payload = `{"botAnswer":{}}`
+	for _, m := range []Message{otherThread, otherChat, terminal, otherQuestion, answer} {
+		if NoticeFor(m, "msg_1", testChat) {
+			t.Errorf("accepted %+v", m)
 		}
 	}
 }

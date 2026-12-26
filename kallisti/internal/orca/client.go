@@ -128,7 +128,7 @@ func (c *Client) Send(ctx context.Context, terminal, bot, chat, subject, body st
 	if err != nil {
 		return Sent{}, err
 	}
-	return parseSent(raw)
+	return parseSent(raw, chat)
 }
 
 // Wait returns new mail, and marks it as read. No mail in time is no error.

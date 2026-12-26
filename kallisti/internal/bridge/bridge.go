@@ -562,10 +562,10 @@ func (b *Bridge) mailFailed(ctx context.Context, err error) {
 }
 
 // answer handles one mail. Only mail from the chat that got the question, with
-// that question's id, counts.
+// that question's id, counts, and Orca's notice about that question.
 func (b *Bridge) answer(ctx context.Context, m orca.Message) error {
 	q := b.store.find(m.ThreadID)
-	if q == nil || !orca.AnswerFor(m, q.ID, q.Chat) {
+	if q == nil || !orca.AnswerFor(m, q.ID, q.Chat) && !orca.NoticeFor(m, q.ID, q.Chat) {
 		b.log.Debug("mail for no open question", "mail", m.ID)
 		return nil
 	}

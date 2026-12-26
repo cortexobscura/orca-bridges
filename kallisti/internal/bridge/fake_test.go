@@ -62,6 +62,8 @@ type orcaWorld struct {
 	Chats     []string `json:"chats"`
 	Mail      []mail   `json:"mail"`
 	Env       string   `json:"env"`
+	// To is the recipient in the receipt, when it is not the chat.
+	To string `json:"to"`
 }
 
 func withWorld(dir string, f func(*orcaWorld)) error {
@@ -147,10 +149,14 @@ func fakeOrca(dir string, args []string) int {
 			}
 			n := len(w.Questions)
 			a := answerMail(n, "answer "+strconv.Itoa(n))
+			to := "orca_session_id:" + chatID
+			if w.To != "" {
+				to = w.To
+			}
 			switch w.Mode {
 			case "silent":
 			case "notice":
-				a.Payload = `{"botRequestNotice":"msg_q1"}`
+				a.From, a.Body, a.Payload = to, "the turn ended", `{"botRequestNotice":"`+a.Thread+`"}`
 				w.Mail = append(w.Mail, a)
 			case "thread":
 				a.Thread = "msg_other"
@@ -163,7 +169,7 @@ func fakeOrca(dir string, args []string) int {
 			default:
 				w.Mail = append(w.Mail, a)
 			}
-			out = map[string]any{"message": map[string]any{"id": "msg_q" + strconv.Itoa(n), "to_handle": "orca_session_id:" + chatID}}
+			out = map[string]any{"message": map[string]any{"id": "msg_q" + strconv.Itoa(n), "to_handle": to}}
 		case "orchestration check":
 			found := []mail{}
 			for i := range w.Mail {

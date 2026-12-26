@@ -156,7 +156,7 @@ func run(ctx context.Context, args []string) error {
 			matched := false
 			for i := range out.Outcomes {
 				o := &out.Outcomes[i]
-				if o.Answer != "" || !orca.AnswerFor(m, o.Question, out.Chat) {
+				if o.Answer != "" || !orca.AnswerFor(m, o.Question, out.Chat) && !orca.NoticeFor(m, o.Question, out.Chat) {
 					continue
 				}
 				o.Answer, o.Type, o.From = m.ID, m.Type, m.From
