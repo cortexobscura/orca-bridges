@@ -123,7 +123,7 @@ tests for the client can use a local `httptest` server: a broken stream, a dupli
 
 ## security design
 
-all of this section is **[not tested]** unless marked. the bridge does not exist yet.
+the first version of the bridge does all of this unless a point says otherwise. its tests use a fake chat server and a fake orca program. **[not tested]** against the real ones, unless marked.
 
 ### who can reach the bot
 
@@ -167,7 +167,7 @@ the bridge trusts the kallisti server, and the tls connection to it, for three f
 | limit | first value |
 |---|---|
 | message text | 2000 characters (the server limit); reject, do not cut |
-| rate | 6 each minute and 60 each hour, for each user |
+| rate | 6 each minute and 60 each hour, for each user; one refusal in 10 seconds |
 | open questions | 1 |
 | waiting questions | 4; then a short "busy" reply |
 | wait for an answer | 10 minutes; then a "no answer yet" reply |
@@ -178,9 +178,9 @@ the bridge trusts the kallisti server, and the tls connection to it, for three f
 - the state file has mode 0600.
 - orca itself keeps the questions and answers in its chat history and its mail database. the bridge cannot prevent that.
 
-## smallest first version
+## first version
 
-one go binary, started by hand, with:
+one go binary, `cmd/kali`, started by hand, with:
 
 1. config: server, token file, one channel, allowlist, bot id, mailbox terminal handle.
 2. a small agent api client, and the gate above.
@@ -188,8 +188,13 @@ one go binary, started by hand, with:
 4. one open question at a time. save the chat message id before the send, and the orca question id after it.
 5. wait, match by both ids, save the answer with a nonce for each part, post it as a reply. a retry uses the same nonce. a reaction on the question can show that it was received.
 6. on `runtime_unavailable`, a short "bot is offline" reply. no automatic second send.
+7. `-check-config`, which is offline, and `-dry-run`, which only reads.
 
-after a restart, `check --all` lists earlier mail without marking it **[read]**, so an answer that arrived during a crash can be found by its `thread_id`.
+after a restart, `check --all` lists earlier mail, also mail that was read before, and even from a closed terminal. **[tested]** so an answer that arrived during a crash is found by its `thread_id`.
+
+the state is saved before each outside action. a stop between "sending" and "sent" is the one point with an unknown result: the user is told, and the question is not sent again. a post is repeated with its nonce.
+
+if an answer needs longer than the limit, the user is told, the next question can go, and the late answer is still posted for one day. only the first reply to a question is posted; the instructions tell the bot to reply one time, when it is done.
 
 later: launchd, automatic terminal repair, more channels, one orca chat for each user.
 
@@ -197,8 +202,8 @@ later: launchd, automatic terminal repair, more channels, one orca chat for each
 
 for the owner:
 
-1. use the present bot, or a separate bot with few permissions for chat? recommended: a separate one.
-2. which registered ids are allowed? recommended: only the owner's id.
+1. decided: the present bot, in a separate chat. a separate bot with few permissions stays the recommendation; it needs only a change of `bot_id`.
+2. decided: only the owner's id.
 3. is an always-open orca terminal acceptable? the bridge needs it.
 4. is it acceptable that chat text and answers stay in orca's history?
 5. does the access token have "may post"? the bridge cannot answer without it.
