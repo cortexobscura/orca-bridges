@@ -294,3 +294,7 @@ this runs `build`, `test`, `lint`, `gosec` and `vuln`, the same targets as ci. t
 the release workflow is turned off. `.github/workflows/release.yml` says how to turn it on.
 
 `cmd/orca-probe` sends real test messages to a bot; see the design.
+
+## license
+
+this is free and unencumbered software, released into the public domain under the [unlicense](LICENSE).
