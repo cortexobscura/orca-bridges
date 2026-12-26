@@ -16,7 +16,7 @@ jobs:
   check:
     name: ${{ matrix.target }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: ${{ matrix.target == 'test' && 6 || 10 }}
     strategy:
       fail-fast: false
       matrix:

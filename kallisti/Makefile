@@ -8,8 +8,10 @@ build:
 	go build ./...
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/kali
 
+# the tests of a package need some seconds. a hang must fail early, with the
+# stacks that go prints at its own limit and not at the limit of the ci job.
 test:
-	go test -race ./...
+	go test -race -timeout 2m ./...
 
 lint:
 	test -z "$$(gofmt -l cmd internal)"
