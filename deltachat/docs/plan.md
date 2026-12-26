@@ -2,7 +2,7 @@
 
 The owner writes in Delta Chat. The Orca bot "kali" answers there. This plan needs the owner's approval before anyone writes code.
 
-The main idea against upstream changes: **use few calls, trust no event, and let CI find a change before we take it.** The bridge uses 17 methods and 10 message fields. All of them are the same in core v2.49.0, v2.56.0, v2.65.0 and v2.73.0.
+The main idea against upstream changes: **use few calls, trust no event, and let CI find a change before we take it.** The bridge uses 18 methods and 10 message fields. All of them are the same in core v2.49.0, v2.56.0, v2.65.0 and v2.73.0.
 
 Marks for each claim about Delta Chat:
 
@@ -48,7 +48,8 @@ The types of all parameters and results are equal in the four releases. Paramete
 | `maybe_network` | wake the connection after sleep | works, but can be deaf for 5 minutes |
 | `send_reaction` | 👀 and the bot's reactions | works with no reactions |
 | `get_next_event_batch` | wake up at once | works, but looks only each 30 seconds |
-| `add_account`, `set_config`, `add_transport_from_qr` | setup only | the running bridge does not care |
+| `add_account`, `add_transport_from_qr` | setup only | the running bridge does not care |
+| `get_config`, `set_config` | setup, and the name, avatar and bio at the start of `run` | works, but the profile stays as it is |
 
 "No upgrade" means: we stay on the pinned version until the code is changed. The checksum fixes the version, so nothing can go missing in a running bridge.
 
@@ -71,7 +72,7 @@ This also avoids `get_next_msgs` and `wait_next_msgs`, which are deprecated. **[
 
 The types are equal in the four releases. **[run]** A missing required field is never read as a zero value: the bridge stops with a clear text. Only `quote` may be empty. Unknown fields, events and enum values are ignored.
 
-Config keys: `bot=1`, `displayname`. With `bot=1`, the core does not cut long texts that arrive, and adds no chats of its own. **[run]**
+Config keys: `bot=1`, `displayname`, `selfavatar`, `selfstatus`. The core keeps an avatar as it is up to 60,000 bytes and 512 pixels, so a GIF moves; it makes a still JPEG of a larger GIF, with no error. The other side gets the name and the avatar with the next message or reaction, and the bio with the next message. **[run]** With `bot=1`, the core does not cut long texts that arrive, and adds no chats of its own. **[run]**
 
 ### transport and limits
 
@@ -245,7 +246,7 @@ All is in `~/.config/kali-delta/`, mode 0700:
 
 | path | content | secret |
 | --- | --- | --- |
-| `config.json` | the relay, the display name, the bot id, the chat, the mailbox | no |
+| `config.json` | the relay, the display name, the avatar, the bio, the bot id, the chat, the mailbox | no |
 | `state.json` | pairing, record, waiting texts | yes |
 | `accounts/` | the core's folder: private key, relay password, messages in plain text | **yes** |
 | `core/<version>/` | the pinned binary | no |

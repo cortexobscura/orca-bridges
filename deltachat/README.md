@@ -48,6 +48,8 @@ END
 | --- | --- |
 | `relay` | the host name of the relay, with no `https://` |
 | `display_name` | the name of the bot in delta chat |
+| `avatar` | optional. a png, jpeg or gif file: a full path, or a name in the data folder |
+| `bio` | optional. a text about the bot, at most 500 characters and 10 lines. a new line is `\n` |
 | `bot_id` | the id of your orca bot, without `bot:`. `orca bot list` prints it |
 | `mailbox_workspace` | the full path of a folder that orca has as a workspace. `orca worktree list` prints them. kali-delta opens a terminal there with the title "kali-delta mailbox", which gets the answers of the bot. it opens a new one when that one is gone. leave it open and type nothing in it |
 | `chat_id` | optional. `new`, which is the default, lets kali-delta start a chat of its own with the bot and stay in it. when orca closes that chat, it starts another one. to use a chat that you have, put in its id from `orca bot chats --bot <name>`. the home chat of a bot is refused |
@@ -62,7 +64,7 @@ make the account:
 bin/kali-delta setup
 ```
 
-this needs the network and takes some seconds. when it stops halfway, run it again. when the account is there already, it changes nothing. a new relay or name in `config.json` has no effect after that.
+this needs the network and takes some seconds. when it stops halfway, run it again. when the account is there already, it changes nothing. a new relay in `config.json` has no effect after that. a new name does, see [name, picture and bio](#name-picture-and-bio).
 
 ## pair
 
@@ -97,6 +99,16 @@ now write to the bot. it works until you press ctrl-c. nothing gets lost while i
 - secrets with a known form, such as tokens, private keys and invite links, are taken out of an answer. this helps against accidents only.
 
 the log on the screen has ids and states. it never has the text of a message, an address or a key.
+
+## name, picture and bio
+
+change `display_name`, `avatar` or `bio` in `config.json` and start `run` again. the account, the chat and the pairing stay the same. kali-delta changes only what is different.
+
+- you see the new name and picture with the next thing that the bot sends you, also a 👀, and the new bio with its next text.
+- to take the picture or the bio away, remove the setting. core has no text of its own: with no `bio`, the profile of the bot has none.
+- **a gif moves only when it has at most 60000 bytes and at most 512 pixels on each side.** then your app gets exactly this file. core makes a still picture of a larger one, and `status` and the log warn you.
+- a png or jpeg can be larger, up to 10 mb and 8000 pixels. core makes it smaller.
+- when the file is missing or is no picture, the bot keeps the picture that it has, and `status` and the log say so.
 
 ## status
 
