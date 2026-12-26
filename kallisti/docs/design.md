@@ -26,7 +26,9 @@ the bridge runs the cli with an argument array and no shell. `$ORCA` is `/Applic
      --chat new --type question --subject <fixed text> --body-file - --json --full
    ```
 
-   `result.message.id` is the question id. `result.message.to_handle` is `orca_session_id:<chat id>`. later questions use `--chat <chat id>`.
+   `result.message.id` is the question id. for a new chat, `result.message.to_handle` is `orca_session_id:<chat id>`. later questions use `--chat <chat id>`.
+
+   when the chat has started a worker, it belongs to an orca run. `to_handle` is then `run:run_...`, but the question still arrives in the chat. **[reported]**, and seen in the inbox. so for a known chat the bridge keeps the chat id it asked for. it refuses only a receipt that names another chat. a valid message id is enough to wait for the answer. a new chat has no known id, so there `orca_session_id:` stays necessary.
 
 3. wait for mail:
 
@@ -36,13 +38,17 @@ the bridge runs the cli with an argument array and no shell. `$ORCA` is `/Applic
 
    a wait that ends with no mail is `ok: true` with an empty `messages` list and exit code 0. **[tested]**
 
-4. an answer has `thread_id` equal to the question id and `from_handle` equal to `orca_session_id:<chat id>`. check both.
+4. an answer has `thread_id` equal to the question id and `from_handle` equal to `orca_session_id:<chat id>`. check both. this is also true when the question went to `run:...`. **[reported]**, and seen in the inbox.
+
+   do not accept an answer from `run:...`. orca uses the question's recipient as the sender only when the caller of `orchestration reply` has no identity, and a bot's chat has one. **[read]** such mail does not prove which member of the run wrote it. if this ever occurs, the safe check is to read the turn from the chat, as in step 5.
 
 5. if the payload of that mail has `botRequestNotice`, it is not an answer. orca is saying that the turn ended with no mailed reply. read the text from the chat:
 
    ```
    $ORCA agent read orca_session_id:<chat id> --limit 100 --json
    ```
+
+   orca sends this notice from the question's recipient, so for a chat with a run it comes from `run:...`. **[read]** the bridge accepts that sender only for a notice that names the open question, and uses it only as the signal to read the chat. the `[Reply: ...]` line in the chat then has no `--from`, but it still starts with the question id. **[tested]** by reading a real chat.
 
    take the last assistant text in the turn that the question started. treat `NO_REPLY` as no answer.
 
