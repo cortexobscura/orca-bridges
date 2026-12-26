@@ -16,6 +16,8 @@ const (
 	// makes it go on this often, for one day.
 	againEach = 30 * time.Minute
 	againFor  = 24 * time.Hour
+	// The relay mostly has a message after this time.
+	settleTime = 3 * time.Second
 	// Core can refuse a message so many times.
 	maxRefusals = 5
 )
@@ -203,6 +205,10 @@ func (b *Bridge) send(ctx context.Context, i item) {
 					b.outbox.kept[id] = true
 				}
 				now.ID = id
+				// So the record says soon that the relay has it.
+				if soon := b.now().Add(settleTime); b.inbox.after.After(soon) {
+					b.inbox.after = soon
+				}
 				return b.commit()
 			}
 			_, refused := errors.AsType[*deltachat.RPCError](err)

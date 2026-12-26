@@ -20,7 +20,7 @@ const (
 
 func uuidOf(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-1%011d", n) }
 
-func offline() error { return &orca.Error{Code: "runtime_unavailable"} }
+func offline() error { return &orca.Error{Code: "runtime_unavailable", Unsent: true} }
 
 type asked struct{ id, chat, box, body string }
 
@@ -50,6 +50,8 @@ type fakeOrca struct {
 	at func(point string)
 	// noAnswer makes Send hang after the bot got the question.
 	noAnswer bool
+	// slow is the time between the answer of the bot and the end of Send.
+	slow time.Duration
 }
 
 func newOrca() *fakeOrca {
@@ -159,6 +161,7 @@ func (o *fakeOrca) Send(ctx context.Context, box, bot, chat, _, body string) (or
 		<-ctx.Done()
 		return orca.Sent{}, ctx.Err()
 	}
+	time.Sleep(o.slow)
 	o.leave("Send")
 	return orca.Sent{ID: q.id, Chat: chat}, nil
 }
@@ -238,7 +241,10 @@ func (o *fakeOrca) Turns(ctx context.Context, _ string, ids ...string) (map[stri
 	turns := map[string]orca.Turn{}
 	o.change(func() {
 		for _, id := range ids {
-			turns[id] = o.turns[id]
+			turns[id] = orca.Turn{Found: true, Working: true}
+			if t, ok := o.turns[id]; ok {
+				turns[id] = t
+			}
 		}
 	})
 	return turns, nil

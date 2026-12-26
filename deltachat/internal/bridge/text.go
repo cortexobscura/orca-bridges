@@ -162,14 +162,18 @@ var secrets = patterns(
 // so that the two are easy to compare.
 var invites = patterns(
 	// An invite, which lets anyone who has it write to the account: with the web
-	// address of any host, as a code, and in a form for another link.
-	`(?i:https?://[^\s"'<>#]*)?#[0-9A-Fa-f]{40,64}&[^\s"'<>]+`,
-	`(?i:https?://)?(?i:i\.delta\.chat)/[^\s"'<>#]*(?:#|%23)[^\s"'<>]+`,
-	`(?i:openpgp4fpr)(?::|%3[Aa])[^\s"'<>]{8,}`,
+	// address, also of another host, and as a code.
+	`(?i:https?://)?(?i:i\.delta\.chat)/[^\s"'<>#%`+"`"+`]*(?:#|%23)`+linkEnd,
+	`(?i:https?://[^\s"'<>#`+"`"+`]*)?#[0-9A-Fa-f]{40,64}&`+linkEnd,
+	`(?i:openpgp4fpr)(?::|%3[Aa])[0-9A-Fa-f]{8}`+linkEnd,
 	// A link that makes an account with a token, and one with a password.
-	`(?i:dcaccount)(?::|%3[Aa])[^\s"'<>?%]*(?:%[0-9A-Fa-f]{2}[^\s"'<>?%]*)*[?][^\s"'<>]+`,
-	`(?i:dclogin)(?::|%3[Aa])[^\s"'<>]+[?&%][^\s"'<>]+`,
+	`(?i:dcaccount)(?::|%3[Aa])[^\s"'<>?`+"`"+`]*[?]`+linkEnd,
+	`(?i:dclogin)(?::|%3[Aa])[^\s"'<>?`+"`"+`]*(?:[?]|%3[Ff])`+linkEnd,
 )
+
+// linkEnd is the rest of a link. A sign that closes the text around the link is
+// not a part of it.
+const linkEnd = "[^\\s\"'<>`]*[^\\s\"'<>`).,]"
 
 func patterns(all ...string) []*regexp.Regexp {
 	var out []*regexp.Regexp

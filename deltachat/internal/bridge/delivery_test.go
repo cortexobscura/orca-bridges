@@ -312,35 +312,7 @@ func crashAt(t *testing.T, relay string, n int) (steps []string) {
 		x.write(deltachat.Message{Text: "two"}, false)
 		x.edit(t, func(s *state) { s.enqueue(20, time.Now(), "a\u202enswer", "same", "same") })
 
-		crashed := false
-		at := func(point string) error { // with the mutex of the database
-			if steps = append(steps, point); len(steps) == n {
-				crashed = true
-				x.stop()
-			}
-			if crashed {
-				return errCrash
-			}
-			return nil
-		}
-		x.db.at = func(point string) { x.change(func(*database) { _ = at(point) }) }
-		err := x.running(t, func(b *Bridge) {
-			save := b.save
-			b.save = func(s state) (err error) {
-				x.change(func(*database) {
-					if err = at("before a save"); err == nil {
-						if err = save(s); err == nil {
-							err = at("after a save")
-						}
-					}
-				})
-				return err
-			}
-		}, func() { nap(2 * time.Minute) })
-		if err != nil && !errors.Is(err, errCrash) {
-			t.Fatal(err)
-		}
-		x.db.at = nil
+		steps = x.crash(t, n)
 		x.change(func(d *database) { d.relay = "" })
 		x.ok(t, func() { nap(2 * time.Minute) })
 
@@ -350,6 +322,43 @@ func crashAt(t *testing.T, relay string, n int) (steps []string) {
 		equal(t, "the messages of core", len(x.db.list), 6)
 		equal(t, "the outbox", len(s.Outbox), 0)
 	})
+	return steps
+}
+
+// crash runs the bridge for two minutes, with a crash at step n: nothing is
+// saved after it. It returns the steps.
+func (x *fixture) crash(t *testing.T, n int) (steps []string) {
+	t.Helper()
+	crashed := false
+	at := func(point string) error { // with the mutex of the database
+		if steps = append(steps, point); len(steps) == n {
+			crashed = true
+			x.stop()
+		}
+		if crashed {
+			return errCrash
+		}
+		return nil
+	}
+	hook := func(point string) { x.change(func(*database) { _ = at(point) }) }
+	x.db.at, x.orca.at = hook, hook
+	err := x.running(t, func(b *Bridge) {
+		save := b.save
+		b.save = func(s state) (err error) {
+			x.change(func(*database) {
+				if err = at("before a save"); err == nil {
+					if err = save(s); err == nil {
+						err = at("after a save")
+					}
+				}
+			})
+			return err
+		}
+	}, func() { nap(2 * time.Minute) })
+	if err != nil && !errors.Is(err, errCrash) {
+		t.Fatal(err)
+	}
+	x.db.at, x.orca.at = nil, nil
 	return steps
 }
 

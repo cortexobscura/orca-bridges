@@ -23,7 +23,7 @@ func TestRun(t *testing.T) {
 		}
 	}
 	run("usage:")
-	run("usage:", "run")
+	run("usage:", "start")
 	run("usage:", "setup", "x")
 	run("no such file", "status", "-dir", home+"/missing")
 	run("config.json", "status") // the default folder has none
@@ -37,4 +37,5 @@ func TestRun(t *testing.T) {
 	}
 	run("run kali-delta setup", "status")
 	run("not ready", "status")
+	run("run kali-delta pair", "run")
 }

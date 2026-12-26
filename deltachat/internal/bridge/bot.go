@@ -20,6 +20,7 @@ const (
 	sayUnknown = "I do not know if the bot got your message, and I will not send it again. If no answer comes, please ask again."
 	sayWaiting = "No answer yet. I will send it to you when it comes."
 	sayNothing = "The bot ended its turn without an answer."
+	sayLost    = "The bot ended its turn, but I cannot read its answer from here. Please ask again."
 )
 
 const (
@@ -77,12 +78,16 @@ type bot struct {
 	// away is true when the last mail check found no Orca. Then a message looks
 	// for Orca also while a question is open.
 	away bool
-	// madeAt is the last try to make a mailbox. deadBox is a mailbox that Orca no
+	// madeAt is the last try to make a mailbox, and makeErr its result. deadBox is a mailbox that Orca no
 	// longer reads from.
 	madeAt  time.Time
+	makeErr error
 	deadBox string
 	// noticed has the questions with a notice of Orca, by their Orca id.
 	noticed map[string]*look
+	// unread has the questions with a lost mailbox that their chat, which does
+	// not work, no longer shows, by their Orca id. The time is of the first look.
+	unread map[string]time.Time
 }
 
 // isOffline reports whether err is Orca's own word that it does not run.
@@ -120,8 +125,10 @@ func (b *Bridge) mailbox() string {
 // place is where the next question goes, and the mailbox it comes from.
 type place struct {
 	mailbox, chat string
-	// tried is true when the bridge asked Orca for a new mailbox.
-	tried bool
+	// tried is true when the bridge asked Orca for a new mailbox, and makeErr is
+	// what Orca said.
+	tried   bool
+	makeErr error
 }
 
 // target prepares a check of the mailbox and the choice of the chat for the next
@@ -130,7 +137,7 @@ type place struct {
 func (b *Bridge) target(ctx context.Context) func() (place, error) {
 	p, c := place{mailbox: b.mailbox()}, b.folder.config
 	bot, chat := b.state.Bot, b.state.Chat
-	mayMake := c.Workspace != "" && b.now().Sub(b.bot.madeAt) >= makeWait
+	mayMake, makeErr := c.Workspace != "" && b.now().Sub(b.bot.madeAt) >= makeWait, b.bot.makeErr
 	return func() (place, error) {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
@@ -144,6 +151,9 @@ func (b *Bridge) target(ctx context.Context) func() (place, error) {
 			if made, err = b.orca.CreateTerminal(ctx, c.Workspace, mailboxTitle); err == nil {
 				p.mailbox = made
 			}
+			p.makeErr = err
+		} else if orca.Gone(err) && makeErr != nil {
+			err = makeErr // the last try says more than a mailbox that is not there
 		}
 		if err != nil {
 			return p, err
@@ -168,7 +178,7 @@ func (b *Bridge) target(ctx context.Context) func() (place, error) {
 // moved notes a new mailbox and reports whether there is one.
 func (b *Bridge) moved(p place) bool {
 	if p.tried {
-		b.bot.madeAt = b.now()
+		b.bot.madeAt, b.bot.makeErr = b.now(), p.makeErr
 	}
 	if p.mailbox == b.mailbox() {
 		return false
@@ -199,13 +209,12 @@ func (b *Bridge) ask(ctx context.Context) {
 				}
 				return nil
 			}
-			if s.Outage != nil || !b.bot.ready {
+			if !b.bot.ready {
 				b.log.Info("orca is ready")
 			}
-			changed = changed || s.Outage != nil
-			s.Outage, b.bot.ready, b.bot.away, b.bot.askFails = nil, true, false, 0
+			b.bot.ready, b.bot.away = true, false
 			if s.Open != nil || !b.thoughtEnds(now) {
-				if changed {
+				if b.reached() || changed {
 					return b.commit()
 				}
 				return nil
@@ -225,6 +234,18 @@ func (b *Bridge) ask(ctx context.Context) {
 			return nil
 		}
 	})
+}
+
+// reached ends an outage, and reports whether there was one. When a question
+// waits, only its send proves that Orca works again.
+func (b *Bridge) reached() bool {
+	b.bot.askFails = 0
+	if b.state.Outage == nil {
+		return false
+	}
+	b.log.Info("the bot can be reached again")
+	b.state.Outage = nil
+	return true
 }
 
 // take makes one question of the messages that wait.
@@ -298,6 +319,7 @@ func (b *Bridge) sendQuestion(ctx context.Context, q question, p place) {
 					s.giveBack(q)
 					b.unreachable(err, now)
 				case orca.NotSent(err):
+					b.reached()
 					s.Open = nil
 					s.enqueue(q.Reply, now, sayRefused)
 				default:
@@ -309,6 +331,7 @@ func (b *Bridge) sendQuestion(ctx context.Context, q question, p place) {
 			// The wait for an answer starts when orca has the question.
 			s.Open.ID, s.Open.Chat, s.Open.Sent = sent.ID, sent.Chat, now
 			s.Open.Messages, s.Open.Reactions = nil, nil
+			b.reached()
 			s.Bot, s.Chat = id, sent.Chat
 			b.bot.recheck, b.bot.checkAfter = true, now
 			b.log.Info("question sent", "message", q.Reply, "question", sent.ID, "messages", len(q.Messages))
@@ -339,7 +362,7 @@ func (b *Bridge) readMail(ctx context.Context) {
 	all := b.bot.recheck
 	b.bot.recheck = false
 	b.start(func() func() error {
-		mail, ended, lostErr := b.readLost(ctx, boxes, lost)
+		mail, ended, unread, lostErr := b.readLost(ctx, boxes, lost)
 		var fresh []orca.Message
 		var err error
 		switch {
@@ -396,9 +419,40 @@ func (b *Bridge) readMail(ctx context.Context) {
 					return err
 				}
 			}
-			return nil
+			return b.loseAnswers(unread, now)
 		}
 	})
+}
+
+// loseAnswers closes the questions whose answer nobody can read any more: no
+// mail can come, and two looks with a pause found that the chat does not work and
+// no longer shows the question. The newest text there can belong to another one.
+func (b *Bridge) loseAnswers(ids []string, now time.Time) error {
+	maps.DeleteFunc(b.bot.unread, func(id string, _ time.Time) bool { return !slices.Contains(ids, id) })
+	for _, id := range ids {
+		q := b.state.find(id)
+		// A question that was just sent can still be on its way to the chat.
+		if q == nil || now.Sub(q.Sent) < time.Minute {
+			continue
+		}
+		first, seen := b.bot.unread[id]
+		if !seen {
+			b.bot.unread[id] = now
+		}
+		if !seen || now.Sub(first) < 5*time.Second {
+			continue
+		}
+		delete(b.bot.unread, id)
+		b.log.Warn("the answer cannot be read", "message", q.Reply, "question", id)
+		if !q.Ended {
+			b.state.enqueue(q.Reply, now, sayLost)
+		}
+		b.state.settle(id)
+		if err := b.commit(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // turn is what the chat says about a question whose turn has ended.
@@ -409,8 +463,9 @@ type turn struct {
 
 // readLost looks for answers to questions whose mailbox is gone. One failure
 // does not hide the other results, and one read that hangs leaves time for the
-// others. It reads each chat one time, because most questions share one.
-func (b *Bridge) readLost(ctx context.Context, boxes []string, lost []question) (mail []orca.Message, ended []turn, failed error) {
+// others. It reads each chat one time, because most questions share one. unread
+// has the ids that a chat that does not work no longer shows.
+func (b *Bridge) readLost(ctx context.Context, boxes []string, lost []question) (mail []orca.Message, ended []turn, unread []string, failed error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for _, box := range boxes {
@@ -441,11 +496,14 @@ func (b *Bridge) readLost(ctx context.Context, boxes []string, lost []question) 
 		maps.Copy(turns, found)
 	}
 	for _, q := range lost {
-		if t := turns[q.ID]; t.Done {
+		switch t, read := turns[q.ID]; {
+		case t.Done:
 			ended = append(ended, turn{q, t.Text})
+		case read && !t.Found && !t.Working:
+			unread = append(unread, q.ID)
 		}
 	}
-	return mail, ended, failed
+	return mail, ended, unread, failed
 }
 
 func (b *Bridge) mailFailed(ctx context.Context, err error) {
@@ -529,9 +587,12 @@ func (b *Bridge) readChats(ctx context.Context) {
 					return nil
 				}
 				delete(b.bot.noticed, id)
+				if !t.Found {
+					return b.unanswered(*q, sayLost)
+				}
 				// The bot may have answered in its chat and not by mail.
 				if !isAnswer(t.Text) {
-					return b.unanswered(*q)
+					return b.unanswered(*q, sayNothing)
 				}
 				return b.deliver(*q, t.Text)
 			}
@@ -539,15 +600,15 @@ func (b *Bridge) readChats(ctx context.Context) {
 	}
 }
 
-// unanswered notes that the bot ended its turn with no answer. The question
-// stays with the late ones, because an answer can still come.
-func (b *Bridge) unanswered(q question) error {
+// unanswered notes that the bot ended its turn with no answer that the bridge can
+// read. The question stays with the late ones, because one can still come.
+func (b *Bridge) unanswered(q question, say string) error {
 	s := &b.state
 	s.settle(q.ID)
 	q.Ended = true
 	s.Late = append(s.Late, q)
 	b.log.Info("the bot ended with no answer", "message", q.Reply, "question", q.ID)
-	s.enqueue(q.Reply, b.now(), sayNothing)
+	s.enqueue(q.Reply, b.now(), say)
 	return b.commit()
 }
 

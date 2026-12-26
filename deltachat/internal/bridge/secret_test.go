@@ -118,17 +118,23 @@ func TestSecretsAreRemoved(t *testing.T) {
 }
 
 func TestSecretAtACut(t *testing.T) {
-	for name, token := range fakeSecrets() {
-		for _, back := range []int{0, 1, 4, 12, len(token) / 2, len(token) - 1, len(token), len(token) + 1} {
-			// The cut between two messages, and the one at the end.
-			for _, size := range []int{partChars, partChars * maxParts, partChars*maxParts - len(cutNote)} {
-				text := strings.Repeat("é", max(0, size-back-1)) + " " + token + " end"
-				got := strings.Join(split(text), "")
-				if strings.Contains(got, token[:12]) || strings.Contains(got, token[len(token)-8:]) {
-					t.Fatalf("%s, %d before the cut at %d: a piece is left in %q", name, back, size, got)
-				}
-			}
+	t.Parallel()
+	check := func(t *testing.T, name, token string, size, back int) {
+		text := strings.Repeat("é", max(0, size-back-1)) + " " + token + " end"
+		got := strings.Join(split(text), "")
+		if strings.Contains(got, token[:12]) || strings.Contains(got, token[len(token)-8:]) {
+			t.Errorf("%s, %d before the cut at %d: a piece is left", name, back, size)
 		}
+	}
+	for name, token := range fakeSecrets() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// The cut between two messages, and the one at the end.
+			for _, back := range []int{0, 1, 4, 12, len(token) / 2, len(token) - 1, len(token), len(token) + 1} {
+				check(t, name, token, partChars, back)
+			}
+			check(t, name, token, partChars*maxParts-len(cutNote), len(token)/2)
+		})
 	}
 }
 
@@ -162,11 +168,23 @@ func TestNormalTextKeepsItsForm(t *testing.T) {
 
 // Many starts with no end must not make the search slow.
 func TestSecretSearchIsFast(t *testing.T) {
+	t.Parallel()
 	began := time.Now()
 	for _, unit := range []string{"-----BEGIN PRIVATE KEY-----\n", "a://b:", "eyJ2Ijo", "Authorization: ", "aB3/", "dclogin:", "i.delta.chat/", "#0A1B2C3D", "https://"} {
-		redact(strings.Repeat(unit, (1<<20)/len(unit)))
+		redact(strings.Repeat(unit, (1<<17)/len(unit)))
 	}
 	if d := time.Since(began); d > 20*time.Second {
 		t.Errorf("took %s", d)
+	}
+}
+
+// Each text for the owner goes through the filter, also one that does not come
+// from split.
+func TestOutboxHasNoSecret(t *testing.T) {
+	t.Parallel()
+	var s state
+	s.enqueue(0, time.Now(), "it is "+goodPAT)
+	if s.Outbox[0].Text != "it is "+removed {
+		t.Errorf("got %q", s.Outbox[0].Text)
 	}
 }

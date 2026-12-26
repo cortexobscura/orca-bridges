@@ -99,7 +99,7 @@ func newBridge(f *Folder, log *slog.Logger) (*Bridge, error) {
 		now:     func() time.Time { return time.Now().Round(0) },
 		results: make(chan func() error),
 		orca:    orca.New(f.config.OrcaBin),
-		bot:     bot{recheck: true, noticed: map[string]*look{}},
+		bot:     bot{recheck: true, noticed: map[string]*look{}, unread: map[string]time.Time{}},
 		inbox:   inbox{fails: map[uint32]int{}, since: map[uint32]time.Time{}},
 	}, nil
 }
