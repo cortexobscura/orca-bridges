@@ -76,6 +76,34 @@ func TestConfigStopsTheStart(t *testing.T) {
 	}
 }
 
+// Go keeps the last of two equal fields, and mixes the elements of two lists:
+// the role of the first user then goes to the second one.
+func TestRepeatedFieldStopsTheStart(t *testing.T) {
+	w := withMember(t, "answer")
+	w.cfg.Users = nil
+	good := strings.Replace(string(must(json.Marshal(w.cfg))), `"users":null`, "USERS", 1)
+	path := filepath.Join(w.dir, "config.json")
+	for users, ok := range map[string]bool{
+		`"users":[{"id":1001,"role":"owner"},{"id":1004,"role":"member"}]`:        true,
+		`"users":[{"id":1001,"role":"owner"}],"users":[{"id":1004}]`:              false,
+		`"users":[{"id":1004,"role":"member","role":"owner"}]`:                    false,
+		`"users":[{"id":1004,"role":"member","ROLE":"owner"}]`:                    false,
+		`"users":[{"id":1004,"role":"member","ro\u006ce":"owner"}]`:               false,
+		`"users":[{"id":1001,"role":"owner"}],"u\u017fers":[{"id":1004}]`:         false, // A long s, which go reads as an s.
+		`"users":[{"id":1001,"role":"owner"}],"username":"kali"`:                  false,
+		`"users":[{"id":1001,"role":"owner"}],"limits":{},"limits":{}`:            false,
+		`"users":[{"id":1001,"role":"owner"}],"allowed_user_ids":null,"users":[]`: false,
+	} {
+		if err := os.WriteFile(path, []byte(strings.Replace(good, "USERS", users, 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadConfig(path)
+		if (err == nil) != ok || !ok && !strings.Contains(err.Error(), "more than one time") {
+			t.Errorf("%s: got %v", users, err)
+		}
+	}
+}
+
 func must(b []byte, err error) []byte {
 	if err != nil {
 		panic(err)

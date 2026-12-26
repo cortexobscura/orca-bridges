@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/cortexobscura/kali/internal/github"
 	"github.com/cortexobscura/kali/internal/kallisti"
@@ -109,7 +110,8 @@ func readLimited(path string, limit int64) ([]byte, error) {
 	return b, err
 }
 
-// decodeStrict accepts exactly one JSON value with no unknown field.
+// decodeStrict accepts exactly one JSON value with no unknown and no repeated
+// field.
 func decodeStrict(b []byte, into any) error {
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
@@ -119,7 +121,50 @@ func decodeStrict(b []byte, into any) error {
 	if _, err := d.Token(); err != io.EOF {
 		return errors.New("text after the json value")
 	}
-	return nil
+	return checkRepeats(json.NewDecoder(bytes.NewReader(b)))
+}
+
+// checkRepeats reads one valid JSON value and refuses an object that has a
+// field two times. Go would keep the last one, and mix the elements of lists.
+func checkRepeats(d *json.Decoder) error {
+	t, err := d.Token()
+	if err != nil {
+		return err
+	}
+	open, ok := t.(json.Delim)
+	if !ok {
+		return nil
+	}
+	seen := map[string]bool{}
+	for d.More() {
+		if open == '{' {
+			if t, err = d.Token(); err != nil {
+				return err
+			}
+			name, _ := t.(string)
+			if seen[foldName(name)] {
+				return fmt.Errorf("the field %q is there more than one time", name)
+			}
+			seen[foldName(name)] = true
+		}
+		if err = checkRepeats(d); err != nil {
+			return err
+		}
+	}
+	_, err = d.Token() // the end of the object or list
+	return err
+}
+
+// foldName gives the same text for all names that go takes for one field: it
+// ignores the case, also of letters such as the long s.
+func foldName(name string) string {
+	return strings.Map(func(r rune) rune {
+		first := r
+		for o := unicode.SimpleFold(r); o != r; o = unicode.SimpleFold(o) {
+			first = min(first, o)
+		}
+		return first
+	}, name)
 }
 
 // LoadConfig reads and checks a configuration file.
