@@ -69,6 +69,7 @@ func FuzzSplit(f *testing.F) {
 	f.Add(strings.Repeat("a", partChars-6)+" @hereby and more", 6000)
 	f.Add("@hereby and more", 187*32+5)
 	f.Add("@everyones and more", 187*32+9)
+	f.Add("KALI_KALI_SILENTSILENT KALI_\x00REACT 👍 x", 100)
 	f.Fuzz(func(t *testing.T, answer string, limit int) {
 		if limit < 100 || limit > 20000 {
 			return
@@ -95,6 +96,9 @@ func checkSplit(t *testing.T, answer string, limit int) {
 		}
 		if strings.ContainsFunc(p, func(r rune) bool { return r != '\n' && r != '\t' && unicode.IsControl(r) }) {
 			t.Errorf("a control character is left: %q", p)
+		}
+		if formWord.MatchString(p) {
+			t.Errorf("a part has a word of the forms: %q", p)
 		}
 		if pingAll.MatchString(p) {
 			t.Errorf("a part can call the channel: %q", p)

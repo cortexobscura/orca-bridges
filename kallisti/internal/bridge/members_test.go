@@ -203,7 +203,7 @@ func TestEachRoleGetsItsOwnPath(t *testing.T) {
 	if got := w.posts(1); !slices.Equal(got, []string{"answer 1"}) {
 		t.Fatalf("got %q", got)
 	}
-	if r := read(t, path); strings.Count(r, marker) != 1 || !strings.Contains(r, `{"source":"kallisti chat","role":"owner","verified_user_id":1001,`) {
+	if r := read(t, path); strings.Count(r, marker) != 1 || !strings.Contains(r, `{"source":"kallisti chat","role":"owner","clearly_addressed":true,"verified_user_id":1001,`) {
 		t.Errorf("got %q", r)
 	}
 	w.server.say(message(13, member, "@kali status"))

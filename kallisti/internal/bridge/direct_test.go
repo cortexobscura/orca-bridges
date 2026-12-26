@@ -33,6 +33,7 @@ func TestAddressRules(t *testing.T) {
 	const ours, other = 50, 51
 	c := defaults()
 	c.Username, c.Channel, c.Allowed = "kali", channel, []uint32{owner}
+	c.Unaddressed = false
 	for _, x := range []struct {
 		text  string
 		reply int64
@@ -162,7 +163,7 @@ func TestNoAddressPassesTheOtherGates(t *testing.T) {
 	c := defaults()
 	c.Username, c.Channel, c.Allowed = "kali", channel, []uint32{owner}
 	for _, on := range []bool{true, false} {
-		c.Direct = on
+		c.Direct, c.Unaddressed = on, on
 		for name, change := range map[string]func(map[string]any){
 			"not allowed":        func(m map[string]any) { m["authorId"] = 2002 },
 			"owner's name":       func(m map[string]any) { m["authorId"], m["author"] = 2002, "mia" },

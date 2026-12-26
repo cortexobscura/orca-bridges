@@ -43,8 +43,11 @@ type Config struct {
 	StateFile string `json:"state_file"`
 	OrcaBin   string `json:"orca_bin"`
 	// Direct also takes a reply to the bridge, and its name, as an address.
-	Direct bool   `json:"direct_address"`
-	Limits Limits `json:"limits"`
+	Direct bool `json:"direct_address"`
+	// Unaddressed also gives the bot an owner's messages that do not clearly
+	// speak to it. The bot decides if it says something.
+	Unaddressed bool   `json:"unaddressed_messages"`
+	Limits      Limits `json:"limits"`
 }
 
 // Role decides what a user can do. It comes from the configuration only.
@@ -78,6 +81,9 @@ type Limits struct {
 	// The limits above are for owners, and these for members.
 	MemberPerMinute int `json:"member_commands_per_minute"`
 	MemberPerHour   int `json:"member_commands_per_hour"`
+	// These are for messages with no clear address, of all owners together.
+	UnaddressedPerMinute int `json:"unaddressed_per_minute"`
+	UnaddressedPerHour   int `json:"unaddressed_per_hour"`
 }
 
 func (l Limits) answerWait() time.Duration { return time.Duration(l.AnswerSeconds) * time.Second }
@@ -87,11 +93,12 @@ func defaults() Config {
 	return Config{
 		Chat:    orca.NewChat,
 		OrcaBin: orca.DefaultBin,
-		Direct:  true,
+		Direct:  true, Unaddressed: true,
 		Limits: Limits{
 			QuestionChars: kallisti.MaxText, PerMinute: 6, PerHour: 60, Queue: 4,
 			AnswerSeconds: 600, AnswerChars: 6000, MissedSeconds: 600,
 			MemberPerMinute: 4, MemberPerHour: 30,
+			UnaddressedPerMinute: 4, UnaddressedPerHour: 40,
 		},
 	}
 }
@@ -229,6 +236,8 @@ func (c Config) Validate() error {
 		{"missed_message_seconds", c.Limits.MissedSeconds, 10, 3600},
 		{"member_commands_per_minute", c.Limits.MemberPerMinute, 1, 10},
 		{"member_commands_per_hour", c.Limits.MemberPerHour, 1, 60},
+		{"unaddressed_per_minute", c.Limits.UnaddressedPerMinute, 1, 60},
+		{"unaddressed_per_hour", c.Limits.UnaddressedPerHour, 1, 600},
 	} {
 		if l.value < l.lo || l.value > l.top {
 			return fmt.Errorf("config: limits.%s must be from %d to %d", l.name, l.lo, l.top)

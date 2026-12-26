@@ -74,6 +74,8 @@ type orcaWorld struct {
 	NoWorkspace bool     `json:"no_workspace"`
 	// State is what a chat says about its newest turn.
 	State string `json:"state"`
+	// Answers replaces the text of the first answers.
+	Answers []string `json:"answers"`
 	// Reads counts the looks at a chat.
 	Reads int `json:"reads"`
 }
@@ -176,6 +178,9 @@ func fakeOrca(dir string, args []string) int {
 			}
 			n := len(w.Questions)
 			a := answerMail(n, "answer "+strconv.Itoa(n))
+			if n <= len(w.Answers) {
+				a.Body = w.Answers[n-1]
+			}
 			a.To = flag("--from")
 			to := "orca_session_id:" + chatID
 			if w.To != "" {
@@ -256,6 +261,8 @@ type chatServer struct {
 	// opened counts all streams, also those that ended.
 	opened  int
 	reacted int
+	// reactions has each one as "<message id> <emoji>".
+	reactions []string
 	// failPosts answers this many posts with status, after storing them when
 	// lose is set.
 	failPosts, status int
@@ -363,7 +370,10 @@ func (s *chatServer) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"message": m})
 	case strings.HasSuffix(path, "/reactions"):
 		defer s.mu.Unlock()
+		var in struct{ Emoji string }
+		_ = json.NewDecoder(r.Body).Decode(&in)
 		s.reacted++
+		s.reactions = append(s.reactions, strings.Split(path, "/")[3]+" "+in.Emoji)
 		w.WriteHeader(s.reactStatus)
 	default:
 		s.mu.Unlock()
@@ -416,6 +426,12 @@ func (s *chatServer) texts() []string {
 	return out
 }
 
+func (s *chatServer) reacts() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.reactions)
+}
+
 func (s *chatServer) open() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.streams) }
 
 func (s *chatServer) openedStreams() int { s.mu.Lock(); defer s.mu.Unlock(); return s.opened }
@@ -466,6 +482,7 @@ func newWorld(t *testing.T, mode string) *world {
 	c := defaults()
 	c.Server, c.Username, c.Channel, c.Allowed = w.server.URL, "kali", channel, []uint32{owner}
 	c.Bot, c.Terminal, c.OrcaBin = botID, terminal, self
+	c.Unaddressed = false // The tests of these messages turn it on.
 	c.TokenFile, c.StateFile = filepath.Join(dir, "token"), filepath.Join(dir, "state", "state.json")
 	if err = os.WriteFile(c.TokenFile, []byte(goodPAT+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -495,6 +512,7 @@ func (w *world) bridge(dry bool) *Bridge {
 	}
 	// A program built with -race sleeps for a second when it ends.
 	b.orca.Env = append(b.orca.Env, fakeDir+"="+w.dir, "GORACE=atexit_sleep_ms=0")
+	b.quiet = 0
 	b.mailWait, b.retryMin, b.retryMax, b.tick = 200*time.Millisecond, 5*time.Millisecond, 50*time.Millisecond, 10*time.Millisecond
 	return b
 }

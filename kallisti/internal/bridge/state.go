@@ -15,13 +15,23 @@ import (
 	"time"
 )
 
-// question is one accepted chat message. It is in exactly one place: the
-// queue, open, or late.
+// question is one thought of an owner, in one or more chat messages. It is in
+// exactly one place: the queue, open, or late.
 type question struct {
+	// Message is the newest message of it, and gets the answer. First is the
+	// oldest one, when there are more.
 	Message int64  `json:"message_id"`
+	First   int64  `json:"first_message_id,omitempty"`
 	User    uint32 `json:"user_id"`
 	Text    string `json:"text,omitempty"`
 	Reply   bool   `json:"is_reply,omitempty"`
+	// Unsure is true when no message of it clearly speaks to the bot. The
+	// channel never sees that such a question exists or failed.
+	Unsure bool `json:"unaddressed,omitempty"`
+	// Last is when the bridge got the newest message, and Said is the server's
+	// time of it, in milliseconds.
+	Last time.Time `json:"last,omitzero"`
+	Said int64     `json:"said,omitempty"`
 	// At is when the bridge accepted it. Sent is when the send started, and then
 	// when orca had it.
 	At   time.Time `json:"at"`
@@ -294,6 +304,11 @@ func (s *state) enqueue(reply int64, now time.Time, texts ...string) {
 	for _, t := range texts {
 		s.Outbox = append(s.Outbox, post{Reply: reply, Text: t, Nonce: rand.Text(), At: now})
 	}
+}
+
+// unqueue removes a waiting question.
+func (s *state) unqueue(message int64) {
+	s.Queue = slices.DeleteFunc(s.Queue, func(q question) bool { return q.Message == message })
 }
 
 // find returns the sent question with this Orca id, open or late.

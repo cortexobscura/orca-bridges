@@ -44,6 +44,16 @@ const (
 	historyPages = 10
 	// How often a post of an answer is tried again after a 400.
 	maxRefusals = 5
+	// An owner's messages that come this close together are one thought, for
+	// longest at most.
+	quiet   = 4 * time.Second
+	longest = 15 * time.Second
+	// What the bot gets of the messages before a question.
+	maxRecent   = 10
+	recentChars = 300
+	recentAge   = time.Hour
+	// There can be more in memory, because a question can wait.
+	keepRecent = 50
 )
 
 // Bridge connects one channel and one bot. Run owns all of its state; every
@@ -60,7 +70,7 @@ type Bridge struct {
 	store   *store
 
 	// Timing, which tests make short.
-	mailWait, retryMin, retryMax, tick, makeWait time.Duration
+	mailWait, retryMin, retryMax, tick, makeWait, quiet, longest time.Duration
 
 	results chan func() error
 	dead    chan struct{}
@@ -83,6 +93,13 @@ type Bridge struct {
 	refusals    int
 	lastRefusal time.Time
 
+	// recent has the newest messages of owners and of kali itself, by id.
+	recent []said
+	// heard has the times of messages with no clear address, for their rate.
+	heard []time.Time
+	// reacting has the questions whose answer is a reaction on its way.
+	reacting map[string]bool
+
 	members memberDesk
 }
 
@@ -98,8 +115,8 @@ func New(c Config, token string, log *slog.Logger, dry bool) (*Bridge, error) {
 	}
 	return &Bridge{
 		cfg: c, server: server, orca: orca.New(c.OrcaBin), log: log, dry: dry,
-		mailWait: 30 * time.Second, retryMin: time.Second, retryMax: time.Minute, tick: time.Second, makeWait: time.Minute,
-		results: make(chan func() error), dead: make(chan struct{}), reading: map[string]bool{}, recheck: true,
+		mailWait: 30 * time.Second, retryMin: time.Second, retryMax: time.Minute, tick: time.Second, makeWait: time.Minute, quiet: quiet, longest: longest,
+		results: make(chan func() error), dead: make(chan struct{}), reading: map[string]bool{}, reacting: map[string]bool{}, recheck: true,
 		members: newMemberDesk(),
 	}, nil
 }
@@ -341,8 +358,8 @@ func (b *Bridge) begin(ctx context.Context) error {
 	}
 	if q := s.Open; q != nil && q.ID == "" {
 		b.log.Warn("the result of an earlier send is unknown", "message", q.Message)
-		s.enqueue(q.Message, time.Now(), sayUnknown)
 		s.Open = nil
+		b.tell(*q, sayUnknown)
 	}
 	return s.save()
 }
@@ -417,6 +434,7 @@ func (b *Bridge) catchUp(ctx context.Context, pass func(kallisti.Message)) error
 // anything else happens.
 func (b *Bridge) accept(m kallisti.Message) error {
 	s, now := b.store, time.Now()
+	b.note(m)
 	text, by, why := gate(b.cfg, s.own(), m)
 	if why != "" {
 		if m.Channel == b.cfg.Channel {
@@ -449,43 +467,7 @@ func (b *Bridge) accept(m kallisti.Message) error {
 	if role != roleOwner {
 		return b.acceptMember(m.ID, *m.AuthorID, commandOf(text, b.cfg.Username), now)
 	}
-	refusal := ""
-	switch {
-	case text == "":
-		refusal = sayEmpty
-	case utf8.RuneCountInString(text) > b.cfg.Limits.QuestionChars:
-		refusal = sayLong
-	case s.asked(*m.AuthorID, now.Add(-time.Minute)) >= b.cfg.Limits.PerMinute,
-		s.asked(*m.AuthorID, now.Add(-time.Hour)) >= b.cfg.Limits.PerHour:
-		refusal = sayRate
-	case len(s.Queue) >= b.cfg.Limits.Queue:
-		refusal = sayBusy
-	}
-	s.remember(b.cfg, handled{Message: m.ID, User: *m.AuthorID, At: now, Asked: refusal == ""})
-	if refusal != "" {
-		b.log.Info("question refused", "message", m.ID, "user", *m.AuthorID, "role", role, "access", "refuse", "chars", utf8.RuneCountInString(text))
-		// One refusal in ten seconds, so that a flood does not make another one.
-		if now.Sub(b.lastRefusal) > 10*time.Second && len(s.Outbox) < maxOutbox {
-			b.lastRefusal = now
-			s.enqueue(m.ID, now, refusal)
-		}
-		return s.save()
-	}
-	s.Queue = append(s.Queue, question{Message: m.ID, User: *m.AuthorID, Text: text, Reply: m.Reply != nil, At: now})
-	if err := s.save(); err != nil {
-		return err
-	}
-	b.log.Info("question accepted", "message", m.ID, "user", *m.AuthorID, "role", role, "access", "allow", "by", by, "chars", utf8.RuneCountInString(text), "waiting", len(s.Queue))
-	b.start(func() func() error {
-		err := b.server.React(context.Background(), b.cfg.Channel, m.ID, received)
-		return func() error {
-			if err != nil {
-				b.log.Warn("reaction failed", "message", m.ID, "error", err)
-			}
-			return nil
-		}
-	})
-	return nil
+	return b.hear(m, text, by, now)
 }
 
 // launch starts the calls that the state asks for, one of each kind at a time.
@@ -502,18 +484,31 @@ func (b *Bridge) launch(ctx context.Context) error {
 		}
 		b.post(s.Outbox[0])
 	}
-	for s.Open == nil && !b.sending && len(s.Queue) > 0 {
+	for s.Open == nil && !b.sending {
+		q := b.next(now)
+		if q == nil {
+			break
+		}
 		// This is the only way to the bot, and the bot has the owner's tools. A
 		// question can also come from an earlier run, with another configuration.
-		if q := s.Queue[0]; b.cfg.role(q.User) != roleOwner {
-			b.log.Warn("question refused", "message", q.Message, "user", q.User, "role", b.cfg.role(q.User), "access", "refuse", "reason", "not an owner")
-			s.Queue = s.Queue[1:]
-			if err := s.save(); err != nil {
-				return err
-			}
+		why := ""
+		switch {
+		case b.cfg.role(q.User) != roleOwner:
+			why = "not an owner"
+		case q.Unsure && !b.cfg.Unaddressed:
+			why = "not addressed"
+		case q.Text == "":
+			why = "no text"
+			b.refuse(q.Message, now, sayEmpty)
+		default:
+			b.ask(ctx, *q)
 			continue
 		}
-		b.ask(ctx)
+		b.log.Warn("question refused", "message", q.Message, "user", q.User, "role", b.cfg.role(q.User), "access", "refuse", "reason", why)
+		s.unqueue(q.Message)
+		if err := s.save(); err != nil {
+			return err
+		}
 	}
 	if !b.checking && !now.Before(b.checkAfter) && (s.Open != nil && s.Open.ID != "" || len(s.Late) > 0) {
 		b.readMail(ctx)
@@ -541,6 +536,7 @@ func (b *Bridge) posted(p post, m kallisti.Message, err error) error {
 		b.postFails, b.refusals = 0, 0
 		s.Outbox = slices.DeleteFunc(s.Outbox, func(o post) bool { return o.Nonce == p.Nonce })
 		s.posted(m.ID)
+		b.noteOwn(m.ID, p.Text)
 		if err = s.save(); err != nil {
 			return err
 		}
@@ -575,18 +571,26 @@ func (b *Bridge) checkOwnID(m kallisti.Message) error {
 	return nil
 }
 
-// drop answers the first question of the queue with a refusal.
-func (b *Bridge) drop(q question, say string) error {
-	s := b.store
-	s.Queue = slices.DeleteFunc(s.Queue, func(o question) bool { return o.Message == q.Message })
-	s.enqueue(q.Message, time.Now(), say)
-	return s.save()
+// tell posts a word of the bridge about a question. The channel gets none for a
+// question that may not be for the bot; the log has the failure.
+func (b *Bridge) tell(q question, say string) {
+	if q.Unsure {
+		b.log.Info("nothing is said about an unaddressed message", "message", q.Message)
+		return
+	}
+	b.store.enqueue(q.Message, time.Now(), say)
 }
 
-// ask checks the target and then sends the first waiting question.
-func (b *Bridge) ask(ctx context.Context) {
-	s := b.store
-	q, find := s.Queue[0], b.target(ctx)
+// drop answers a waiting question with a refusal.
+func (b *Bridge) drop(q question, say string) error {
+	b.store.unqueue(q.Message)
+	b.tell(q, say)
+	return b.store.save()
+}
+
+// ask checks the target and then sends a waiting question.
+func (b *Bridge) ask(ctx context.Context, q question) {
+	s, find := b.store, b.target(ctx)
 	b.sending = true
 	b.start(func() func() error {
 		p, err := find()
@@ -596,7 +600,11 @@ func (b *Bridge) ask(ctx context.Context) {
 			if ctx.Err() != nil {
 				return s.save()
 			}
-			if time.Since(q.At) > queueAge {
+			keep := queueAge
+			if q.Unsure {
+				keep = b.cfg.Limits.missedAge()
+			}
+			if time.Since(q.At) > keep {
 				return b.drop(q, sayExpired)
 			}
 			if err != nil {
@@ -607,10 +615,13 @@ func (b *Bridge) ask(ctx context.Context) {
 				}
 				return b.drop(q, sayRefused)
 			}
+			if n := b.next(time.Now()); q.Unsure && n != nil && !n.Unsure {
+				return s.save() // A clear question came, and goes first.
+			}
 			// From here until the id is saved, the result of the send is unknown.
 			open := q
 			open.Sent, open.Text, open.Mailbox = time.Now(), "", p.mailbox
-			s.Queue = s.Queue[1:]
+			s.unqueue(q.Message)
 			s.Open = &open
 			if err := s.save(); err != nil {
 				return err
@@ -626,11 +637,12 @@ func (b *Bridge) ask(ctx context.Context) {
 
 func (b *Bridge) send(q question, p place) {
 	b.sending = true
+	body := questionBody(b.cfg.Channel, q, b.before(q)...)
 	b.start(func() func() error {
 		// A stop of the bridge must not cut a send in the middle.
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		sent, err := b.orca.Send(ctx, p.mailbox, b.cfg.Bot, p.chat, subject, questionBody(b.cfg.Channel, q))
+		sent, err := b.orca.Send(ctx, p.mailbox, b.cfg.Bot, p.chat, subject, body)
 		return func() error {
 			b.sending = false
 			s := b.store
@@ -645,14 +657,19 @@ func (b *Bridge) send(q question, p place) {
 				}
 				b.log.Error("send failed", "message", q.Message, "error", err)
 				s.Open = nil
-				s.enqueue(q.Message, time.Now(), say)
+				b.tell(q, say)
 				return s.save()
 			}
 			// The wait for an answer starts when orca has the question.
 			s.Open.ID, s.Open.Chat, s.Open.Sent = sent.ID, sent.Chat, time.Now()
 			s.Bot, s.Chat = b.cfg.Bot, sent.Chat
 			b.recheck = true
-			b.log.Info("question sent", "message", q.Message, "question", sent.ID)
+			b.log.Info("question sent", "message", q.Message, "question", sent.ID, "addressed", !q.Unsure)
+			if q.Unsure {
+				// The next question does not wait for this one.
+				s.Late = append(s.Late, *s.Open)
+				s.Open = nil
+			}
 			return s.save()
 		}
 	})
@@ -728,6 +745,9 @@ func (b *Bridge) readMail(ctx context.Context) {
 				if b.store.find(t.q.ID) == nil || t.text == "" && time.Since(t.q.Sent) < time.Minute {
 					continue
 				}
+				if t.q.Unsure {
+					t.text = ""
+				}
 				if err := b.deliver(t.q, t.text); err != nil {
 					return err
 				}
@@ -788,6 +808,10 @@ func (b *Bridge) answer(ctx context.Context, m orca.Message) error {
 		b.log.Debug("mail for no open question", "mail", m.ID)
 		return nil
 	}
+	if q.Unsure {
+		// Text that the bot wrote only in its own chat is not for the channel.
+		return b.deliver(*q, "")
+	}
 	if b.reading[q.ID] || ctx.Err() != nil {
 		return nil
 	}
@@ -817,14 +841,48 @@ func (b *Bridge) answer(ctx context.Context, m orca.Message) error {
 
 // deliver closes a question and stores its answer in one save.
 func (b *Bridge) deliver(q question, text string) error {
+	if emoji := reaction(text); emoji != "" {
+		b.react(q, emoji)
+		return nil
+	}
+	if q.Unsure && (strings.TrimSpace(text) == "NO_REPLY" || formWord.MatchString(clean(text))) {
+		text = ""
+	}
 	parts := split(text, b.cfg.Limits.AnswerChars)
 	b.log.Info("answer", "message", q.Message, "question", q.ID, "chars", utf8.RuneCountInString(text), "parts", len(parts), "seconds", int(time.Since(q.Sent).Seconds()))
-	if len(parts) == 0 || strings.TrimSpace(text) == "NO_REPLY" {
+	if q.Unsure && len(parts) == 0 {
+		b.log.Info("the bot stays silent", "message", q.Message, "question", q.ID)
+	} else if len(parts) == 0 || strings.TrimSpace(text) == "NO_REPLY" {
 		parts = []string{sayNothing}
 	}
 	b.store.settle(q.ID)
 	b.store.enqueue(q.Message, time.Now(), parts...)
 	return b.store.save()
+}
+
+// react closes a question with a reaction. A stop before the end of the call
+// repeats it, which changes nothing in the channel.
+func (b *Bridge) react(q question, emoji string) {
+	if b.reacting[q.ID] {
+		return
+	}
+	b.reacting[q.ID] = true
+	b.start(func() func() error {
+		err := b.server.React(context.Background(), b.cfg.Channel, q.Message, emoji)
+		return func() error {
+			delete(b.reacting, q.ID)
+			if b.store.find(q.ID) == nil {
+				return nil
+			}
+			b.log.Info("answer is a reaction", "message", q.Message, "question", q.ID)
+			if err != nil {
+				b.log.Warn("reaction failed", "message", q.Message, "error", err)
+				b.tell(q, emoji) // A clear question always gets an answer.
+			}
+			b.store.settle(q.ID)
+			return b.store.save()
+		}
+	})
 }
 
 // expire stops the wait for an answer that takes too long. The next question
@@ -841,8 +899,9 @@ func (b *Bridge) expire() error {
 	}
 	n := len(s.Late)
 	s.Late = slices.DeleteFunc(s.Late, func(q question) bool { return now.Sub(q.Sent) > lateAge })
-	if len(s.Late) > maxLate {
-		s.Late = s.Late[len(s.Late)-maxLate:]
+	for len(s.Late) > maxLate {
+		i := max(0, slices.IndexFunc(s.Late, func(q question) bool { return q.Unsure }))
+		s.Late = slices.Delete(s.Late, i, i+1)
 	}
 	if changed || len(s.Late) != n {
 		return s.save()
