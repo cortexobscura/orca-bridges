@@ -8,7 +8,7 @@ status: first version. it can run by hand, or start by itself at login. [docs/de
 
 ## what to know before you start it
 
-- the bot acts as you on this mac. an owner has the reach of that bot, so give this role to yourself only. a member never reaches it. a person who controls the chat server can write as that id.
+- the bot acts as you on this machine. an owner has the reach of that bot, so give this role to yourself only. a member never reaches it. a person who controls the chat server can write as that id.
 - everyone in the channel can read the answers.
 - **the trust boundary is the registered user id with the role `owner`.** from chat, an owner can order all work, also a push, a merge and a deploy, with no confirmation in orca. only deletes, credentials and changes of access need a confirmation in orca.
 - the bridge tells the bot this rule, and to share no secrets. this is a request to the model, not a control. the permission settings of the bot are the control.
@@ -114,7 +114,7 @@ the ids are examples. what a member can write, after `@kali` or `kali`, or as a 
 
 ## start at login
 
-this uses launchd, the service manager of macos. it runs as you, only while you are logged in, and gets no `ORCA_*` variables.
+this uses launchd, the service manager of macos, so it is not for [linux](#linux). it runs as you, only while you are logged in, and gets no `ORCA_*` variables.
 
 1. do the steps above, set `mailbox_workspace`, and put the configuration at `~/.config/kali/config.json`. another path works with `-config <file>` on each command.
 2. if a bridge runs in a terminal, stop it there with ctrl-c. two bridges cannot use one state file.
@@ -151,6 +151,18 @@ for a new version: `kali stop`, build to the same path, `kali start`. an older v
 to go back to a version from before `unaddressed_messages`, remove that field and the two `unaddressed_*` limits from the configuration. also remove `offline_message` and the two `offline_*` limits. the state file needs a change only when a question is in it, or `outage`: then remove `outage`, and remove `first_message_id`, `unaddressed`, `last`, `said`, `ended`, `missed`, `lost` and `catch_up` from each entry in `queue`, `open` and `late`.
 
 the log is `~/Library/Logs/kali/kali.log`. at 1 mib it moves to `kali.log.1`, and three old files stay. the report of a program crash goes to `kali.log.crash`.
+
+## linux
+
+the bridge also builds and runs on linux, amd64 and arm64. it runs natively, next to the orca that it uses. the steps of the [setup](#setup) are the same, with these differences:
+
+- **the orca cli:** without `orca_bin`, the bridge takes `orca-ide` from `PATH`, and then `orca`. on linux the app installs its cli as `orca-ide`, because `orca` can be the screen reader of gnome. if that is the only one you have, set `orca_bin` to the absolute path of the cli. use the same cli in step 3.
+- **automatic start:** `kali install`, `uninstall`, `start` and `plist` need launchd and end with an error. run the bridge in the foreground with `kali -config <file>`, or under the service manager of the host, as the same user as orca. this repository has no unit file for one.
+- **`kali status`, `kali stop` and `kali post`** work. after `kali stop` the bridge ends with exit code 0; your service manager decides if it starts again.
+- **the log** goes to stderr. there is no log file, and `kali status` shows no log lines.
+- the bridge does not pass `XDG_CONFIG_HOME` to the cli, so orca must have its data in `~/.config/orca`.
+
+**tested:** ci runs all tests on linux/amd64, with a fake orca and a fake chat server, and builds linux/arm64. **not tested:** a real orca on linux, the real chat server from linux, and a run under a service manager.
 
 ## how to address the bot
 
@@ -229,7 +241,7 @@ each chat of the bot can post in the channel, for example when a worker is done:
 
 - the running bridge posts the text. the command waits and prints `posted, message ids [...]`, or ends with exit code 1 and says why the text is not posted, or that it can be in the channel.
 - `-config <file>` is necessary when the configuration is not at `~/.config/kali/config.json`. each question tells the bot the full command.
-- the text goes through a local socket in the folder `<state_file>.post`, which only your macos user can open. the path of the socket can have about 100 characters; when it is too long, the log says `kali post does not work`.
+- the text goes through a local socket in the folder `<state_file>.post`, which only your user can open. the path of the socket can have about 100 characters; when it is too long, the log says `kali post does not work`.
 - the text can have `answer_chars` characters. it is split like an answer, and cannot call `@everyone` or `@here`.
 - 4 posts each minute and 30 each hour, for all callers together.
 - a reply to such a post is a clear address.
