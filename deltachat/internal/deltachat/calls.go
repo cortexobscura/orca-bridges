@@ -38,7 +38,8 @@ type Quote struct {
 	Text string `json:"text"`
 }
 
-// Event is one of the two events that the bridge uses.
+// Event is one of the few events that the bridge uses. The other fields are for
+// a message or a reaction.
 type Event struct {
 	Kind      string `json:"kind"`
 	ChatID    uint32 `json:"chatId"`
@@ -51,11 +52,17 @@ type Event struct {
 const (
 	IncomingMsg      = "IncomingMsg"
 	IncomingReaction = "IncomingReaction"
+	// ImapInboxIdle comes when core has read the inbox and waits for more. Before
+	// the first one, a new account loses the mail that arrives: at its first
+	// connection core starts at the end of the inbox. So a new account must not
+	// show an invite link before it, or the handshake can stop for good.
+	ImapInboxIdle = "ImapInboxIdle"
 )
 
 var eventFields = map[string][]string{
 	IncomingMsg:      {"chatId", "msgId"},
 	IncomingReaction: {"chatId", "msgId", "contactId", "reaction"},
+	ImapInboxIdle:    {},
 }
 
 // decode reads a value of core. A required field that is missing or null is an

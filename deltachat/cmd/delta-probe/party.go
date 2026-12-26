@@ -81,6 +81,8 @@ func (p *party) start(ctx context.Context) error {
 	return p.online(ctx)
 }
 
+// online returns when the account has read its inbox. A new account that shows an
+// invite link before that can lose the handshake.
 func (p *party) online(ctx context.Context) error {
 	p.events = make(chan deltachat.Event, 1000)
 	go func(c *deltachat.Client, events chan<- deltachat.Event) {
@@ -99,7 +101,12 @@ func (p *party) online(ctx context.Context) error {
 			}
 		}
 	}(p.Client, p.events)
-	return p.StartIO(ctx, p.account)
+	if err := p.StartIO(ctx, p.account); err != nil {
+		return err
+	}
+	return p.event(ctx, "the first look at the inbox", func(e deltachat.Event) bool {
+		return e.Kind == deltachat.ImapInboxIdle
+	})
 }
 
 func (p *party) stop() {

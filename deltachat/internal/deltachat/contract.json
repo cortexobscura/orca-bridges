@@ -39,6 +39,7 @@
     "MessageData": {"quotedMessageId": "uint32?", "text": "string?"}
   },
   "events": {
+    "ImapInboxIdle": {},
     "IncomingMsg": {"chatId": "uint32", "msgId": "uint32"},
     "IncomingReaction": {"chatId": "uint32", "contactId": "uint32", "msgId": "uint32", "reaction": "string"}
   },
