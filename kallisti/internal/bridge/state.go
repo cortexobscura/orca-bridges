@@ -69,6 +69,9 @@ type state struct {
 	// configuration, MailboxFor, was gone. A new configuration ends its use.
 	Mailbox    string `json:"mailbox,omitempty"`
 	MailboxFor string `json:"mailbox_for,omitempty"`
+	// Own has the ids of the newest messages that this bridge posted, as the
+	// server gave them in its answer to each post.
+	Own []int64 `json:"own_messages,omitempty"`
 }
 
 // sent returns the questions that Orca has and that still need an answer.
@@ -81,6 +84,8 @@ func (s *state) sent() []question {
 }
 
 const stateVersion = 1
+
+const maxOwn = 1000
 
 func loadState(c Config) (state, error) {
 	s := state{Version: stateVersion, Server: c.Server, Channel: c.Channel}
@@ -246,6 +251,14 @@ func (s *state) isHandled(id int64) bool {
 		}
 	}
 	return false
+}
+
+// posted remembers a message of the bridge itself.
+func (s *state) posted(id int64) {
+	s.Own = append(s.Own, id)
+	if len(s.Own) > maxOwn {
+		s.Own = s.Own[len(s.Own)-maxOwn:]
+	}
 }
 
 // asked counts a user's questions since a time.

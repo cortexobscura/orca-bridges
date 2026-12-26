@@ -2,7 +2,7 @@
 
 a go bridge between a kallisti chat user and an orca bot.
 
-an allowed user writes `@kali <question>` in one channel. the bridge gives the question to the bot, and posts the bot's answer as a reply. only the registered user ids in the allowlist can reach the bot.
+an allowed user writes `@kali <question>` or `kali, <question>` in one channel, or replies to a message from `kali`. the bridge gives the question to the bot, and posts the bot's answer as a reply. only the registered user ids in the allowlist can reach the bot.
 
 status: first version. it can run by hand, or start by itself at login. [docs/design.md](docs/design.md) has the reasons, the test results and the security design.
 
@@ -57,7 +57,7 @@ you need go 1.27.5, a running orca, and a kallisti account for the bridge that s
    | `state_file` | where the bridge keeps its state |
    | `mailbox_workspace` | optional: a folder that orca has as a workspace. with it, the bridge makes a new mailbox terminal there when the old one is gone. automatic start needs it. `mailbox_terminal` can then be empty |
 
-   all paths are absolute. other optional fields are `orca_bin` and `limits`; see below.
+   all paths are absolute. other optional fields are `orca_bin`, `direct_address` and `limits`; see below.
 
 5. check it offline. this calls neither orca nor the server:
 
@@ -110,9 +110,32 @@ this uses launchd, the service manager of macos. it runs as you, only while you 
 
 a stop waits for a send to orca that has begun, for a minute at most.
 
-for a new version: `kali stop`, build to the same path, `kali start`. an older version cannot read a state file with the new mailbox fields.
+for a new version: `kali stop`, build to the same path, `kali start`. an older version cannot read a state file with the new mailbox fields or `own_messages`.
 
 the log is `~/Library/Logs/kali/kali.log`. at 1 mib it moves to `kali.log.1`, and three old files stay. the report of a program crash goes to `kali.log.crash`.
+
+## how to address the bot
+
+a message from an allowed user is a question when one of these is true:
+
+1. **mention:** it has `@kali`, not in a quote or in code.
+2. **name:** it starts with `kali`, then a comma or a colon, then a space and more text. one greeting can come first: `hey`, `hi`, `hello`, `ok` or `okay`. quoted lines (`>`) at the start are skipped.
+3. **reply:** it is a reply to a message that this bridge posted, and it has text.
+
+| message | question? |
+|---|---|
+| `kali, what is the status?`, `hey kali: status` | yes |
+| `i asked kali yesterday`, `kali is down`, `status, kali?` | no |
+| `kallisti, status`, `reminderbot, status` | no |
+| `> kali, status`, `"kali, status"`, `` `kali, status` `` | no |
+| a reply to `kali`: `and the other one?` | yes |
+| a reply to `kali`: `@reminderbot what do you think?` | no |
+
+a message that starts with `@` and another name, also after a greeting or quoted lines, is for that account: rules 2 and 3 do not apply.
+
+the name is the `username` of the config. `"direct_address": false` turns rules 2 and 3 off; the default is `true`. the rules only decide if a message is a question. who may ask stays the allowlist.
+
+the bridge knows its newest 1000 posts by id. a reply to a message from before this version, or from before a new state file, needs a mention.
 
 ## what the user sees
 

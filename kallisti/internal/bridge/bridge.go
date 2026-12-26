@@ -410,7 +410,8 @@ func (b *Bridge) catchUp(ctx context.Context, pass func(kallisti.Message)) error
 // anything else happens.
 func (b *Bridge) accept(m kallisti.Message) error {
 	s, now := b.store, time.Now()
-	if why := gate(b.cfg, m); why != "" {
+	text, by, why := gate(b.cfg, s.Own, m)
+	if why != "" {
 		if m.Channel == b.cfg.Channel {
 			b.log.Debug("message dropped", "message", m.ID, "reason", why)
 		}
@@ -424,12 +425,11 @@ func (b *Bridge) accept(m kallisti.Message) error {
 		return nil
 	}
 	if b.dry {
-		b.log.Info("dry run: this message would go to the bot", "message", m.ID, "user", *m.AuthorID, "chars", utf8.RuneCountInString(m.Text))
+		b.log.Info("dry run: this message would go to the bot", "message", m.ID, "user", *m.AuthorID, "by", by, "chars", utf8.RuneCountInString(m.Text))
 		s.Handled = append(s.Handled, handled{Message: m.ID, At: now})
 		return nil
 	}
 
-	text, _ := addressed(m.Text, b.cfg.Username)
 	refusal := ""
 	switch {
 	case text == "":
@@ -457,7 +457,7 @@ func (b *Bridge) accept(m kallisti.Message) error {
 	if err := s.save(); err != nil {
 		return err
 	}
-	b.log.Info("question accepted", "message", m.ID, "user", *m.AuthorID, "chars", utf8.RuneCountInString(text), "waiting", len(s.Queue))
+	b.log.Info("question accepted", "message", m.ID, "user", *m.AuthorID, "by", by, "chars", utf8.RuneCountInString(text), "waiting", len(s.Queue))
 	b.start(func() func() error {
 		err := b.server.React(context.Background(), b.cfg.Channel, m.ID, received)
 		return func() error {
@@ -511,6 +511,7 @@ func (b *Bridge) posted(p post, m kallisti.Message, err error) error {
 	case err == nil:
 		b.postFails = 0
 		s.Outbox = slices.DeleteFunc(s.Outbox, func(o post) bool { return o.Nonce == p.Nonce })
+		s.posted(m.ID)
 		if err = s.save(); err != nil {
 			return err
 		}

@@ -3,8 +3,10 @@ package bridge
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/cortexobscura/kali/internal/kallisti"
 )
@@ -85,9 +87,65 @@ func addressed(text, name string) (string, bool) {
 	return strings.TrimSpace(string(r[:a]) + string(r[b:])), true
 }
 
-// gate returns why a message must not reach the bot, or "". It looks at ids
-// and never at names or roles.
-func gate(c Config, m kallisti.Message) string {
+var greeting = regexp.MustCompile(`(?i)^(hey|hi|hello|ok|okay),?[ \t]+`)
+
+// opening returns text from the point where it can name the one it speaks to:
+// after blockquote lines at the start, and after one greeting.
+func opening(text string) string {
+	text = strings.TrimSpace(text)
+	for strings.HasPrefix(text, ">") {
+		_, text, _ = strings.Cut(text, "\n")
+		text = strings.TrimSpace(text)
+	}
+	return text[len(greeting.FindString(text)):]
+}
+
+// startsWithName reports whether open starts with name, then a comma or a
+// colon, then a space and more text.
+func startsWithName(open, name string) bool {
+	r, n := []rune(open), utf8.RuneCountInString(name)
+	return len(r) > n+2 && strings.EqualFold(string(r[:n]), name) &&
+		(r[n] == ',' || r[n] == ':') && unicode.IsSpace(r[n+1])
+}
+
+// direct returns how a message with no mention of the bridge speaks to it:
+// "reply", "name", or "" when it does not. own has the ids of the bridge's
+// messages. The author name in the reply preview is no evidence and is not
+// read.
+func direct(m kallisti.Message, name string, own []int64) string {
+	open := opening(m.Text)
+	if r := []rune(open); len(r) > 1 && r[0] == '@' && !unicode.IsSpace(r[1]) {
+		return "" // for another account
+	}
+	switch {
+	case startsWithName(open, name):
+		return "name"
+	case m.Reply != nil && slices.Contains(own, m.Reply.ID) && strings.TrimSpace(m.Text) != "":
+		return "reply"
+	}
+	return ""
+}
+
+// gate returns the question in a message and how the message speaks to the
+// bridge, or why it must not reach the bot. Who may ask depends on ids only,
+// never on names or roles.
+func gate(c Config, own []int64, m kallisti.Message) (text, by, why string) {
+	if why = refuse(c, m); why != "" {
+		return "", "", why
+	}
+	if text, ok := addressed(m.Text, c.Username); ok {
+		return text, "mention", ""
+	}
+	if c.Direct {
+		if by = direct(m, c.Username, own); by != "" {
+			return strings.TrimSpace(m.Text), by, ""
+		}
+	}
+	return "", "", "not addressed"
+}
+
+// refuse returns why nothing in a message can count, or "".
+func refuse(c Config, m kallisti.Message) string {
 	switch {
 	case m.Channel != c.Channel || m.ID <= 0:
 		return "other channel"
@@ -102,9 +160,6 @@ func gate(c Config, m kallisti.Message) string {
 		return "posted by a program"
 	case m.Edited != 0:
 		return "edited"
-	}
-	if _, ok := addressed(m.Text, c.Username); !ok {
-		return "no mention"
 	}
 	return ""
 }

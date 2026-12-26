@@ -35,7 +35,9 @@ type Config struct {
 	Workspace string `json:"mailbox_workspace"`
 	StateFile string `json:"state_file"`
 	OrcaBin   string `json:"orca_bin"`
-	Limits    Limits `json:"limits"`
+	// Direct also takes a reply to the bridge, and its name, as an address.
+	Direct bool   `json:"direct_address"`
+	Limits Limits `json:"limits"`
 }
 
 // Limits bound what chat users can cause.
@@ -56,6 +58,7 @@ func defaults() Config {
 	return Config{
 		Chat:    orca.NewChat,
 		OrcaBin: orca.DefaultBin,
+		Direct:  true,
 		Limits: Limits{
 			QuestionChars: kallisti.MaxText, PerMinute: 6, PerHour: 60, Queue: 4,
 			AnswerSeconds: 600, AnswerChars: 6000, MissedSeconds: 600,

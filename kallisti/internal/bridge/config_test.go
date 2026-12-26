@@ -40,6 +40,12 @@ func TestConfig(t *testing.T) {
 	if err = load(func(m map[string]any) { delete(m, "limits"); delete(m, "chat_id") }); err != nil {
 		t.Fatalf("refused a good config: %v", err)
 	}
+	for text, want := range map[string]bool{`{}`: true, `{"direct_address":true}`: true, `{"direct_address":false}`: false} {
+		c := defaults()
+		if err = decodeStrict([]byte(text), &c); err != nil || c.Direct != want {
+			t.Errorf("%s: direct_address is %v, %v", text, c.Direct, err)
+		}
+	}
 	if _, err = os.Stat(w.cfg.StateFile); !os.IsNotExist(err) {
 		t.Error("the offline check made a state file")
 	}
