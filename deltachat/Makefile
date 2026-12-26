@@ -6,10 +6,10 @@ check: build test lint gosec vuln contract
 # output is thrown away.
 build:
 	go build ./...
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/delta-probe
-	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/delta-probe
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/delta-probe
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/delta-probe
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/kali-delta
+	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/kali-delta
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/kali-delta
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/kali-delta
 
 # the tests of a package need some seconds. a hang must fail early, with the
 # stacks that go prints at its own limit and not at the limit of the ci job.
@@ -32,7 +32,7 @@ vuln:
 contract:
 	CORE="$$(go run ./cmd/delta-probe fetch -dir bin)" go test -tags core -count=1 -timeout 2m -run '^TestCore' ./internal/deltachat
 
-# makes three test accounts on cm.dctui.me and sends about 25 messages.
+# makes three test accounts on $TEST_RELAY, or cm.dctui.me, and sends about 25 messages.
 live:
 	go run ./cmd/delta-probe live
 
