@@ -136,14 +136,15 @@ func TestAnswerFor(t *testing.T) {
 	if !AnswerFor(good, "msg_1", testChat) {
 		t.Fatal("refused the answer")
 	}
-	otherThread, otherSender, run, noThread, cleared, otherRequest := good, good, good, good, good, good
+	otherThread, otherSender, run, noThread, cleared, otherRequest, null := good, good, good, good, good, good, good
 	cleared.Payload = ""
 	otherRequest.Payload = `{"requestId":"msg_9","botAnswer":{}}`
+	null.Payload = `{"requestId":"msg_1","botAnswer": null}`
 	run.From = "run:run_1"
 	otherThread.ThreadID = "msg_9"
 	otherSender.From = "orca_session_id:" + homeChat
 	noThread.ThreadID = ""
-	for _, m := range []Message{otherThread, otherSender, run, noThread, cleared, otherRequest} {
+	for _, m := range []Message{otherThread, otherSender, run, noThread, cleared, otherRequest, null} {
 		if AnswerFor(m, "msg_1", testChat) {
 			t.Errorf("accepted %+v", m)
 		}

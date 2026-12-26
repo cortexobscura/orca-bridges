@@ -245,7 +245,7 @@ func AnswerFor(m Message, question, chat string) bool {
 		Answer  json.RawMessage `json:"botAnswer"`
 	}
 	return fromChat(m, question, chat) && json.Unmarshal([]byte(m.Payload), &p) == nil &&
-		p.Request == question && len(p.Answer) > 0
+		p.Request == question && len(p.Answer) > 0 && string(p.Answer) != "null"
 }
 
 func fromChat(m Message, question, chat string) bool {
