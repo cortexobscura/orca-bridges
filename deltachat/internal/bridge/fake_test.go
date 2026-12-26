@@ -33,6 +33,8 @@ type world struct {
 	emoji map[uint32]string
 	// broken has the errors of Message, by id.
 	broken map[uint32]error
+	// values are the config keys that run compares.
+	values map[string]string
 	// hang names a method that gives no answer.
 	hang string
 	// calls has the names of all calls. at runs at both sides of each one.
@@ -158,6 +160,20 @@ func (f *fakeCore) React(ctx context.Context, _, id uint32, emoji string) error 
 	return err
 }
 
+func (f *fakeCore) Config(_ context.Context, _ uint32, key string) (string, error) {
+	f.db.mu.Lock()
+	defer f.db.mu.Unlock()
+	return f.db.values[key], f.err("Config")
+}
+
+func (f *fakeCore) UnsetConfig(_ context.Context, _ uint32, key string) error {
+	f.db.mu.Lock()
+	defer f.db.mu.Unlock()
+	f.db.config = append(f.db.config, key)
+	delete(f.db.values, key)
+	return f.err("UnsetConfig")
+}
+
 func (f *fakeCore) MaybeNetwork(ctx context.Context) error { return f.enter(ctx, "MaybeNetwork") }
 
 // add puts a message at the end of the chat. The caller has the mutex.
@@ -259,6 +275,7 @@ func paired(t *testing.T) *fixture {
 	x.config.Bot, x.config.Workspace, x.config.OrcaBin = botID, workspace, "/bin/false"
 	d := x.db
 	d.seen, d.emoji, d.broken = map[uint32]bool{}, map[uint32]string{}, map[uint32]error{}
+	d.config = nil
 	d.last = 19
 	d.add(deltachat.Message{ChatID: 111, FromID: 11, Text: "the code"})
 	x.edit(t, func(s *state) {

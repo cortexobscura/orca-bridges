@@ -71,6 +71,7 @@ type Bridge struct {
 	connecting                 bool
 	connectAfter               time.Time
 	connectFails               int
+	profiled                   bool // the name, the picture and the bio were compared
 	lastTick                   time.Time
 	looking, giving, stranging bool
 
@@ -216,9 +217,15 @@ func (b *Bridge) launch(ctx context.Context) {
 // connect starts core, checks that the owner is the same one, and goes online.
 func (b *Bridge) connect(ctx context.Context) {
 	b.connecting = true
-	owner := *b.state.Owner
+	owner, profiled, pic := *b.state.Owner, b.profiled, b.state.Avatar
 	b.start(func() func() error {
-		c, account, events, err := b.folder.connect(ctx, owner)
+		var notes []string
+		c, account, events, err := b.folder.connect(ctx, owner, func(c Core, account uint32) (err error) {
+			if !profiled {
+				pic, notes, err = b.folder.profile(ctx, c, account, pic)
+			}
+			return err
+		})
 		return func() error {
 			b.connecting = false
 			if errors.As(err, new(Stop)) {
@@ -233,12 +240,21 @@ func (b *Bridge) connect(ctx context.Context) {
 			b.inbox.after, b.inbox.compare, b.inbox.misses = now, true, 0
 			b.outbox.after, b.outbox.kept, b.outbox.again, b.outbox.ready = now, map[uint32]bool{}, nil, false
 			b.log.Info("core runs")
+			for _, note := range notes {
+				b.log.Warn(note)
+			}
+			if b.profiled = true; pic != b.state.Avatar {
+				b.state.Avatar = pic
+				b.log.Info("the picture of the account was compared", "set", pic != nil && !pic.Refused)
+				return b.commit()
+			}
 			return nil
 		}
 	})
 }
 
-func (f *Folder) connect(ctx context.Context, owner Owner) (Core, uint32, <-chan deltachat.Event, error) {
+// connect starts core for the owner. ready runs before core goes online.
+func (f *Folder) connect(ctx context.Context, owner Owner, ready func(Core, uint32) error) (Core, uint32, <-chan deltachat.Event, error) {
 	c, account, configured, err := f.open(ctx)
 	if err != nil {
 		return nil, 0, nil, err
@@ -248,6 +264,9 @@ func (f *Folder) connect(ctx context.Context, owner Owner) (Core, uint32, <-chan
 		err = Stop{errNoAccount}
 	} else if err = owner.Check(ctx, c, account); errors.Is(err, errOtherOwner) {
 		err = Stop{fmt.Errorf("%w: run kali-delta pair", err)}
+	}
+	if err == nil {
+		err = ready(c, account)
 	}
 	if err == nil {
 		events = Listen(ctx, c, account)

@@ -680,7 +680,7 @@ func TestStopsForTheOperator(t *testing.T) {
 
 func TestAdopt(t *testing.T) {
 	t.Parallel()
-	old := state{Queue: []message{{ID: 30, Text: "x"}}, Handled: []handled{{30, 1}, {50, 1}}, Outbox: []item{{Text: "secret"}}}
+	old := state{Queue: []message{{ID: 30, Text: "x"}}, Handled: []handled{{30, 1}, {50, 1}}, Outbox: []item{{Text: "secret"}}, Avatar: &avatar{Copy: "a.gif"}}
 	o := Owner{Contact: 11, Chat: 111, Floor: 20, Fingerprints: [2]string{"BOT", "KEY11"}}
 	old.Owner = &o
 	same, other := old, old
@@ -694,7 +694,7 @@ func TestAdopt(t *testing.T) {
 	next := again
 	next.Contact, next.Chat, next.Fingerprints = 12, 112, [2]string{"BOT", "KEY12"}
 	other.adopt(next)
-	if len(other.Queue)+len(other.Outbox)+len(other.Handled) != 0 || other.Floor != 40 || *other.Owner != next {
+	if len(other.Queue)+len(other.Outbox)+len(other.Handled) != 0 || other.Floor != 40 || *other.Owner != next || other.Avatar != old.Avatar {
 		t.Errorf("another owner: %+v", other)
 	}
 }

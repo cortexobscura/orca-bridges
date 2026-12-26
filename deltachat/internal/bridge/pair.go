@@ -35,6 +35,8 @@ type Core interface {
 	AddAccount(ctx context.Context) (uint32, error)
 	IsConfigured(ctx context.Context, account uint32) (bool, error)
 	SetConfig(ctx context.Context, account uint32, key, value string) error
+	UnsetConfig(ctx context.Context, account uint32, key string) error
+	Config(ctx context.Context, account uint32, key string) (string, error)
 	AddTransport(ctx context.Context, account uint32, link string) error
 	StartIO(ctx context.Context, account uint32) error
 	Events(ctx context.Context, account uint32) ([]deltachat.Event, error)

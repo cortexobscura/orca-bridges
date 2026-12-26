@@ -21,6 +21,10 @@ import (
 type Config struct {
 	Relay       string `json:"relay"`        // the host name of a chatmail relay
 	DisplayName string `json:"display_name"` // what the owner sees as the name of the bot
+	// Avatar is a PNG, JPEG or GIF file, also relative to the data folder. Without
+	// one the account has no picture, and without a bio no text.
+	Avatar string `json:"avatar"`
+	Bio    string `json:"bio"`
 	// Only run needs the rest.
 	Bot string `json:"bot_id"`
 	// Chat is the chat of the bot, or "new" for one of the bridge's own.
@@ -32,6 +36,11 @@ type Config struct {
 	Workspace string `json:"mailbox_workspace"`
 	OrcaBin   string `json:"orca_bin"`
 }
+
+const (
+	maxBio      = 500
+	maxBioLines = 10
+)
 
 func readLimited(path string, limit int64) ([]byte, error) {
 	f, err := os.Open(path) // #nosec G304 -- a fixed name in the folder of the operator
@@ -124,6 +133,10 @@ func (c Config) validate() error {
 	if n := utf8.RuneCountInString(c.DisplayName); n == 0 || n > 64 || strings.TrimSpace(c.DisplayName) != c.DisplayName ||
 		strings.ContainsFunc(c.DisplayName, func(r rune) bool { return !unicode.IsPrint(r) }) {
 		return errors.New(`config.json: "display_name" must be the name of the bot in Delta Chat, one line with at most 64 characters`)
+	}
+	if n := utf8.RuneCountInString(c.Bio); n > maxBio || strings.Count(c.Bio, "\n") >= maxBioLines || strings.TrimSpace(c.Bio) != c.Bio ||
+		strings.ContainsFunc(c.Bio, func(r rune) bool { return r != '\n' && r != '\u200d' && !unicode.IsPrint(r) }) {
+		return fmt.Errorf(`config.json: "bio" must be a text with at most %d characters and %d lines. a new line is \n`, maxBio, maxBioLines)
 	}
 	if c.Bot != "" && !orca.ValidID(c.Bot) {
 		return errors.New(`config.json: "bot_id" must be the id of the Orca bot, without "bot:"`)

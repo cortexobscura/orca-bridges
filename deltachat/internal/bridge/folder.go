@@ -105,7 +105,7 @@ func (f *Folder) Setup(ctx context.Context, out io.Writer) error {
 	}
 	defer c.Stop()
 	if configured {
-		_, err = fmt.Fprintln(out, "the account is there already. nothing was changed. a new relay or display name in config.json has no effect on it.")
+		_, err = fmt.Fprintln(out, "the account is there already. nothing was changed. a new relay in config.json has no effect on it. run takes a new name, avatar and bio.")
 		return err
 	}
 	if account == 0 {
@@ -221,6 +221,13 @@ func (f *Folder) Status(ctx context.Context, out io.Writer) (ready bool, err err
 	}
 	say("relay", "%s", f.config.Relay)
 	say("name", "%s", f.config.DisplayName)
+	if pic, problem := f.readAvatar(); problem != "" {
+		say("avatar", "%s", problem)
+	} else if pic.digest == "" {
+		say("avatar", "none")
+	} else {
+		say("avatar", "the file is good")
+	}
 	if what := f.config.missing(); what != "" {
 		say("orca", "not ready for run: %s", what)
 	} else {
@@ -229,6 +236,9 @@ func (f *Folder) Status(ctx context.Context, out io.Writer) (ready bool, err err
 	s, stateErr := f.loadState()
 	if stateErr != nil {
 		return false, stateErr
+	}
+	if s.Avatar != nil && s.Avatar.Refused {
+		say("avatar", "core refused the file at the last start of run")
 	}
 	if s.Owner != nil {
 		say("waiting", "%d for the bot, %d for the owner", len(s.Queue), len(s.Outbox))

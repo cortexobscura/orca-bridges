@@ -42,6 +42,8 @@ type state struct {
 	// configuration, MailboxFor, was gone. A new configuration ends its use.
 	Mailbox    string `json:"mailbox,omitempty"`
 	MailboxFor string `json:"mailbox_for,omitempty"`
+	// Avatar is the picture that core has now.
+	Avatar *avatar `json:"avatar,omitempty"`
 	// For the status: the last message of the owner, the last one of the bridge
 	// that the relay took, and how many it never took.
 	LastMessage  time.Time `json:"last_message,omitzero"`
@@ -229,7 +231,7 @@ func (s *state) settle(id string) {
 // before. The same one keeps what waits, and the code message is the new floor.
 func (s *state) adopt(o Owner) {
 	if s.Owner == nil || s.Owner.Contact != o.Contact || s.Owner.Chat != o.Chat || s.Owner.Fingerprints != o.Fingerprints {
-		*s = state{}
+		*s = state{Avatar: s.Avatar} // it belongs to the account
 	}
 	s.Owner, s.Floor = &o, o.Floor
 	s.Handled = slices.DeleteFunc(s.Handled, func(h handled) bool { return h.ID <= o.Floor })

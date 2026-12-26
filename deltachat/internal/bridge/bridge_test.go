@@ -65,8 +65,19 @@ func (f *fakeCore) AddAccount(context.Context) (uint32, error) {
 func (f *fakeCore) IsConfigured(context.Context, uint32) (bool, error) { return f.db.configured, nil }
 
 func (f *fakeCore) SetConfig(_ context.Context, _ uint32, key, value string) error {
+	f.db.mu.Lock()
+	defer f.db.mu.Unlock()
 	f.db.config = append(f.db.config, key+"="+value)
-	return f.err("SetConfig")
+	if err := f.err("SetConfig"); err != nil {
+		return err
+	}
+	if f.db.values == nil {
+		f.db.values = map[string]string{}
+	}
+	if f.db.values[key] = value; key == "selfavatar" {
+		f.db.values[key] = "/blobs/copy-of-" + filepath.Base(value)
+	}
+	return nil
 }
 
 func (f *fakeCore) AddTransport(_ context.Context, _ uint32, link string) error {
@@ -551,16 +562,20 @@ func TestOpenRefuses(t *testing.T) {
 	}
 	x := newFixture(t)
 	for content, want := range map[string]string{
-		`{"display_name": "x"}`:                                              `"relay" must be`,
-		`{"relay": "", "display_name": "x"}`:                                 `"relay" must be`,
-		`{"relay": "https://a.example.org", "display_name": "x"}`:            `"relay" must be`,
-		`{"relay": "a.example.org/x?y", "display_name": "x"}`:                `"relay" must be`,
-		`{"relay": "a.example.org"}`:                                         `"display_name" must be`,
-		`{"relay": "a.example.org", "display_name": "x\ny"}`:                 `"display_name" must be`,
-		`{"relay": "a.example.org", "display_name": "x", "bot_id": "bot:1"}`: `"bot_id" must be`,
-		`{"relay": "a.example.org", "display_name": "x", "relais": ""}`:      "unknown field",
-		`{"relay": "a.example.org", "Relay": "b.example.org"}`:               "more than one time",
-		`{"relay": "a.example.org", "display_name": "x"} {}`:                 "text after",
+		`{"display_name": "x"}`:                                                                        `"relay" must be`,
+		`{"relay": "", "display_name": "x"}`:                                                           `"relay" must be`,
+		`{"relay": "https://a.example.org", "display_name": "x"}`:                                      `"relay" must be`,
+		`{"relay": "a.example.org/x?y", "display_name": "x"}`:                                          `"relay" must be`,
+		`{"relay": "a.example.org"}`:                                                                   `"display_name" must be`,
+		`{"relay": "a.example.org", "display_name": "x\ny"}`:                                           `"display_name" must be`,
+		`{"relay": "a.example.org", "display_name": "x", "bot_id": "bot:1"}`:                           `"bot_id" must be`,
+		`{"relay": "a.example.org", "display_name": "x", "bio": " x"}`:                                 `"bio" must be`,
+		`{"relay": "a.example.org", "display_name": "x", "bio": "a\tb"}`:                               `"bio" must be`,
+		`{"relay": "a.example.org", "display_name": "x", "bio": "` + strings.Repeat("ü", 501) + `"}`:   `"bio" must be`,
+		`{"relay": "a.example.org", "display_name": "x", "bio": "a` + strings.Repeat(`\n`, 10) + `b"}`: `"bio" must be`,
+		`{"relay": "a.example.org", "display_name": "x", "relais": ""}`:                                "unknown field",
+		`{"relay": "a.example.org", "Relay": "b.example.org"}`:                                         "more than one time",
+		`{"relay": "a.example.org", "display_name": "x"} {}`:                                           "text after",
 	} {
 		if err := os.WriteFile(filepath.Join(x.dir, "config.json"), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
@@ -569,7 +584,7 @@ func TestOpenRefuses(t *testing.T) {
 			t.Errorf("%s: got %v", content, err)
 		}
 	}
-	good := map[string]string{"relay": "a.example.org", "display_name": "Ünser bot", "bot_id": "01234567-89ab-cdef-0123-456789abcdef"}
+	good := map[string]string{"relay": "a.example.org", "display_name": "𝚝𝚎𝚜𝚝", "bio": "erste zeile ü\n\n👨\u200d👩 𝚣𝚠𝚎𝚒", "avatar": "a.gif", "bot_id": "01234567-89ab-cdef-0123-456789abcdef"}
 	b, err := json.Marshal(good)
 	if err == nil {
 		err = os.WriteFile(filepath.Join(x.dir, "config.json"), b, 0o600)
