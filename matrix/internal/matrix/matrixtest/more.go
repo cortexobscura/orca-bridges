@@ -460,7 +460,7 @@ func (e Env) lostUpload(ctx context.Context, owner *party, end string, reopen bo
 			return err
 		}
 	}
-	if err = b.Setup(ctx, ""); err != nil {
+	if err = b.setup(ctx, ""); err != nil {
 		return named("setup again", err)
 	}
 	// what the second setup found out must be on the disk.

@@ -128,7 +128,7 @@ func (e Env) newBot(ctx context.Context, owner *party, homeserver string) (*bot,
 	if b.dir, err = os.MkdirTemp("", "matrix-proof-"); err != nil {
 		return nil, err
 	}
-	err = matrix.SaveLogin(b.dir, matrix.Login{Homeserver: homeserver, User: account.UserID.String(),
+	err = matrix.SaveLogin(ctx, b.dir, matrix.Login{Homeserver: homeserver, User: account.UserID.String(),
 		Device: account.DeviceID.String(), Token: account.AccessToken})
 	if err != nil {
 		return b, err
@@ -136,7 +136,12 @@ func (e Env) newBot(ctx context.Context, owner *party, homeserver string) (*bot,
 	if err = b.open(ctx, owner); err != nil {
 		return b, err
 	}
-	return b, b.Setup(ctx, "")
+	return b, b.setup(ctx, "")
+}
+
+func (b *bot) setup(ctx context.Context, password string) error {
+	_, err := b.Setup(ctx, matrix.Known(password))
+	return err
 }
 
 func (b *bot) open(ctx context.Context, owner *party) (err error) {
@@ -995,19 +1000,19 @@ func (e Env) logIn(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err = matrix.LogIn(ctx, dir, e.URL, account.UserID.String(), "wrong"); err == nil {
+	if err = matrix.LogIn(ctx, dir, e.URL, account.UserID.String(), matrix.Known("wrong"), matrix.Options{}); err == nil {
 		return errors.New("a wrong password logs in")
 	}
-	if err = matrix.LogIn(ctx, dir, e.URL, account.UserID.String(), account.password); err != nil {
+	if err = matrix.LogIn(ctx, dir, e.URL, account.UserID.String(), matrix.Known(account.password), matrix.Options{}); err != nil {
 		return err
 	}
-	if err = matrix.LogIn(ctx, dir, e.URL, account.UserID.String(), account.password); !errors.Is(err, matrix.ErrLoggedIn) {
+	if err = matrix.LogIn(ctx, dir, e.URL, account.UserID.String(), matrix.Known(account.password), matrix.Options{}); !errors.Is(err, matrix.ErrLoggedIn) {
 		return fmt.Errorf("a second login: %w", orNil(err))
 	}
 	if err = b.open(ctx, owner); err != nil {
 		return err
 	}
-	if err = b.Setup(ctx, account.password); err != nil {
+	if err = b.setup(ctx, account.password); err != nil {
 		return err
 	}
 	key := b.MasterKey()
@@ -1015,7 +1020,7 @@ func (e Env) logIn(ctx context.Context) error {
 	if err = b.open(ctx, owner); err != nil {
 		return err
 	}
-	if err = b.Setup(ctx, ""); err != nil {
+	if err = b.setup(ctx, ""); err != nil {
 		return named("setup again", err)
 	}
 	if key == "" || b.MasterKey() != key {
@@ -1051,16 +1056,16 @@ func (e Env) newFolder(ctx context.Context) error {
 	if again.dir, err = os.MkdirTemp("", "matrix-proof-"); err != nil {
 		return err
 	}
-	if err = matrix.LogIn(ctx, again.dir, e.URL, b.user.String(), b.password); err != nil {
+	if err = matrix.LogIn(ctx, again.dir, e.URL, b.user.String(), matrix.Known(b.password), matrix.Options{}); err != nil {
 		return err
 	}
 	if err = again.open(ctx, owner); err != nil {
 		return err
 	}
-	if err = again.Setup(ctx, "wrong"); err == nil {
+	if err = again.setup(ctx, "wrong"); err == nil {
 		return errors.New("a wrong password replaces the identity of the bot")
 	}
-	if err = again.Setup(ctx, b.password); err != nil {
+	if err = again.setup(ctx, b.password); err != nil {
 		return err
 	}
 	if again.MasterKey() == b.MasterKey() {

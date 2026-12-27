@@ -21,7 +21,7 @@ func openTest(t *testing.T, homeserver string) *Client {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveLogin(dir, Login{Homeserver: homeserver, User: "@bot:example.org", Device: "ONE", Token: "token"}); err != nil {
+	if err := SaveLogin(t.Context(), dir, Login{Homeserver: homeserver, User: "@bot:example.org", Device: "ONE", Token: "token"}); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Open(t.Context(), dir, Options{Owner: "@owner:example.org"})

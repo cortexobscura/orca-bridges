@@ -7,7 +7,6 @@ package matrix
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -29,7 +28,6 @@ import (
 	"maunium.net/go/mautrix/sqlstatestore"
 
 	"github.com/cortexobscura/orca-bridges/core/statefile"
-	"github.com/cortexobscura/orca-bridges/core/strict"
 )
 
 const (
@@ -39,24 +37,19 @@ const (
 	deviceName = "orca bridge"
 )
 
-// Login is what the bot needs to be the same device again. All of it is secret
-// but the first three.
-type Login struct {
-	Homeserver string `json:"homeserver"`
-	User       string `json:"user"`
-	Device     string `json:"device"`
-	Token      string `json:"token"`
-	// Pickle encrypts the private parts of the key store. It lies next to the
-	// store, so it is no protection on this computer.
-	Pickle []byte `json:"pickle"`
-}
-
 // Options are the settings of a Client that are not in its folder.
 type Options struct {
 	// Owner is the Matrix ID that may pair, and later write.
 	Owner string
 	// Step is called after each save, with its name. A test ends the process there.
 	Step func(name string)
+}
+
+func (o Options) step() func(string) {
+	if o.Step == nil {
+		return func(string) {}
+	}
+	return o.Step
 }
 
 // Client is the bot on its homeserver. One goroutine at a time may use it.
@@ -66,6 +59,7 @@ type Options struct {
 // short timeout for one Send or Next would need a new Open each time.
 type Client struct {
 	login   Login
+	dir     string
 	owner   id.UserID
 	step    func(string)
 	http    *mautrix.Client
@@ -85,46 +79,10 @@ type Client struct {
 	wedged     []wedged
 }
 
-// ErrLoggedIn says that the folder has a login already.
-var ErrLoggedIn = errors.New("this folder has a login already")
-
-// LogIn makes a new device of the bot account and saves it in the folder. The
-// password is not saved. A folder that has a key store and no login is refused:
-// a new store must never get an old device, nor the other way around.
-func LogIn(ctx context.Context, dir, homeserver, user, password string) error {
-	for _, name := range []string{loginFile, cryptoFile} {
-		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
-			return fmt.Errorf("%w: %s", ErrLoggedIn, name)
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-	}
-	client, err := newHTTP(homeserver)
-	if err != nil {
-		return err
-	}
-	got, err := client.Login(ctx, &mautrix.ReqLogin{
-		Type:                     mautrix.AuthTypePassword,
-		Identifier:               mautrix.UserIdentifier{Type: mautrix.IdentifierTypeUser, User: user},
-		Password:                 password,
-		InitialDeviceDisplayName: deviceName,
-	})
-	if err != nil {
-		return fmt.Errorf("log in: %w", err)
-	}
-	if got == nil || got.UserID.String() != user {
-		return errors.New("log in: the homeserver answered for another user")
-	}
-	return SaveLogin(dir, Login{Homeserver: homeserver, User: user, Device: got.DeviceID.String(), Token: got.AccessToken})
-}
-
-// SaveLogin writes the login of a new device, with a new pickle key.
-func SaveLogin(dir string, l Login) error {
-	l.Pickle = make([]byte, 32)
-	if _, err := rand.Read(l.Pickle); err != nil {
-		return err
-	}
-	return statefile.Writer{Sync: (*os.File).Sync}.Save(filepath.Join(dir, loginFile), l)
+// CheckAddress says what is wrong with the address of a homeserver.
+func CheckAddress(homeserver string) error {
+	_, err := newHTTP(homeserver)
+	return err
 }
 
 func newHTTP(homeserver string) (*mautrix.Client, error) {
@@ -141,7 +99,23 @@ func newHTTP(homeserver string) (*mautrix.Client, error) {
 
 // Open opens the folder of a bot. It makes no request. Only one Client can have
 // the folder at a time.
-func Open(ctx context.Context, dir string, o Options) (_ *Client, err error) {
+func Open(ctx context.Context, dir string, o Options) (*Client, error) {
+	lock, err := lockFolder(dir)
+	if err != nil {
+		return nil, err
+	}
+	l, found, err := readLogin(dir)
+	if err == nil && (!found || l.Token == "") {
+		err = ErrNoLogin
+	}
+	if err != nil {
+		statefile.Release(lock)
+		return nil, err
+	}
+	return open(ctx, dir, l, lock, o)
+}
+
+func lockFolder(dir string) (*os.File, error) {
 	info, err := os.Stat(dir)
 	if err != nil {
 		return nil, err
@@ -149,34 +123,31 @@ func Open(ctx context.Context, dir string, o Options) (_ *Client, err error) {
 	if info.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("others can open the folder %s: run chmod 700 on it", dir)
 	}
-	c := &Client{owner: id.UserID(o.Owner), step: o.Step, denied: map[id.SenderKey]time.Time{}}
-	if c.step == nil {
-		c.step = func(string) {}
+	lock, err := openPrivate(filepath.Join(dir, lockFile))
+	if err != nil {
+		return nil, err
 	}
+	if err = statefile.Lock(lock, statefile.IsHeld); err != nil {
+		_ = lock.Close()
+		return nil, fmt.Errorf("another program uses this folder: %w", err)
+	}
+	return lock, nil
+}
+
+// open takes over the lock.
+func open(ctx context.Context, dir string, l Login, lock *os.File, o Options) (_ *Client, err error) {
+	c := &Client{login: l, dir: dir, owner: id.UserID(o.Owner), step: o.step(), lock: lock, denied: map[id.SenderKey]time.Time{}}
 	defer func() {
 		if err != nil {
 			c.Close()
 		}
 	}()
-	if c.lock, err = openPrivate(filepath.Join(dir, lockFile)); err != nil {
-		return nil, err
-	}
-	if err = statefile.Lock(c.lock, statefile.IsHeld); err != nil {
-		return nil, fmt.Errorf("another program uses this folder: %w", err)
-	}
-	b, err := strict.ReadFile(filepath.Join(dir, loginFile), loginFile, 1<<16)
-	if err != nil {
-		return nil, err
-	}
-	if err = json.Unmarshal(b, &c.login); err != nil {
-		return nil, fmt.Errorf("%s is damaged", loginFile) // the error could have the token
-	}
-	if c.http, err = newHTTP(c.login.Homeserver); err != nil {
+	if c.http, err = newHTTP(l.Homeserver); err != nil {
 		return nil, err
 	}
 	c.http.Client.Transport = guard{c}
-	c.http.UserID, c.http.DeviceID = id.UserID(c.login.User), id.DeviceID(c.login.Device)
-	c.http.AccessToken = c.login.Token
+	c.http.UserID, c.http.DeviceID = id.UserID(l.User), id.DeviceID(l.Device)
+	c.http.AccessToken = l.Token
 	if err = c.openStore(ctx, filepath.Join(dir, cryptoFile)); err != nil {
 		return nil, fmt.Errorf("open %s: %w", cryptoFile, err)
 	}
@@ -203,6 +174,9 @@ func openPrivate(path string) (*os.File, error) {
 }
 
 func (c *Client) openStore(ctx context.Context, path string) error {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) && c.login.Token != "" {
+		return ErrLostStore
+	}
 	// sqlite gives its other files the mode of this one.
 	f, err := openPrivate(path)
 	if err != nil {
@@ -233,15 +207,17 @@ func (c *Client) openStore(ctx context.Context, path string) error {
 	if err = c.store.DB.Upgrade(ctx); err != nil {
 		return err
 	}
-	for _, table := range []string{removedTable, noDeviceTable} {
+	for _, table := range []string{removedTable, noDeviceTable, provedTable} {
 		if _, err = c.db.Exec(ctx, table); err != nil {
 			return err
 		}
 	}
+	// the account is saved before the login, see LogIn. so a login with no
+	// account, or with one of another device, has lost its store.
 	if known, err := c.store.FindDeviceID(ctx); err != nil {
 		return err
-	} else if known != "" && known != c.http.DeviceID {
-		return errors.New("the keys belong to another device than the login")
+	} else if known != c.http.DeviceID && (known != "" || c.login.Token != "") {
+		return ErrLostStore
 	}
 	c.http.StateStore = c.state
 
@@ -305,81 +281,130 @@ func (c *Client) loadCrossSigning(ctx context.Context) error {
 
 // Setup makes the keys of the bot, gives the public ones to the homeserver, and
 // signs the device of the bot with them. A second run changes nothing, and goes
-// on after a stop halfway. The password is needed only to replace the
-// cross-signing keys of an older device.
-func (c *Client) Setup(ctx context.Context, password string) error {
-	if err := c.check(); err != nil {
-		return err
+// on after a stop halfway. It asks for the password only to replace the
+// cross-signing keys of an older device. changed says that it did something.
+func (c *Client) Setup(ctx context.Context, password Password) (changed bool, err error) {
+	if err = c.check(); err != nil {
+		return false, err
 	}
 	own, err := c.queryOwn(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
+	account := c.mach.GetAccount()
 	device, known := own.DeviceKeys[c.http.UserID][c.http.DeviceID]
 	switch {
-	case !known && c.mach.GetAccount().Shared:
-		return errors.New("the homeserver has lost the keys of this device")
 	case known && device.Keys.GetEd25519(c.http.DeviceID) != c.mach.OwnIdentity().SigningKey:
-		return errors.New("the homeserver has other keys for this device")
-	case known && !c.mach.GetAccount().Shared:
+		return false, errors.New("the homeserver has other keys for this device")
+	case known && !account.Shared:
 		// the keys arrived, but the answer to that did not, or the process ended
 		// before it was saved. the private parts were saved before the upload.
-		account := c.mach.GetAccount()
 		account.Internal.MarkKeysAsPublished()
 		account.Shared = true
 		if err = c.store.PutAccount(ctx, account); err != nil {
-			return errors.Join(c.check(), err)
+			return true, errors.Join(c.check(), err)
 		}
+		changed = true
 	case !known:
+		// also when the device was logged out and has a new login: the homeserver
+		// forgets the keys of a device with it. they are the same ones again.
+		account.Shared = false
 		if err = c.mach.ShareKeys(ctx, 0); err != nil {
-			return fmt.Errorf("upload the keys of the device: %w", err)
+			return true, fmt.Errorf("upload the keys of the device: %w", err)
 		}
+		changed = true
 	}
+	c.step("device keys")
 	text, err := c.store.GetSecret(ctx, seedsName)
 	if err != nil {
-		return err
+		return changed, err
 	}
 	if text == "" {
 		// saved before the upload, so that a stop between the two loses nothing.
 		keys, err := c.mach.GenerateCrossSigningKeys()
 		if err != nil {
-			return err
+			return changed, err
 		}
 		b, err := json.Marshal(keys.Seeds())
 		if err != nil {
-			return err
+			return changed, err
 		}
 		if err = c.store.PutSecret(ctx, seedsName, string(b)); err != nil {
-			return err
+			return changed, err
 		}
 	}
+	c.step("seeds")
 	if err = c.loadCrossSigning(ctx); err != nil {
-		return err
+		return changed, err
 	}
-	master := own.MasterKeys[c.http.UserID]
-	if master.FirstKey().String() != c.MasterKey() {
+	if !c.isPublished(own) {
 		if err = c.publish(ctx, password); err != nil {
-			return fmt.Errorf("upload the cross-signing keys: %w", err)
+			return true, fmt.Errorf("upload the cross-signing keys: %w", err)
 		}
+		changed = true
 	}
-	if err = c.mach.SignOwnDevice(ctx, c.mach.OwnIdentity()); err != nil {
-		return fmt.Errorf("sign the device: %w", err)
+	c.step("identity")
+	signer := c.mach.GetCrossSigningKeys().SelfSigningKey.PublicKey()
+	if !signedBy(own, c.http.UserID, c.http.DeviceID, signer) {
+		if err = c.mach.SignOwnDevice(ctx, c.mach.OwnIdentity()); err != nil {
+			return true, fmt.Errorf("sign the device: %w", err)
+		}
+		changed = true
 	}
-	return c.check()
+	c.step("signed")
+	if err = c.check(); err != nil {
+		return changed, err
+	}
+	if c.login.MasterKey != c.MasterKey() {
+		c.login.MasterKey = c.MasterKey()
+		changed = true
+		err = c.login.save(c.dir)
+	}
+	return changed, err
 }
 
-func (c *Client) publish(ctx context.Context, password string) error {
+// isPublished reports whether the homeserver has the cross-signing keys of the
+// bot, all three.
+func (c *Client) isPublished(own *mautrix.RespQueryKeys) bool {
+	keys, user := c.mach.GetCrossSigningKeys(), c.http.UserID
+	master, self, users := own.MasterKeys[user], own.SelfSigningKeys[user], own.UserSigningKeys[user]
+	return master.FirstKey() == keys.MasterKey.PublicKey() && self.FirstKey() == keys.SelfSigningKey.PublicKey() &&
+		users.FirstKey() == keys.UserSigningKey.PublicKey()
+}
+
+func (c *Client) publish(ctx context.Context, password Password) error {
 	keys, err := c.seeds(ctx)
 	if err != nil {
 		return err
 	}
-	return c.mach.PublishCrossSigningKeys(ctx, keys, func(ui *mautrix.RespUserInteractive) any {
-		return &mautrix.ReqUIAuthLogin{
-			BaseAuthData: mautrix.BaseAuthData{Type: mautrix.AuthTypePassword, Session: ui.Session},
-			User:         c.http.UserID.String(),
-			Password:     password,
+	var failed error
+	used := false
+	err = c.mach.PublishCrossSigningKeys(ctx, keys, func(ui *mautrix.RespUserInteractive) any {
+		word, err := password.ask(ctx)
+		if err != nil {
+			failed = err
+			return nil // the library then ends with the first answer
 		}
+		used = true
+		return c.proof(ui.Session, word)
 	})
+	if failed != nil {
+		return failed
+	}
+	if used && isStatus(err, http.StatusUnauthorized) {
+		return ErrPassword
+	}
+	return err
+}
+
+// proof is the password for a request that needs it.
+func (c *Client) proof(session, password string) any {
+	return &mautrix.ReqUIAuthLogin{
+		BaseAuthData: mautrix.BaseAuthData{Type: mautrix.AuthTypePassword, Session: session},
+		Identifier:   mautrix.UserIdentifier{Type: mautrix.IdentifierTypeUser, User: c.http.UserID.String()},
+		User:         c.http.UserID.String(),
+		Password:     password,
+	}
 }
 
 func (c *Client) seeds(ctx context.Context) (*crypto.CrossSigningKeysCache, error) {
@@ -405,7 +430,7 @@ func (c *Client) query(ctx context.Context, user id.UserID) (*mautrix.RespQueryK
 		Timeout:    10_000,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("ask for keys: %w", err)
+		return nil, fmt.Errorf("ask for keys: %w", refusal(err))
 	}
 	if got == nil {
 		return nil, errors.New("ask for keys: the homeserver sent nothing")
@@ -424,6 +449,9 @@ func (c *Client) MasterKey() string {
 
 // User is the Matrix ID of the bot.
 func (c *Client) User() string { return c.login.User }
+
+// Device is the name of the device of the bot.
+func (c *Client) Device() string { return c.login.Device }
 
 // Homeserver is the address that the bot logged in at.
 func (c *Client) Homeserver() string { return c.login.Homeserver }

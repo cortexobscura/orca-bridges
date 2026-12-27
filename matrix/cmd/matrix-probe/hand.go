@@ -75,7 +75,7 @@ func pair(ctx context.Context, args []string, in io.Reader, out io.Writer) error
 	}
 	ctx, cancel := context.WithTimeout(ctx, pairTime)
 	defer cancel()
-	err = matrix.LogIn(ctx, *dir, *homeserver, *bot, password)
+	err = matrix.LogIn(ctx, *dir, *homeserver, *bot, matrix.Known(password), matrix.Options{})
 	if err != nil && !errors.Is(err, matrix.ErrLoggedIn) {
 		return err
 	}
@@ -87,7 +87,7 @@ func pair(ctx context.Context, args []string, in io.Reader, out io.Writer) error
 	if c.User() != *bot || c.Homeserver() != *homeserver {
 		return errors.New("the folder belongs to another bot or homeserver. use a new folder")
 	}
-	if err = c.Setup(ctx, password); err != nil {
+	if _, err = c.Setup(ctx, matrix.Known(password)); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(out, "the master key of the bot, to compare in your client:\n\n  %s\n\n", c.MasterKey())

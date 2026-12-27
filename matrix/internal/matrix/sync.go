@@ -63,7 +63,7 @@ func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) 
 	}
 	resp, err := c.http.SyncRequest(ctx, int(wait.Milliseconds()), c.store.SyncToken, "", false, "")
 	if err != nil {
-		return fmt.Errorf("sync: %w", err)
+		return fmt.Errorf("sync: %w", refusal(err))
 	}
 	if resp == nil || resp.NextBatch == "" {
 		return errors.New("sync: the homeserver sent no token")

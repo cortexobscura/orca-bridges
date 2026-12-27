@@ -163,6 +163,27 @@ func (s *store) noDevice(ctx context.Context, user id.UserID) (is bool, err erro
 	return is, err
 }
 
+// The key that the owner proved last, for each owner. It lies next to the keys of
+// the bot, so it is gone when these are, and it stays when state.json is lost. The
+// signature of the bot is not enough for this: the homeserver keeps the one of an
+// older key of the owner too, and could show that key again.
+const provedTable = `CREATE TABLE IF NOT EXISTS orca_proved_key (
+	user_id TEXT NOT NULL PRIMARY KEY, master_key TEXT NOT NULL) WITHOUT ROWID`
+
+func (s *store) setProved(ctx context.Context, user id.UserID, key string) error {
+	_, err := s.DB.Exec(ctx, `INSERT INTO orca_proved_key VALUES ($1, $2)
+		ON CONFLICT (user_id) DO UPDATE SET master_key=excluded.master_key`, user, key)
+	return err
+}
+
+func (s *store) proved(ctx context.Context, user id.UserID) (key string, err error) {
+	err = s.DB.QueryRow(ctx, "SELECT master_key FROM orca_proved_key WHERE user_id=$1", user).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return key, err
+}
+
 func refuseKeyShare(context.Context, *id.Device, event.RequestedKeyInfo) *crypto.KeyShareRejection {
 	return &crypto.KeyShareRejectNoResponse
 }

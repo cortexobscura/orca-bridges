@@ -77,7 +77,18 @@ func (c *Client) Pair(ctx context.Context, room, key string) (Pairing, error) {
 	if err = c.store.RemoveOutboundGroupSession(ctx, id.RoomID(room)); err != nil {
 		return none, errors.Join(c.check(), err)
 	}
+	if err = c.store.setProved(ctx, c.owner, key); err != nil {
+		return none, errors.Join(c.check(), err)
+	}
 	return p, c.check()
+}
+
+// Proved returns the master key that the owner proved last to this identity of
+// the bot, or nothing. A new pairing with the same key needs no new proof: Pair
+// compares it with the homeserver again.
+func (c *Client) Proved(ctx context.Context) (string, error) {
+	key, err := c.store.proved(ctx, c.owner)
+	return key, errors.Join(c.check(), err)
 }
 
 func wholeKey(key string) bool {
@@ -138,7 +149,7 @@ type Room struct {
 func (c *Client) Look(ctx context.Context, room string) (r Room, err error) {
 	state, err := c.http.State(ctx, id.RoomID(room))
 	if err != nil {
-		return r, fmt.Errorf("ask for the room: %w", err)
+		return r, fmt.Errorf("ask for the room: %w", refusal(err))
 	}
 	if evt := state[event.StateEncryption][""]; evt != nil {
 		content, ok := evt.Content.Parsed.(*event.EncryptionEventContent)
@@ -168,8 +179,16 @@ func (c *Client) Join(ctx context.Context, room string) error {
 	return err
 }
 
-// Leave leaves a room, or refuses an invite.
+// Leave leaves a room, or refuses an invite. It is no error when the bot is not
+// in the room.
 func (c *Client) Leave(ctx context.Context, room string) error {
 	_, err := c.http.LeaveRoom(ctx, id.RoomID(room))
-	return err
+	if err == nil {
+		return nil
+	}
+	// a homeserver has many answers for a room that it does not have.
+	if in, err2 := c.http.JoinedRooms(ctx); err2 == nil && in != nil && !slices.Contains(in.JoinedRooms, id.RoomID(room)) {
+		return nil
+	}
+	return refusal(err)
 }
