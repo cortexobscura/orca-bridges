@@ -136,6 +136,33 @@ func TestWatch(t *testing.T) {
 			_, err = s.ExecContext(ctx)
 			return err
 		},
+		"a prepared query for rows": func(ctx context.Context, db *sql.DB) error {
+			s, err := db.PrepareContext(ctx, "SELECT abs(-9223372036854775808)")
+			if err != nil {
+				return errors.New("no prepared query")
+			}
+			defer func() { _ = s.Close() }()
+			return s.QueryRowContext(ctx).Scan(new(int))
+		},
+		"a begin": func(ctx context.Context, db *sql.DB) error {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				return errors.New("no transaction")
+			}
+			defer func() { _ = tx.Rollback() }()
+			_, err = db.BeginTx(ctx, nil) // the first one has the lock
+			return err
+		},
+		"a rollback": func(ctx context.Context, db *sql.DB) error {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				return errors.New("no transaction")
+			}
+			if _, err = tx.ExecContext(ctx, "ROLLBACK"); err != nil {
+				return errors.New("the first rollback failed")
+			}
+			return tx.Rollback()
+		},
 		"a commit": func(ctx context.Context, db *sql.DB) error {
 			_, err := db.ExecContext(ctx, `CREATE TABLE a (x PRIMARY KEY);
 				CREATE TABLE b (y REFERENCES a(x) DEFERRABLE INITIALLY DEFERRED)`)
@@ -151,7 +178,7 @@ func TestWatch(t *testing.T) {
 	} {
 		t.Run(what, func(t *testing.T) {
 			var noted error
-			c, err := watch("file:"+filepath.Join(t.TempDir(), "one.db")+"?_pragma=foreign_keys(1)", func(err error) { noted = err })
+			c, err := watch("file:"+filepath.Join(t.TempDir(), "one.db")+"?_pragma=foreign_keys(1)&_txlock=immediate", func(err error) { noted = err })
 			if err != nil {
 				t.Fatal(err)
 			}

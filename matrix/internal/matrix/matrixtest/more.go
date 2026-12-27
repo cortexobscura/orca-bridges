@@ -371,6 +371,23 @@ func (e Env) flood(ctx context.Context) error {
 		return err
 	}
 	asked := len(p.calls("/keys/query"))
+	// one answer is enough for a new device and its text in the same batch.
+	other, err := e.another(ctx, owner)
+	if err != nil {
+		return err
+	}
+	other.knows(ctx, b.room)
+	first, err := other.tell(ctx, b.room, b.user, "first")
+	if err != nil {
+		return err
+	}
+	if err = b.expect(ctx, first, string(matrix.NotSigned)); err != nil {
+		return err
+	}
+	if n := len(p.calls("/keys/query")) - asked; n != 1 {
+		return fmt.Errorf("one new device started %d questions", n)
+	}
+	asked = len(p.calls("/keys/query"))
 	start := time.Now()
 	for range 6 {
 		token, err := b.savedToken(ctx)
@@ -443,6 +460,11 @@ func (e Env) lostUpload(ctx context.Context, owner *party, end string, reopen bo
 	if err = b.Setup(ctx, ""); err != nil {
 		return named("setup again", err)
 	}
+	// what the second setup found out must be on the disk.
+	b.Close()
+	if err = b.open(ctx, owner); err != nil {
+		return err
+	}
 	if err = b.meet(ctx, owner); err != nil {
 		return err
 	}
@@ -453,7 +475,24 @@ func (e Env) lostUpload(ctx context.Context, owner *party, end string, reopen bo
 	if err != nil {
 		return err
 	}
-	return b.expect(ctx, event, passed)
+	if err = b.expect(ctx, event, passed); err != nil {
+		return err
+	}
+	// the owner used one key, so the bot has made a new one. it must not give the
+	// others a second time.
+	given := map[string]bool{}
+	for _, c := range p.calls("/keys/upload") {
+		for name := range sub(c.body, "one_time_keys") {
+			if given[name] {
+				return errors.New("the bot uploaded a one-time key two times")
+			}
+			given[name] = true
+		}
+	}
+	if len(given) < 51 {
+		return fmt.Errorf("only %d one-time keys, so this proves nothing", len(given))
+	}
+	return nil
 }
 
 // holes is a homeserver that sends null, another event, or less than it has.
