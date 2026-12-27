@@ -16,7 +16,8 @@ func (w *world) replies() []int64 {
 	defer w.server.mu.Unlock()
 	var ids []int64
 	for _, p := range w.server.posts {
-		ids = append(ids, int64(p["reply"].(float64)))
+		id, _ := p["reply"].(float64) // It is 0 for a post with no link.
+		ids = append(ids, int64(id))
 	}
 	return ids
 }
@@ -132,6 +133,58 @@ func TestTakenBackBeforeTheSecondAttempt(t *testing.T) {
 			w.mail(answerMail(1, "the disk"))
 			w.expect(append(slices.Clone(c.posts), "the disk")...)
 		})
+	}
+}
+
+// The bot had both messages in its first turn. The second one has only the rest,
+// says so, and is still the last one.
+func TestPartlyTakenBackBeforeTheSecondAttempt(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "silent")
+	w.asked1()
+	w.seed(func(s *state) {
+		q := failedOnce(owner, false)
+		one, two := q, q
+		one.Failed, two.Failed = nil, nil
+		one.Text, two.Message, two.Text = "show the log", 12, "deploy production"
+		q.Message, q.First, q.Text, q.Missed = 12, 11, "", []question{one, two}
+		s.Queue = []question{q}
+	})
+	w.server.edit(12, "@kali do NOT deploy")
+	w.begin(w.bridge(false))
+	if _, texts := w.caughtUp(2); !slices.Equal(texts, []string{"show the log"}) {
+		t.Errorf("got %q", texts)
+	}
+	if q := w.questions()[1]; !strings.Contains(q, retryInstructions+fewerInstructions) {
+		t.Errorf("the bot does not hear that a message was taken back: %q", q)
+	}
+	w.eventually("the second is sent", func() bool { s := w.saved(); return s.find("msg_q2") != nil })
+	w.mail(failedMail(2))
+	w.eventually("the end", func() bool { l := w.saved().Late; return len(l) == 1 && l[0].Ended })
+	w.expect(sayTakenBackLate, sayFailed)
+	w.stays(2, sayTakenBackLate, sayFailed)
+	if got := w.replies(); !slices.Equal(got, []int64{12, 11}) {
+		t.Errorf("replies to %v", got)
+	}
+}
+
+// The newest message is gone, so a late answer replies to the one before it.
+func TestLateAnswerRepliesToAMessageThatIsThere(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "silent")
+	w.asked1()
+	w.seed(func(s *state) {
+		q := failedOnce(owner, false)
+		q.Message, q.First, q.Parts = 12, 11, []int64{11, 12}
+		s.Queue = []question{q}
+	})
+	w.server.remove(12)
+	w.begin(w.bridge(false))
+	w.expect(sayFailed)
+	w.mail(answerMail(1, "the disk"))
+	w.expect(sayFailed, "the disk")
+	if got := w.replies(); !slices.Equal(got, []int64{11, 11}) {
+		t.Errorf("replies to %v", got)
 	}
 }
 

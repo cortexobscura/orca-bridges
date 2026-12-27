@@ -290,7 +290,7 @@ this is for a clear question of an owner. a member gets one reply and no reactio
 
 the bridge reads your message again just before the bot gets it. **a message that you deleted or edited until then does not go to the bot, with its text and its files,** and not as context for a later question either. this holds for each wait: behind another question, while orca is closed, before a second attempt, and over a restart.
 
-- **deleted:** no word about it. **edited:** you get "you changed or deleted a message before the bot could work on it, so i left it out. please write it again." the new text is never used. for a message with no clear address there is no word.
+- **deleted:** no word about it. **edited:** you get "you changed or deleted a message before the bot could work on it, so i left it out. please write it again." the new text is never used. for a message with no clear address there is no word. when the first turn of the bot failed and had the message already, the text says that this turn can have done a part of it.
 - **one thought in several messages** is left out whole when one of them is deleted or edited, with the same text as a reply to a part that is still there. messages that waited for a closed orca are looked at one by one, and the others still go.
 - **an order that the bot has already cannot be taken back.** stop it in orca: a new message can wait until the bot has answered. only a second attempt after a failed turn does not happen then.
 - when the chat server does not answer, the question waits.

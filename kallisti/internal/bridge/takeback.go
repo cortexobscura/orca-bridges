@@ -9,6 +9,9 @@ import (
 
 const sayTakenBack = "You changed or deleted a message before the bot could work on it, so I left it out. Please write it again."
 
+// sayTakenBackLate is for a message that the bot had in a first turn.
+const sayTakenBackLate = "You changed or deleted a message after the first try of the bot failed, so I left it out of the second one. The first try can have done a part of it. Please check that before you write it again."
+
 // historyPause keeps the reads of one look below the rate of the server.
 const historyPause = 250 * time.Millisecond
 
@@ -110,7 +113,11 @@ func (b *Bridge) takeBack(q question, there map[int64]bool) (bool, error) {
 		}
 	}
 	if reply != 0 {
-		s.enqueue(reply, time.Now(), sayTakenBack)
+		say := sayTakenBack
+		if q.Failed != nil {
+			say = sayTakenBackLate
+		}
+		s.enqueue(reply, time.Now(), say)
 	}
 	return true, s.save()
 }
