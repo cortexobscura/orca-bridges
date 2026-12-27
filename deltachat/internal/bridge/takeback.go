@@ -16,6 +16,12 @@ const sayTakenBack = "A message of yours was changed or deleted before the bot g
 // start or a sleep. With no network the bridge cannot know more, and goes on.
 const syncWait = time.Minute
 
+// refusedFor is how long core must refuse to read a message before it counts as
+// gone, so that it does not stop the others. An error of core can be short.
+const refusedFor = 5 * time.Minute
+
+var errRefused = &deltachat.RPCError{Code: -1, Message: "a waiting message cannot be read"}
+
 // fate is what became of a message while it waited. The zero value is a message
 // that was not looked at.
 type fate int
@@ -24,6 +30,7 @@ const (
 	kept fate = iota + 1
 	edited
 	gone
+	refused
 )
 
 // behind notes that core does not know yet what the owner did in the meantime.
@@ -36,10 +43,8 @@ func (b *Bridge) upToDate(now time.Time) bool {
 }
 
 // reread looks at waiting messages again, just before the bot gets them. No event
-// is used: one that came while the bridge was down never comes again. With skip,
-// a message that core refuses to read counts as gone, so that it does not stop
-// the others.
-func reread(ctx context.Context, c Core, account, chat uint32, queue []message, skip bool) (map[message]fate, error) {
+// is used: one that came while the bridge was down never comes again.
+func reread(ctx context.Context, c Core, account, chat uint32, queue []message) (map[message]fate, error) {
 	ids, err := c.MessageIDs(ctx, account, chat)
 	if err != nil {
 		return nil, err
@@ -51,7 +56,8 @@ func reread(ctx context.Context, c Core, account, chat uint32, queue []message, 
 			continue
 		}
 		now, err := c.Message(ctx, account, m.ID)
-		if _, refused := errors.AsType[*deltachat.RPCError](err); refused && skip {
+		if _, no := errors.AsType[*deltachat.RPCError](err); no {
+			fates[m] = refused
 			continue
 		}
 		switch {
@@ -69,6 +75,31 @@ func reread(ctx context.Context, c Core, account, chat uint32, queue []message, 
 	return fates, nil
 }
 
+// refusals decides about the messages that core refused to read. It returns the
+// error while one of them has to wait. Without a look the count starts again.
+func (b *Bridge) refusals(fates map[message]fate, now time.Time) (err error) {
+	if len(fates) == 0 {
+		clear(b.bot.refused)
+	}
+	for m, f := range fates {
+		if f != refused {
+			delete(b.bot.refused, m.ID)
+			continue
+		}
+		first, seen := b.bot.refused[m.ID]
+		if !seen {
+			first = now
+			b.bot.refused[m.ID] = now
+		}
+		if now.Sub(first) >= refusedFor {
+			fates[m] = gone
+		} else {
+			err = errRefused
+		}
+	}
+	return err
+}
+
 // takeBack drops the waiting messages that the owner changed or deleted. What was
 // written within seconds of one goes too, because the rest can mean something
 // else without it. The caller saves the state.
@@ -83,7 +114,7 @@ func (b *Bridge) takeBack(fates map[message]fate) {
 		}
 		thought := queue[:n]
 		queue = queue[n:]
-		if !slices.ContainsFunc(thought, func(m message) bool { return fates[m] != kept }) {
+		if !slices.ContainsFunc(thought, func(m message) bool { return fates[m] == edited || fates[m] == gone }) {
 			left = append(left, thought...)
 			continue
 		}

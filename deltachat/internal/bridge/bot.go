@@ -72,6 +72,9 @@ type bot struct {
 	askFails int
 	// readFails counts the tries to read the waiting messages again.
 	readFails int
+	// refused has the waiting messages that core refuses to read, by their id, with
+	// the time of the first refusal in a row.
+	refused map[uint32]time.Time
 	// recheck makes the next mail check read old mail too. Mail can be marked as
 	// read and lost: at a restart, after a failed check, or when an answer comes
 	// before the id of its question.
@@ -199,7 +202,7 @@ func (b *Bridge) moved(p place) bool {
 // long turn of the bot.
 func (b *Bridge) ask(ctx context.Context) {
 	find := b.target(ctx)
-	c, account, chat, skip := b.core, b.account, b.state.Owner.Chat, b.bot.readFails >= maxReads
+	c, account, chat := b.core, b.account, b.state.Owner.Chat
 	var queue []message
 	if b.state.Open == nil && b.upToDate(b.now()) {
 		queue = slices.Clone(b.state.Queue)
@@ -212,11 +215,14 @@ func (b *Bridge) ask(ctx context.Context) {
 		if err == nil && len(queue) > 0 {
 			// This is the last step before the send, because the owner can take a
 			// message back until then.
-			fates, unread = reread(ctx, c, account, chat, queue, skip)
+			fates, unread = reread(ctx, c, account, chat, queue)
 		}
 		return func() error {
 			b.bot.asking = false
 			s, now := &b.state, b.now()
+			if no := b.refusals(fates, now); unread == nil {
+				unread = no
+			}
 			changed := b.moved(p)
 			if ctx.Err() == nil && err != nil {
 				b.unreachable(err, now)
@@ -244,20 +250,30 @@ func (b *Bridge) ask(ctx context.Context) {
 				b.bot.askAfter = now.Add(wait)
 				b.log.Warn("the waiting messages could not be read again", "reason", reason(unread), "retry_in", wait)
 			}
-			if unread != nil || slices.ContainsFunc(s.Queue, func(m message) bool { return fates[m] == 0 }) {
-				// Nothing goes to the bot unchecked. A new message can have come.
+			// A message that came in the meantime was not looked at. The next try has
+			// it too, but an owner who writes without a pause must not wait for ever.
+			more := slices.ContainsFunc(s.Queue, func(m message) bool { return fates[m] == 0 })
+			if unread != nil || len(fates) == 0 || more && now.Sub(s.Queue[0].Got) < longest ||
+				b.core != c || !b.upToDate(now) { // core ended, or the machine slept
 				if changed {
 					return b.commit()
 				}
 				return nil
 			}
 			b.bot.readFails = 0
-			if b.takeBack(fates); len(s.Queue) == 0 {
-				b.reached()
+			b.takeBack(fates)
+			checked := 0
+			for checked < len(s.Queue) && fates[s.Queue[checked]] == kept {
+				checked++
+			}
+			if checked == 0 {
+				if len(s.Queue) == 0 {
+					b.reached()
+				}
 				return b.commit()
 			}
 			// From here until the id is saved, the result of the send is unknown.
-			q := s.take(now)
+			q := s.take(now, checked)
 			q.Mailbox = p.mailbox
 			open := q
 			s.Open = &open
@@ -285,10 +301,10 @@ func (b *Bridge) reached() bool {
 	return true
 }
 
-// take makes one question of the messages that wait.
-func (s *state) take(now time.Time) question {
+// take makes one question of the first messages that wait, at most limit.
+func (s *state) take(now time.Time, limit int) question {
 	n, chars := 0, 0
-	for _, m := range s.Queue {
+	for _, m := range s.Queue[:limit] {
 		chars += utf8.RuneCountInString(m.Text)
 		if n == maxMessages || n > 0 && chars > maxChars {
 			break

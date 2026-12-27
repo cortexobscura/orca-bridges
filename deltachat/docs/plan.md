@@ -218,8 +218,10 @@ The owner decided on 2026-12-27: a message that is edited while it waits is drop
 - **After a start or a sleep**, core knows of a delete only when it has read the relay. So the send waits for `ImapInboxIdle`, which comes after each such read **[read: scheduler.rs:562]**, for a minute at most.
 - **Never in silence.** After a power cut an id can also be gone, and then the queue had the only copy. So there is always one word to the owner and one log line.
 - **Messages within 3 seconds of each other** are one thought, and are dropped together.
-- **A failed read** sends nothing and is tried again. A message that core refuses to read more than three times counts as gone, so that it does not stop the others.
-- **The limit:** a change between the look and the send, or one that did not reach the computer, is not seen.
+- **A failed read** sends nothing and is tried again. A message that core refuses to read for 5 minutes in a row counts as gone, so that it does not stop the others.
+- **A look counts only while core is up to date.** When the machine slept or core ended during the calls to Orca, the look is made again.
+- **An owner who writes without a pause** does not hold the send: after 15 seconds the messages that were looked at go, and the later ones go with the next question.
+- **Known limits.** A change between the look and the send, or one that did not reach the computer, is not seen. The bridge believes the list of core: with a list that is cut, all waiting messages that are missing in it are dropped, with one word to the owner. We know no way to such a list but a power cut.
 
 ### double answers
 
