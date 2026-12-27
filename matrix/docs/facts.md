@@ -18,18 +18,18 @@ Date: 2026-12-27. This is milestone 1 of the Matrix bridge: prove the way from t
 
 ## The six proofs
 
-In the last run on Tuwunel each kill was done 10 times: 153 runs, 0 failed.
+In the last run on Tuwunel each kill was done 10 times: 166 runs, 0 failed.
 
 | # | What | Result |
 |---|---|---|
 | 1 | The right master key pairs. A short key, a key with one other letter, the key of another user, a key that the server swaps in its first or its second answer, and an old key after a reset pair nothing. | Checked by program. **With a real Sable: not tested**, see [hand-test.md](hand-test.md) |
-| 2 | A message of a signed device passes. These do not: an unsigned device, a forged sender, an event that is not encrypted, a forwarded key, a changed master key, a second event with the same place in the encryption, a device that the owner removed, an edit, a notice, an emote, a sticker, a state event. | Checked |
+| 2 | A message of a signed device passes. These do not: an unsigned device, a forged sender, an event that is not encrypted, a forwarded key, a changed master key, a second event with the same place in the encryption, a device that the owner removed, also when its keys or its name come back, an edit, a notice, an emote, a sticker, a state event. | Checked |
 | 3 | Each device of the owner is trusted by the same chain of signatures, also after the owner resets the identity and pairs again. Nothing marks a device as "verified" by hand, and a device with such a mark is refused. A newly signed device passes, also when the homeserver does not tell of it. | Checked |
-| 4 | The bot's key goes to the signed devices of the owner. A third member and an unsigned device get nothing, also when they ask for the key. After a pairing and after each change of the devices, the next answer has a new key, so a removed device cannot read it. | Checked |
+| 4 | The bot's key goes to the signed devices of the owner. A third member and an unsigned device get nothing, also when they ask for the key. After a pairing and after each change of the devices, the next answer has a new key, so a removed device cannot read it. A device that comes back after its removal gets none. | Checked |
 | 5 | Three messages that were sent while the bridge was dead arrive one time each, after a `kill -9` at each of 10 steps. A read or a write of the database that fails saves no token, and the messages arrive after a new start. | Checked |
 | 6 | An answer whose send was killed at one of 3 steps arrives one time, also when the homeserver was restarted or killed between. | Checked |
 
-To see that the proofs can fail, I broke the code in more than 40 ways, one at a time, on the small homeserver: no transaction, the token saved first, failed queries ignored, a new transaction ID for each try, any trust accepted, and so on. A proof or a test failed each time, with one exception: `AllowKeyShare`, which refuses each request for a key. No request gets that far, because the filter before it lets only encrypted messages in, and the filter has a proof.
+To see that the proofs can fail, I broke the code in more than 60 ways, one at a time, on the small homeserver: no transaction, the token saved first, failed queries ignored, a new transaction ID for each try, any trust accepted, and so on. A proof or a test failed each time, with one exception: `AllowKeyShare`, which refuses each request for a key. No request gets that far, because the filter before it lets only encrypted messages in, and the filter has a proof.
 
 ## The rules that follow from the facts
 
@@ -38,7 +38,7 @@ To see that the proofs can fail, I broke the code in more than 40 ways, one at a
 3. After a failed read or write of the database, end the process and start again from the disk. The library only logs some of these errors, and its memory is then ahead of the database.
 4. Give the library only the encrypted to-device messages. Never answer a request for a key.
 5. Accept only the trust state "cross-signed verified", and nothing above it. Compare the owner's master key with the paired one at each message and at each send.
-6. Refuse a device that the owner removed, and forget its signature. See "A removed device".
+6. Remember the signing key of each device of the owner that was removed, and never trust it again. See "A removed device".
 7. Save the transaction ID of an answer before the send, and use the same one for each try.
 
 ## What the plan assumed
@@ -82,14 +82,36 @@ Step 4 matters: without it a hostile homeserver could stand in for the bot and r
 
 ## A removed device
 
-The library keeps a device that is gone, with a mark, and still finds it by its key. It does not look at the mark when it tells the trust state. It also keeps the signature of the device, and knows it by the **key** of the device and not by its name. Both are a way in for a thief who has the keys of a lost phone and a new login of the account, for example by the password:
+The library keeps a device that is gone, with a mark, and still finds it by its key. It does not look at the mark when it tells the trust state. It also keeps the signature of the device, and knows it by the **key** of the device and not by its name. All this is a way in for a thief who has the keys of a lost phone and a new login of the account, for example by the password:
 
 - to write with the keys of the phone, after the owner logged it out
 - to bring the keys of the phone back as the keys of the new login. It then counted as signed, and got the key of the next answer.
 
-So the gate refuses a device with the mark, and the signature is deleted when the device is gone ("2 a device that the owner removed"). This has a price: a message that was written before the removal and is read only after it is refused too.
+- to log in under the **old name** of the phone, which a login may ask for, and to upload its old keys with the old signature. An honest homeserver takes this, and the signature is still valid.
+- to upload other keys under the old name before the bot looks. The library then keeps the **old** keys and only marks the device with "device key mismatch". It does not look at this mark either when it tells the trust state.
 
-**A homeserver that hides the removal gets past this.** The bot knows the devices of the owner only from the homeserver. If it still lists the phone, the phone is still a signed device. Only a new identity of the owner and a new pairing help then.
+To delete the signature is not enough, because the thief can bring it again. So the bot remembers the signing key of each device of the owner that was removed or that has the mismatch mark, in the table `orca_removed_key` of `crypto.db`:
+
+- It is written in the same transaction as the new list of devices, in `PutDevices` of our store. All ways of the library to ask for devices end there. A kill leaves both or nothing, and with nothing saved the same sync comes again.
+- The same transaction deletes the key of the answers, so the next answer has a new one, also when the bot was killed right after it.
+- The gate looks into the table before it looks at the trust. The library asks our store for each signature (`IsKeySignedBy`), and for a key in the table the answer is no. So it does not matter how a signature came back, and a send does not give such a device a key.
+- Nothing takes a key out: no restart and no new pairing. At a new pairing the thief could still be in the list with a valid signature. Only a new folder of the bot starts with an empty table.
+
+The proofs are "2 a device that the owner removed", "2 the old keys come back under the old name", "2 other keys come under the old name" and "2 killed after a removal". They look at once, after a restart and after a new pairing.
+
+What it costs:
+
+- **A device that is missing from one good answer stays refused**, also when the homeserver made a mistake. The owner must log it out and in anew, which gives it new keys. The refusal has a reason of its own, `Removed`, so that the bridge can tell the owner ("2 devices that are missing in one answer").
+- An answer that names **no** device of the owner would refuse all of them for good. The bot takes it for a fault: it changes nothing and saves no token. So when the owner has logged out everywhere, the bot stands still until there is a device again.
+- An honest device that logs in again under its **old** name with new keys is refused for good, also when the owner signs it. The library never replaces the keys of a device that it knows. The reason is then `UnknownDevice`. Clients normally get a new name at each login. (Found in a review on Tuwunel. There is no proof for it.)
+- A message that was written before the removal and is read only after it is refused too.
+
+What it cannot stop:
+
+- **A removal that the bot never saw.** If the thief brings the old keys back under the old name before the bot asks, for example while the bot is off, the answer looks the same as before the removal. The phone is then still a signed device.
+- **A homeserver that hides the removal.** The bot knows the devices of the owner only from the homeserver.
+
+In both cases only a new identity of the owner and a new pairing help. So after the loss of a phone, change the password first and then log the phone out: without the password, the thief gets no new login.
 
 ## A device that is not known yet
 
@@ -148,7 +170,7 @@ As a second wall, the HTTP client refuses each request while the transaction is 
 | Question | Answer | Status |
 |---|---|---|
 | Why a commit and not v0.34.0 | v0.34.0 does not have "fix assorted security issues" (`36ac916ec6`, 2026-12-17). One of them: a later `m.room.encryption` event could make a room count as not encrypted. `b434381db8` (2026-12-21) also stops a false session key from replacing a better one. | Source |
-| First upload of keys whose answer is lost | The private keys are on the disk before the upload. `Setup` sees its own key on the homeserver and goes on. | Checked |
+| First upload of keys whose answer is lost | The private keys are on the disk before the upload. `Setup` sees its own key on the homeserver and goes on, also after one more start. | Checked |
 | When to go back to a release | With the first one that has both. Releases come around the 16th of a month. | |
 | No cgo | It builds for macOS and Linux on arm64 and amd64 with `CGO_ENABLED=0`. | Checked |
 | Does it refuse messages without trust | No. It decrypts and tells the trust state. The gate is ours. | Checked |
@@ -162,6 +184,7 @@ As a second wall, the HTTP client refuses each request while the transaction is 
 | First cross-signing keys of an account | No password. | Checked |
 | Other keys for the same account | It asks for the password, and refuses a wrong one. | Checked |
 | Sync with a wait of 0 | It took 5 seconds. With `client_sync_timeout_min` at 0 it answers at once. The test container sets this. | Checked |
+| Many logins with a password from one address | It refuses them after a while with `M_LIMIT_EXCEEDED`. The test container has a higher limit. | Checked |
 | Messages to a device after a kill of the bot | They come again until the bot uses the next token. | Checked |
 
 ## For the bridge later
