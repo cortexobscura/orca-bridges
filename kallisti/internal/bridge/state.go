@@ -35,8 +35,9 @@ type question struct {
 	// time of it, in milliseconds.
 	Last time.Time `json:"last,omitzero"`
 	Said int64     `json:"said,omitempty"`
-	// At is when the bridge accepted it. Sent is when the send started, and then
-	// when orca had it.
+	// At is when the bridge accepted it, as wall time. Sent is when the send
+	// started, and then when orca had it. The wait for an answer stops while the
+	// computer sleeps, so Sent is no wall time.
 	At   time.Time `json:"at"`
 	Sent time.Time `json:"sent,omitzero"`
 	// ID and Chat are Orca's. Without them, the result of the send is unknown.
@@ -61,6 +62,10 @@ type question struct {
 	// Parts has the id of each message of it, oldest first, when there are more.
 	Parts []int64 `json:"message_ids,omitempty"`
 }
+
+// wall leaves out the monotonic clock of a time. On macOS that clock stops while
+// the computer sleeps, and an age limit must count the sleep too.
+func wall(t time.Time) time.Time { return t.Round(0) }
 
 // attempt is one time that Orca got a question.
 type attempt struct {
@@ -404,7 +409,7 @@ func (s *state) asked(user uint32, since time.Time) int {
 // enqueue adds chat messages for the server, all as replies to one message.
 func (s *state) enqueue(reply int64, now time.Time, texts ...string) {
 	for _, t := range texts {
-		s.Outbox = append(s.Outbox, post{Reply: reply, Text: t, Nonce: rand.Text(), At: now})
+		s.Outbox = append(s.Outbox, post{Reply: reply, Text: t, Nonce: rand.Text(), At: wall(now)})
 	}
 }
 

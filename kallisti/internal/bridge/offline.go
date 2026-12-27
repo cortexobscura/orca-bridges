@@ -192,7 +192,7 @@ func (q question) rebundle(missed []question) question {
 // the newest one. It is clear when one of them is.
 func bundle(missed []question, lost int, at time.Time) question {
 	last := missed[len(missed)-1]
-	q := question{Message: last.Message, First: missed[0].Message, User: last.User, Unsure: true, At: at, Missed: missed, Lost: lost}
+	q := question{Message: last.Message, First: missed[0].Message, User: last.User, Unsure: true, At: wall(at), Missed: missed, Lost: lost}
 	if first := missed[0].First; first != 0 {
 		q.First = first
 	}

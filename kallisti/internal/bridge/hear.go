@@ -16,7 +16,7 @@ import (
 func (b *Bridge) hear(m kallisti.Message, text, by string, now time.Time) error {
 	s, l, user := b.store, b.cfg.Limits, *m.AuthorID
 	files, left := b.cfg.files(m)
-	q := question{Message: m.ID, User: user, Text: text, Reply: m.Reply != nil, Files: files, FilesLeft: left, Unsure: by == byNone, At: now, Last: now, Said: m.At}
+	q := question{Message: m.ID, User: user, Text: text, Reply: m.Reply != nil, Files: files, FilesLeft: left, Unsure: by == byNone, At: wall(now), Last: now, Said: m.At}
 	var old question
 	at := -1
 	for i, o := range s.Queue {

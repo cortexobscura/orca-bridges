@@ -684,7 +684,7 @@ func (b *Bridge) posted(p post, m kallisti.Message, err error) error {
 			return s.save()
 		}
 		// It goes before the other answers, and a 400 does not hold them again.
-		s.Outbox = slices.Insert(s.Outbox, 0, post{Reply: p.Reply, Text: sayNotTaken, Nonce: rand.Text(), At: time.Now(), Unlinked: true})
+		s.Outbox = slices.Insert(s.Outbox, 0, post{Reply: p.Reply, Text: sayNotTaken, Nonce: rand.Text(), At: wall(time.Now()), Unlinked: true})
 		return s.save()
 	case code == http.StatusTooManyRequests:
 		b.pauseMembers()

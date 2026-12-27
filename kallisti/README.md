@@ -303,7 +303,7 @@ when orca says that a turn failed, the bridge asks the bot the same question one
 
 - **one message for each outage.** the first message of an owner, with or without the name, gets the `offline_message`. later ones get no text until orca is back.
 - **the messages wait.** when orca is back, the bot gets all of them as one question, in order, each with its time. it decides what still needs an answer, and gives one reply. the bridge looks for orca at least each 15 seconds.
-- at most 20 messages wait, for 6 hours at most. the oldest ones go first, and the bot hears how many are gone. a restart of the bridge keeps them.
+- at most 20 messages wait, for 6 hours at most, and the time that the mac sleeps counts. the oldest ones go first, and the bot hears how many are gone. a restart of the bridge keeps them.
 - **`kali help`, `kali status` and `kali prs` work for an owner** in this time, with no model. they need a clear address. they do not go to the bot.
 - a message that perhaps reached the bot is not sent again, as always.
 - **when orca is back but its mailbox or chat is not usable,** the messages still wait. after about 2 minutes the channel gets one message that the owner must check the bridge, and the log names the cause.
