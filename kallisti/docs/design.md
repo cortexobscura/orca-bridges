@@ -224,7 +224,7 @@ not tested: a download by the bot, and a real signed url.
 
 ### one thought in several messages
 
-`hear` joins a message to the question that the same owner still writes. a question is complete after 4 seconds with no new message, or 15 seconds after its first one, and then it never changes. it is in the state file from its first message, so a stop loses nothing and sends nothing two times. the time of the server also counts: missed messages come all at once after a break, and are joined only when they were written together. a text over `question_chars` starts a new question. so each answer comes about 4 seconds later than before.
+`hear` joins a message to the question that the same owner still writes. a question is complete after 6 seconds with no new message, or 15 seconds after its first one, and then it never changes. it is in the state file from its first message, so a stop loses nothing and sends nothing two times. the time of the server also counts: missed messages come all at once after a break, and are joined only when they were written together. a text over `question_chars` starts a new question. so each answer comes about 6 seconds later than without this.
 
 ### an outage of orca
 

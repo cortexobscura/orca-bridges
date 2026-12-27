@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -140,10 +141,39 @@ func TestEditInTheQuietTime(t *testing.T) {
 func TestEditAfterTheLongestQuietTime(t *testing.T) {
 	t.Parallel()
 	b := &Bridge{quiet: quiet, longest: longest}
-	for _, c := range [][3]int64{{100, 100, 4100}, {100, 9100, 13100}, {100, 14100, 15100}} {
+	for _, c := range [][3]int64{{100, 100, 6100}, {100, 8100, 14100}, {100, 14100, 15100}} {
 		if got := b.until(c[0], c[1]); got != c[2] {
 			t.Errorf("%v: got %d", c, got)
 		}
+	}
+}
+
+// The numbers are not from the constant, so a new quiet time needs a new test.
+func TestEditAtTheEndOfTheQuietTime(t *testing.T) {
+	t.Parallel()
+	for after, want := range map[int64]string{5000: "answer 1", 5999: "answer 1", 6000: sayTakenBack, 7000: sayTakenBack} {
+		t.Run(fmt.Sprint(after, " ms"), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, "answer")
+			// It waited for a minute, so the test has no wait of its own.
+			sent := time.Now().Add(-time.Minute)
+			at := sent.UnixMilli()
+			w.seed(func(s *state) {
+				s.Queue = []question{{Message: 20, User: owner, Text: "deplyo", At: sent, Last: sent, Said: at}}
+				s.Handled = []handled{{Message: 20, User: owner, At: sent, Asked: true}}
+			})
+			w.server.say(with(message(20, owner, "@kali deplyo"), "at", at))
+			w.server.change(20, at+after, text("@kali deploy"))
+			b := w.bridge(false)
+			b.quiet = quiet
+			w.begin(b)
+			w.expect(want)
+			if want == sayTakenBack {
+				w.stays(0, want)
+			} else if a := w.asked(1); a.Text != "deploy" {
+				t.Errorf("got %+v", a)
+			}
+		})
 	}
 }
 

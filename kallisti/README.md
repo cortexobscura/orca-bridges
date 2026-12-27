@@ -313,7 +313,7 @@ a message from an owner is clearly a question, and one from a member can be a co
 
 a message that starts with `@` and another name, also after a greeting or quoted lines, is for that account: rules 2 and 3 do not apply.
 
-**one thought in several messages:** the bridge waits until an owner wrote nothing for 4 seconds, for 15 seconds at most, and gives the messages to the bot as one question. one clear address counts for all of them. the answer replies to the last one.
+**one thought in several messages:** the bridge waits until an owner wrote nothing for 6 seconds, for 15 seconds at most, and gives the messages to the bot as one question. one clear address counts for all of them. the answer replies to the last one.
 
 the name is the `username` of the config. `"direct_address": false` turns rules 2 and 3 off; the default is `true`. the rules only decide if a message is clearly a question. who may ask, and what, is in `users`.
 
@@ -353,7 +353,7 @@ this is for a clear question of an owner. a member gets one reply and no reactio
 
 ## when you delete or edit a message
 
-the bridge reads your message again just before the bot gets it. **an edit in the quiet time is a repair:** in the 4 seconds after your last message, 15 at most, in which the bridge [collects one thought](#how-to-address-the-bot), you can correct a message, and the bot gets the new text and the files that are left. **a message that you deleted, or edited later, does not go to the bot, with its text and its files,** and not as context for a later question either. a delete counts at any time until then, and a late edit in each wait: behind another question, while orca is closed, before a second attempt, and over a restart.
+the bridge reads your message again just before the bot gets it. **an edit in the quiet time is a repair:** in the 6 seconds after your last message, 15 at most, in which the bridge [collects one thought](#how-to-address-the-bot), you can correct a message, and the bot gets the new text and the files that are left. **a message that you deleted, or edited later, does not go to the bot, with its text and its files,** and not as context for a later question either. a delete counts at any time until then, and a late edit in each wait: behind another question, while orca is closed, before a second attempt, and over a restart.
 
 - **a repaired message is looked at as if it was new:** who wrote it, its length, who it is for, and its files. when the new text is too long, or has no text after the mention, you get the usual refusal. when it is for another account, or has no clear address and the bridge does not take such messages, it does not go to the bot and there is no word. the bot also gets the new text as context for a later question.
 - **the times of the server count,** and not when the bridge hears of the edit. so an edit in the quiet time is also good when the message must wait after it, and an edit later never is. after a break of the connection the quiet time can be over before the bridge has the message; an edit is then too late. a message that was edited before the bridge has it is ignored, with no word.

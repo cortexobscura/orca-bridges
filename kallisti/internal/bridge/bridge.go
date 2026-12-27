@@ -55,7 +55,7 @@ const (
 	maxRefusals = 5
 	// An owner's messages that come this close together are one thought, for
 	// longest at most.
-	quiet   = 4 * time.Second
+	quiet   = 6 * time.Second
 	longest = 15 * time.Second
 	// What the bot gets of the messages before a question.
 	maxRecent   = 10
