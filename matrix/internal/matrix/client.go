@@ -314,6 +314,15 @@ func (c *Client) Setup(ctx context.Context, password string) error {
 		return errors.New("the homeserver has lost the keys of this device")
 	case known && device.Keys.GetEd25519(c.http.DeviceID) != c.mach.OwnIdentity().SigningKey:
 		return errors.New("the homeserver has other keys for this device")
+	case known && !c.mach.GetAccount().Shared:
+		// the keys arrived, but the answer to that did not, or the process ended
+		// before it was saved. the private parts were saved before the upload.
+		account := c.mach.GetAccount()
+		account.Internal.MarkKeysAsPublished()
+		account.Shared = true
+		if err = c.store.PutAccount(ctx, account); err != nil {
+			return errors.Join(c.check(), err)
+		}
 	case !known:
 		if err = c.mach.ShareKeys(ctx, 0); err != nil {
 			return fmt.Errorf("upload the keys of the device: %w", err)
