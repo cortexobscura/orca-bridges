@@ -45,7 +45,7 @@ func TestSetup(t *testing.T) {
 	if got := w.files(); len(got) != 1 {
 		t.Errorf("files: %v", got)
 	}
-	for _, want := range []string{`  2  id 9, "two"`, "  2  id " + botID + `, "second"`, `the account of the bridge: id 500, name "kali"`} {
+	for _, want := range []string{`  2  id 9, "two"`, "  2  id " + botID + `, "second"`, `the account of the bridge: id 500, name "kali"`, "as #1001, in the app"} {
 		if !strings.Contains(w.out.String(), want) {
 			t.Errorf("no %s", want)
 		}

@@ -113,6 +113,8 @@ func (s *Setup) findOwner(ctx context.Context, server Server, channel kallisti.C
 	s.last = w.last
 	s.say("\nboth codes came from this registered account:\n\n  id %d\n  name %s\n", w.only, quote(first.Author))
 	s.say("the owner can order all work of the bot, which acts as you on this computer. a name proves nothing, the id counts.")
+	s.say("to compare the id: an admin of the server sees it after your name, as #%d, in the app under server settings, registered users. the app shows it nowhere else.", w.only)
+	s.say("if you cannot see it, look that both of your messages with the codes are still in the channel.")
 	if err = s.confirm(ctx, "is this you, and is it the owner?", "yes"); errors.Is(err, errNo) {
 		return 0, errRefused
 	}
