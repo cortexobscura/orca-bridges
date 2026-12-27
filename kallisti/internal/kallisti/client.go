@@ -21,6 +21,10 @@ import (
 const (
 	maxResponse = 8 << 20
 	maxLine     = 1 << 20
+	maxReason   = 4 << 10
+	// noTargetReason is the reason of the server for a reply to a message that
+	// is not in the channel.
+	noTargetReason = "the message to answer is not in this channel"
 	// MaxText is the longest message the server stores, in characters.
 	MaxText = 2000
 	// The server writes a keep-alive line each 25 seconds.
@@ -70,9 +74,41 @@ func (u *Uploads) UnmarshalJSON(b []byte) error {
 
 // StatusError is an HTTP answer that is not a success. The server's text is
 // left out, because it can repeat input.
-type StatusError struct{ Code int }
+type StatusError struct {
+	Code int
+	// noTarget is true when the server says that the message to answer is not
+	// there.
+	noTarget bool
+}
 
-func (e *StatusError) Error() string { return "kallisti answered http " + strconv.Itoa(e.Code) }
+func (e *StatusError) Error() string {
+	s := "kallisti answered http " + strconv.Itoa(e.Code)
+	if e.noTarget {
+		s += ": the message to answer is not there"
+	}
+	return s
+}
+
+// NoTarget reports whether the server refused a post because the message that
+// it answers is not there, for example because it was deleted.
+func NoTarget(err error) bool {
+	var e *StatusError
+	return errors.As(err, &e) && e.noTarget
+}
+
+// refusal makes the error for an answer that is not a success. The text of the
+// server is only compared here, and goes nowhere.
+func refusal(res *http.Response) error {
+	e := &StatusError{Code: res.StatusCode}
+	if e.Code == http.StatusBadRequest {
+		var r struct {
+			Error string `json:"error"`
+		}
+		b, err := io.ReadAll(io.LimitReader(res.Body, maxReason))
+		e.noTarget = err == nil && json.Unmarshal(b, &r) == nil && r.Error == noTargetReason
+	}
+	return e
+}
 
 // Status returns the HTTP status of err, or 0.
 func Status(err error) int {
@@ -166,7 +202,7 @@ func (c *Client) call(ctx context.Context, method, path string, body any, want i
 	}
 	defer res.Body.Close()
 	if res.StatusCode != want {
-		return &StatusError{Code: res.StatusCode}
+		return refusal(res)
 	}
 	if out == nil {
 		return nil

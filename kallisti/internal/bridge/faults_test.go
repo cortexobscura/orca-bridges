@@ -254,7 +254,8 @@ func (n noAnswer) WriteHeader(int)             {}
 func TestRefusedPostDropsOnlyThatAnswer(t *testing.T) {
 	t.Parallel()
 	// A 400 can be a rule about time, so it is tried again before the drop.
-	for status, tries := range map[int]int{400: 1 + maxRefusals, 404: 1} {
+	// The last of the tries has no link to the question.
+	for status, tries := range map[int]int{400: 2 + maxRefusals, 404: 1} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			t.Parallel()
 			w := newWorld(t, "answer")
@@ -264,8 +265,113 @@ func TestRefusedPostDropsOnlyThatAnswer(t *testing.T) {
 				s.enqueue(6, time.Now(), "other answer")
 			})
 			w.begin(w.bridge(false))
-			w.expect("other answer")
+			w.expect(sayNotTaken, "other answer")
+			if n := w.replyTo(0); n != 0 {
+				t.Errorf("the word of the bridge replies to %d", n)
+			}
 		})
+	}
+}
+
+// replyTo returns the message that a post replies to, or 0.
+func (w *world) replyTo(post int) int {
+	w.server.mu.Lock()
+	defer w.server.mu.Unlock()
+	n, _ := w.server.posts[post]["reply"].(float64)
+	return int(n)
+}
+
+// refuses answers each post for which is returns a text with a 400, and that
+// text as the reason. It returns the nonces of all posts, in their order.
+func (w *world) refuses(is func(post) string) func() []string {
+	var mu sync.Mutex
+	var nonces []string
+	w.front(func(rw http.ResponseWriter, r *http.Request) bool {
+		if !isPost(r) {
+			return false
+		}
+		b, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(b))
+		var p post
+		_ = json.Unmarshal(b, &p)
+		mu.Lock()
+		defer mu.Unlock()
+		nonces = append(nonces, p.Nonce)
+		why := is(p)
+		if why == "" {
+			return false
+		}
+		rw.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(rw).Encode(map[string]string{"error": why})
+		return true
+	})
+	return func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(nonces) }
+}
+
+// The server refuses a reply to a message that was deleted, always. The answer
+// goes without the link, at once, so the next one does not wait.
+func TestAnswerToADeletedQuestion(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "answer")
+	nonces := w.refuses(func(p post) string {
+		if p.Reply == 5 {
+			return "the message to answer is not in this channel"
+		}
+		return ""
+	})
+	w.seed(func(s *state) {
+		s.enqueue(5, time.Now(), "part 1", "part 2")
+		s.enqueue(6, time.Now(), "other answer")
+	})
+	b := w.bridge(false)
+	b.retryMin, b.retryMax = time.Hour, time.Hour // One wait fails the test.
+	w.begin(b)
+	w.expect("part 1", "part 2", "other answer")
+	if a, b, c := w.replyTo(0), w.replyTo(1), w.replyTo(2); a != 0 || b != 0 || c != 6 {
+		t.Errorf("the posts reply to %d, %d and %d", a, b, c)
+	}
+	if n := nonces(); len(n) != 4 || n[0] != n[1] || n[1] == n[2] {
+		t.Errorf("nonces %q", n)
+	}
+	if strings.Contains(w.log.String(), "not in this channel") {
+		t.Error("the log has the text of the server")
+	}
+}
+
+// A reason that the bridge does not know keeps its tries, and then there is one
+// without the link.
+func TestAnswerGoesWithoutItsLinkAfterTheLastTry(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "answer")
+	nonces := w.refuses(func(p post) string {
+		if p.Reply != 0 {
+			return "private words"
+		}
+		return ""
+	})
+	w.seed(func(s *state) { s.enqueue(5, time.Now(), "answer") })
+	w.begin(w.bridge(false))
+	w.expect("answer")
+	n := nonces()
+	if len(n) != 2+maxRefusals || len(slices.Compact(slices.Clone(n))) != 1 {
+		t.Errorf("nonces %q", n)
+	}
+	if strings.Contains(w.log.String(), "private words") {
+		t.Error("the log has the text of the server")
+	}
+}
+
+// When the server takes nothing at all, the work ends: not even the word of the
+// bridge is tried for ever.
+func TestServerThatTakesNoPost(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "answer")
+	nonces := w.refuses(func(post) string { return "no" })
+	w.seed(func(s *state) { s.enqueue(5, time.Now(), "part 1", "part 2") })
+	w.begin(w.bridge(false))
+	w.eventually("the end", w.idle)
+	if n := nonces(); len(n) != 3+maxRefusals || len(w.server.texts()) != 0 {
+		t.Errorf("%d tries", len(n))
 	}
 }
 

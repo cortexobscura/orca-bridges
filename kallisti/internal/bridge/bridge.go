@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -30,6 +31,8 @@ const (
 	sayUnread  = "The bot ended its turn, but I cannot read its answer from here. Please ask again."
 	sayFailed  = "The bot could not answer, because its turn failed. Please ask again."
 	sayExpired = "Your question waited too long and was not sent. Please ask again."
+	// It can stand for an answer or for a word of the bridge.
+	sayNotTaken = "The server refused a message of mine. If you wait for an answer, it is in the chat in Orca."
 )
 
 const (
@@ -594,8 +597,12 @@ func (b *Bridge) barred(q question) string {
 
 func (b *Bridge) post(p post) {
 	b.posting = true
+	reply := p.Reply
+	if p.Unlinked {
+		reply = 0
+	}
 	b.start(func() func() error {
-		m, err := b.server.Post(context.Background(), b.cfg.Channel, p.Reply, p.Text, p.Nonce)
+		m, err := b.server.Post(context.Background(), b.cfg.Channel, reply, p.Text, p.Nonce)
 		return func() error {
 			b.posting = false
 			return b.posted(p, m, err)
@@ -619,14 +626,24 @@ func (b *Bridge) posted(p post, m kallisti.Message, err error) error {
 		return b.checkOwnID(m)
 	case code == http.StatusUnauthorized || code == http.StatusForbidden:
 		return Stop{fmt.Errorf("the access token may not post: %w", err)}
+	case kallisti.NoTarget(err) && !p.Unlinked:
+		return b.unlink(p, err)
 	case code == http.StatusBadRequest && b.refusals < maxRefusals:
 		// This can be a rule about time, such as one post in 5 seconds for a new
 		// account, and then a reply to a member can cause it.
 		b.refusals++
+	case code == http.StatusBadRequest && !p.Unlinked:
+		return b.unlink(p, err)
 	case code >= 400 && code < 500 && code != http.StatusTooManyRequests && code != http.StatusRequestTimeout:
-		b.postFails, b.refusals = 0, 0
+		b.postFails = 0
 		b.log.Error("the server refused a post; the rest of that answer is dropped", "reply_to", p.Reply, "error", err)
 		s.Outbox = slices.DeleteFunc(s.Outbox, func(o post) bool { return o.Reply == p.Reply })
+		if p.Text == sayNotTaken {
+			b.refusals = 0
+			return s.save()
+		}
+		// It goes before the other answers, and a 400 does not hold them again.
+		s.Outbox = slices.Insert(s.Outbox, 0, post{Reply: p.Reply, Text: sayNotTaken, Nonce: rand.Text(), At: time.Now(), Unlinked: true})
 		return s.save()
 	case code == http.StatusTooManyRequests:
 		b.pauseMembers()
@@ -636,6 +653,20 @@ func (b *Bridge) posted(p post, m kallisti.Message, err error) error {
 	b.postAfter = time.Now().Add(wait)
 	b.log.Warn("post failed", "reply_to", p.Reply, "error", err, "retry_in", wait)
 	return nil
+}
+
+// unlink sends the rest of an answer without the link to its question, at once.
+// The nonce stays the same: when an earlier try was stored after all, the server
+// gives that message. The count of the 400s goes on, so after the last try with
+// the link there is one without it.
+func (b *Bridge) unlink(p post, err error) error {
+	b.log.Warn("the server refused a reply; it goes without the link to its question", "reply_to", p.Reply, "error", err)
+	for i := range b.store.Outbox {
+		if o := &b.store.Outbox[i]; o.Reply == p.Reply {
+			o.Unlinked = true
+		}
+	}
+	return b.store.save()
 }
 
 // checkOwnID stops the bridge when its own account has a role.

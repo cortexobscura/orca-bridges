@@ -152,6 +152,8 @@ for a new version: `kali stop`, build to the same path, `kali start`. an older v
 
 to go back to a version from before `unaddressed_messages`, remove that field and the two `unaddressed_*` limits from the configuration. also remove `offline_message` and the two `offline_*` limits. the state file needs a change only when a question is in it, or `outage`: then remove `outage`, and remove `first_message_id`, `unaddressed`, `last`, `said`, `ended`, `missed`, `lost`, `catch_up`, `failed`, `files` and `files_left_out` from each entry in `queue`, `open` and `late`.
 
+an older version also refuses `unlinked` in the state file. it is there only while an answer without its reply link waits to be posted: remove it from each entry in `outbox`.
+
 the log is `~/Library/Logs/kali/kali.log`. at 1 mib it moves to `kali.log.1`, and three old files stay. the report of a program crash goes to `kali.log.crash`.
 
 ## move to another mac
@@ -278,6 +280,8 @@ each other message of an owner goes to the bot too, marked as not clearly addres
 - "i do not know if the bot got your question": the bridge or orca stopped in the middle of the send. the bridge does not send it again.
 - "the bot could not answer, because its turn failed": see [when the turn of the bot fails](#when-the-turn-of-the-bot-fails).
 - a short refusal: too many questions, or too long.
+- an answer that is no reply: its question was deleted, or the server did not take the answer as a reply.
+- "the server refused a message of mine": the server did not take an answer, or a word of the bridge, in any form. the answer is in the chat in orca.
 - the offline message; see [when orca is closed](#when-orca-is-closed).
 
 this is for a clear question of an owner. a member gets one reply and no reaction.

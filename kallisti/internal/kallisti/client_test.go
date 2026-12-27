@@ -92,6 +92,31 @@ func TestFailures(t *testing.T) {
 	}
 }
 
+func TestNoTarget(t *testing.T) {
+	const reason = `{"error":"the message to answer is not in this channel"}`
+	for name, c := range map[string]struct {
+		code int
+		body string
+		want bool
+	}{
+		"deleted":      {400, reason, true},
+		"other reason": {400, `{"error":"private words"}`, false},
+		"other status": {404, reason, false},
+		"no json":      {400, "the message to answer is not in this channel", false},
+		"no body":      {400, "", false},
+		"too long":     {400, strings.Repeat(" ", maxReason) + reason, false},
+	} {
+		s := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(c.code)
+			fmt.Fprint(w, c.body)
+		})
+		_, err := s.Post(context.Background(), 3, 5, "x", "n")
+		if NoTarget(err) != c.want || Status(err) != c.code || strings.Contains(err.Error(), "in this channel") {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
 func TestTokenDoesNotFollowRedirect(t *testing.T) {
 	reached := false
 	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))

@@ -108,6 +108,9 @@ type post struct {
 	Text  string    `json:"text"`
 	Nonce string    `json:"nonce"`
 	At    time.Time `json:"at"`
+	// Unlinked is true when it goes without the link to the message in Reply,
+	// because the server refused it with the link.
+	Unlinked bool `json:"unlinked,omitempty"`
 }
 
 type handled struct {
