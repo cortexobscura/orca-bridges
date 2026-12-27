@@ -22,6 +22,8 @@ function read(file) {
   return fs.readFileSync(path.join(root, file), "utf8");
 }
 
+const lines = (text) => text.split("\n").map((line) => line.trim()).filter(Boolean);
+
 // serves the public files only, and only below the prefix.
 const server = http.createServer((request, response) => {
   const { pathname } = new URL(request.url, "http://localhost");
@@ -159,11 +161,26 @@ async function tests() {
     // the browser of the test does not ask for the icon, so look at the names too.
     const files = await page.$$eval("link[href], [src]", (all) => all.map((el) => el.getAttribute("href") ?? el.getAttribute("src")));
     for (const file of files) assert(fs.readdirSync(site).includes(file), "not a file next to the page: " + file);
-    // each command of the page is a line of the guides, so it cannot get old alone.
-    const guides = (read("kallisti/README.md") + read("deltachat/README.md")).split("\n").map((line) => line.trim());
-    const commands = (await page.$$eval("#start pre", (all) => all.map((pre) => pre.textContent))).join("\n").split("\n").map((line) => line.trim()).filter(Boolean);
-    assert(commands.length > 10);
-    for (const command of commands) assert(guides.includes(command), "not in the guides: " + command);
+    // each command of the page is a line of the guide of its bridge, in the same
+    // order, so it cannot get old alone.
+    for (const [i, name] of ["kallisti", "deltachat"].entries()) {
+      const guide = lines(read(name + "/README.md"));
+      const commands = lines((await page.locator(".guides > div").nth(i).locator("pre").allTextContents()).join("\n"));
+      assert(commands.length > 5);
+      let at = -1;
+      for (const command of commands) {
+        at = guide.indexOf(command, at + 1);
+        assert(at >= 0, `not in the guide of ${name}, or not in this order: ${command}`);
+      }
+    }
+    // the short way comes first, and what the page says of it is what the code does.
+    const kallisti = page.locator(".guides > div").first();
+    assert.equal(await kallisti.locator("ol > li").nth(2).locator("pre").textContent(), "bin/kali setup");
+    const minutes = /codeTime = (\d+) \* time\.Minute/.exec(read("kallisti/internal/setup/owner.go"))[1];
+    assert((await kallisti.innerText()).includes(`ends after ${minutes} minutes`));
+    // the link to the way by hand needs its heading in the guide.
+    assert(links.some((link) => link.endsWith("/kallisti#setup-by-hand")));
+    assert(lines(read("kallisti/README.md")).includes("### setup by hand"));
     // the content security policy of the page allows no inline code.
     assert.equal(await page.locator("[style], style, script:not([src])").count(), 0);
   });

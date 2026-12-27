@@ -183,7 +183,7 @@
   <div class="text">
     <h2 id="how-title">How it works</h2>
     <h3>Who may talk to the bot</h3>
-    <p>On Kallisti, you list user ids in the configuration, each with a role. An owner can ask the bot anything and order work. A member can use three fixed commands that the bridge answers itself: help, status and prs. Everyone else gets no reply.</p>
+    <p>On Kallisti, the configuration has a list of user ids, each with a role. The setup adds you as the owner, and you add others by hand. An owner can ask the bot anything and order work. A member can use three fixed commands that the bridge answers itself: help, status and prs. Everyone else gets no reply.</p>
     <p>On Delta Chat, there is one owner. You pair with a link and a code, and the bridge then knows you by your key.</p>
     <p>Give the role of owner only to yourself. The bot acts as you on your computer, and an owner can order all work from the chat. The bot is told to ask you in Orca before it deletes something or changes credentials or access, but the bridge cannot force this.</p>
     <h3>The queue</h3>
@@ -216,18 +216,27 @@
   <div class="guides">
     <div>
       <h3>Kallisti</h3>
-      <p>You also need a Kallisti account for the bridge.</p>
+      <p>You also need two registered Kallisti accounts that see the channel: your own, and one for the bridge that joined the server one time. Orca must be open, with a project or folder as a workspace.</p>
       <ol role="list">
         <li><p>Build it.</p><pre><code>git clone https://github.com/cortexobscura/orca-bridges
 cd orca-bridges/kallisti
 go build -o bin/kali ./cmd/kali</code></pre></li>
-        <li><p>Make an access token for the account, with "may post" on, and save it in a file that only you can read.</p><pre><code>mkdir -p ~/.config/kali &amp;&amp; chmod 700 ~/.config/kali
-touch ~/.config/kali/token &amp;&amp; chmod 600 ~/.config/kali/token</code></pre></li>
-        <li><p>Copy the example and fill it in. The guide explains the fields, and how to make the mailbox terminal in Orca.</p><pre><code>cp config.example.json config.json</code></pre></li>
-        <li><p>Check the configuration, then look without posting (Ctrl-C ends it), then start.</p><pre><code>bin/kali -config config.json -check-config
-bin/kali -config config.json -dry-run
-bin/kali -config config.json</code></pre></li>
+        <li><p>As the account of the bridge, make an access token with "may post" on. Paste it in a file that only you can read.</p><pre><code>mkdir -p ~/.config/kali &amp;&amp; chmod 700 ~/.config/kali
+touch ~/.config/kali/token &amp;&amp; chmod 600 ~/.config/kali/token
+nano ~/.config/kali/token</code></pre></li>
+        <li><p>Run the setup in a terminal.</p><pre><code>bin/kali setup</code></pre>
+          <ul role="list">
+            <li>Give the address of the server and the file with the token.</li>
+            <li>Choose the channel, the bot and the workspace. Take a channel where you trust the moderators, because a person who can delete your codes could post them as their own.</li>
+            <li>Confirm the choice with yes. Only then does the bridge post one message in the channel.</li>
+            <li>The terminal shows a code. Post it in the channel from your own account, with nothing else in the message. Then do the same with a second code. Each code works one time and ends after 10 minutes.</li>
+            <li>The setup shows the id of the account that posted both codes. Say yes only if it is yours, because it gets full control of the bot. The guide says how to compare the id.</li>
+          </ul>
+          <p>Then it writes the configuration. On macOS it also offers to start the bridge at each login. For that, first build the program at a path that stays, as the guide shows.</p></li>
+        <li><p>If the setup did not start the bridge, look without posting (Ctrl-C ends it), then start.</p><pre><code>bin/kali -config ~/.config/kali/config.json -dry-run
+bin/kali -config ~/.config/kali/config.json</code></pre></li>
       </ol>
+      <p>You can also <a href="https://github.com/cortexobscura/orca-bridges/tree/master/kallisti#setup-by-hand">write the configuration by hand</a>.</p>
       <p><a href="https://github.com/cortexobscura/orca-bridges/tree/master/kallisti#readme">The full guide for Kallisti</a></p>
     </div>
     <div>
