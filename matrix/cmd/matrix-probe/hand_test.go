@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cortexobscura/orca-bridges/matrix/internal/matrix"
 	"github.com/cortexobscura/orca-bridges/matrix/internal/matrix/matrixtest"
 )
 
@@ -123,5 +124,96 @@ func TestPasswordFile(t *testing.T) {
 	}
 	if _, err := readPassword(file); err == nil {
 		t.Fatal("a password file that others can read is accepted")
+	}
+}
+
+// TestAnswerWaits lets an answer wait while the owner has no device, and then
+// one that is not signed. Echo must go on, or it never hears of the signature.
+func TestAnswerWaits(t *testing.T) {
+	retry := retryTime
+	retryTime = 50 * time.Millisecond
+	defer func() { retryTime = retry }()
+	server := matrixtest.NewServer()
+	defer server.Close()
+	ctx := t.Context()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner, bot, password, err := matrixtest.NewOwner(ctx, matrixtest.Env{URL: server.URL})
+	must(err)
+	dir, file := filepath.Join(t.TempDir(), "bot"), filepath.Join(t.TempDir(), "password")
+	must(os.WriteFile(file, []byte(password), 0o600))
+	var out *screen
+	begin := func(in io.Reader, args ...string) (ended chan error, stop func()) {
+		ctx, cancel := context.WithCancel(ctx)
+		shown := &screen{}
+		out, ended = shown, make(chan error, 1)
+		go func() { ended <- run(ctx, args, in, shown) }()
+		return ended, cancel
+	}
+	see := func(text string) {
+		t.Helper()
+		until(t, text, func() bool { return strings.Contains(out.String(), text) })
+	}
+	in, keyboard := io.Pipe()
+	ended, stop := begin(in, "pair", "-homeserver", server.URL, "-bot", bot, "-owner", owner.ID(), "-password-file", file, "-dir", dir)
+	defer stop()
+	see("waiting for the invite")
+	must(owner.Invite(ctx))
+	see("paste it here")
+	_, err = io.WriteString(keyboard, owner.MasterKey()+"\n")
+	must(err)
+	must(<-ended)
+
+	waits := func() {
+		t.Helper()
+		s, err := load(dir)
+		must(err)
+		if len(s.Outbox) != 1 {
+			t.Fatalf("%d answers wait, not 1", len(s.Outbox))
+		}
+	}
+	// the bot hears that the owner has no device. an answer waits from then on.
+	must(owner.LogOut(ctx))
+	ended, stop = begin(nil, "echo", "-dir", dir)
+	see(matrix.ErrNoneNamed.Error())
+	stop()
+	must(<-ended)
+	s, err := load(dir)
+	must(err)
+	s.Outbox = []answer{{Transaction: "waits", Text: "the answer"}}
+	must(s.save(dir))
+
+	ended, stop = begin(nil, "echo", "-dir", dir)
+	see("the answer waits: " + matrix.ErrNoneNamed.Error())
+	waits()
+	must(owner.LogIn(ctx))
+	see("the answer waits: " + matrix.ErrNoDevice.Error())
+	stop()
+	must(<-ended)
+	waits()
+
+	ended, stop = begin(nil, "echo", "-dir", dir)
+	defer stop()
+	see("the answer waits: " + matrix.ErrNoDevice.Error())
+	must(owner.Sign(ctx))
+	reads := func(text string) {
+		t.Helper()
+		until(t, text, func() bool {
+			texts, err := owner.Reads(ctx)
+			return err == nil && texts[text] == 1
+		})
+	}
+	reads("the answer")
+	must(owner.Say(ctx, "hello"))
+	reads("echo: hello")
+	reads("the answer") // still one time
+	stop()
+	must(<-ended)
+	if s, err = load(dir); err != nil || len(s.Outbox) != 0 {
+		t.Fatal("an answer still waits:", len(s.Outbox), err)
 	}
 }

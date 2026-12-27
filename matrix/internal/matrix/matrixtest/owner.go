@@ -8,6 +8,8 @@ import (
 
 // Owner is the person at a real client, for the test of a program.
 type Owner struct {
+	e    Env
+	new  *party // logged in, and not signed yet
 	p    *party
 	room id.RoomID
 	bot  id.UserID
@@ -23,7 +25,7 @@ func NewOwner(ctx context.Context, e Env) (o *Owner, bot, password string, err e
 	if err != nil {
 		return nil, "", "", err
 	}
-	return &Owner{p: p, bot: account.UserID}, account.UserID.String(), account.password, nil
+	return &Owner{e: e, p: p, bot: account.UserID}, account.UserID.String(), account.password, nil
 }
 
 // ID is the Matrix ID.
@@ -62,4 +64,27 @@ func (o *Owner) Alone(ctx context.Context) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// LogOut logs out the one device.
+func (o *Owner) LogOut(ctx context.Context) error {
+	_, err := o.p.Logout(ctx)
+	return err
+}
+
+// LogIn logs in a new device, which nobody has signed.
+func (o *Owner) LogIn(ctx context.Context) (err error) {
+	o.new, err = o.e.another(ctx, o.p)
+	return err
+}
+
+// Sign signs the new device, and goes on with it. MasterKey does not work then.
+func (o *Owner) Sign(ctx context.Context) error {
+	o.p.AccessToken = o.new.AccessToken // the old device still has the keys to sign
+	if err := o.p.sign(ctx, o.new); err != nil {
+		return err
+	}
+	o.p = o.new
+	o.p.knows(ctx, o.room)
+	return nil
 }

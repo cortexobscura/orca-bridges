@@ -22,7 +22,9 @@ var (
 // bridge saves it before, and sends again with the same one after a crash. The
 // homeserver then gives the same event back.
 //
-// After ErrNoneNamed, only Next can make a later Send work: it asks again.
+// After ErrNoneNamed or ErrNoDevice, only Next can make a later Send work: it
+// hears of a new device and of its signature. So a caller whose answer waits
+// must go on to Next, and not try the same Send again.
 func (c *Client) Send(ctx context.Context, transaction, text string) (string, error) {
 	if err := c.check(); err != nil {
 		return "", err

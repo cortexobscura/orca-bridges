@@ -22,6 +22,9 @@ import (
 
 const pairTime = 10 * time.Minute
 
+// retryTime is the wait of echo after an error. Only a test changes it.
+var retryTime = 5 * time.Second
+
 // saved is state.json. An answer is saved before it is sent.
 type saved struct {
 	Pairing matrix.Pairing `json:"pairing"`
@@ -228,14 +231,14 @@ func echo(ctx context.Context, args []string, _ io.Reader, out io.Writer) error 
 		if ctx.Err() != nil {
 			break // a save that ctrl-c broke off is like one before a kill
 		}
-		if errors.Is(err, matrix.ErrStore) || errors.Is(err, matrix.ErrOwnerChanged) || errors.Is(err, matrix.ErrNoDevice) {
+		if errors.Is(err, matrix.ErrStore) || errors.Is(err, matrix.ErrOwnerChanged) {
 			return err
 		}
 		if err != nil {
-			_, _ = fmt.Fprintln(out, "trying again in 5 seconds:", err)
+			_, _ = fmt.Fprintf(out, "trying again in %v: %v\n", retryTime, err)
 			select {
 			case <-ctx.Done():
-			case <-time.After(5 * time.Second):
+			case <-time.After(retryTime):
 			}
 		}
 	}
@@ -253,8 +256,9 @@ func echoRound(ctx context.Context, c *matrix.Client, dir string, s *saved, out 
 		say("the room is not only for the owner and the bot, so the bot is quiet")
 	}
 	for !quiet && len(s.Outbox) > 0 {
-		if _, err := c.Send(ctx, s.Outbox[0].Transaction, s.Outbox[0].Text); errors.Is(err, matrix.ErrNoneNamed) {
-			break // the answer waits. Next asks again
+		if _, err := c.Send(ctx, s.Outbox[0].Transaction, s.Outbox[0].Text); errors.Is(err, matrix.ErrNoneNamed) || errors.Is(err, matrix.ErrNoDevice) {
+			say("the answer waits: %v", err)
+			break // only Next can hear of a device, or of its signature
 		} else if err != nil {
 			return err
 		}
