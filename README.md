@@ -11,9 +11,9 @@ bridges between chat networks and an [orca](https://github.com/stablyai/orca) bo
 
 each bridge is a program of its own, with its own setup guide, configuration and service. a bridge does not need the other one.
 
-the repository is one go module. [core/](core) has the code that the bridges share: the orca client, the log file of a service, the filter for secrets and the strict reader of json files.
+the repository is one go module. [core/](core) has the code that the bridges share: the orca client, the work with launchd and systemd, the log file of a service, the state file and its lock, the filter for secrets and the strict reader of json files.
 
-**next:** the bridges still have copies of some code, such as the service, the reading of the mailbox and the state files. more of it moves to the core before the next bridge.
+**next:** the bridges still have copies of some code, such as the reading of the mailbox and the delivery. more of it moves to the core before the next bridge.
 
 ## development
 

@@ -20,7 +20,7 @@ There are two processes. `kali-delta` is the bridge, in Go. launchd or systemd s
 | `internal/deltachat` | starts the child, makes the rpc calls, has the contract |
 | `core/orca`, at the top of the repository | the Orca CLI, shared with kali |
 | `internal/bridge` | the gate, the queue, the state, the texts, the filter for secrets |
-| `internal/service` | the native service, copied from kali |
+| `internal/service` | when the native service starts and stops; the work with launchd and systemd is in `core/service` |
 
 **From the owner to the bot.** Phone, relay, core database. The bridge lists the message ids of the owner's chat and finds a new one. It reads the message and checks the sender. It saves the message in its state file, and reacts with 👀. Then it sends the text to the bot as an Orca question.
 
@@ -254,7 +254,7 @@ A message that waits has no timer, so its end cannot look like a delete by the o
 
 ## 6. what comes from kali
 
-We copy from a version of kali that has the fixes for outages and deadlines. This was the plan for the first version. The two bridges now share the orca client, the log file, the filter for secrets and the strict reader in `core/`.
+We copy from a version of kali that has the fixes for outages and deadlines. This was the plan for the first version. The two bridges now share the orca client, the work with launchd and systemd, the log file, the writing and the lock of the state file, the filter for secrets and the strict reader in `core/`.
 
 | from kali | what we do |
 | --- | --- |
