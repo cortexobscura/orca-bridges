@@ -14,8 +14,10 @@ import (
 )
 
 // store is the key store of the library. The library writes a failed save in
-// its log and goes on, so the store remembers the first one: as the logger of
-// the database it sees each query, also those of the library itself.
+// its log and goes on, so the store remembers the first error of the database,
+// also one of the state store, which is in the same file. It gets them from the
+// driver, see watch.go, and as the logger of the library, which also has those
+// of a query that never got to the driver.
 type store struct {
 	*crypto.SQLCryptoStore
 	step func(string)

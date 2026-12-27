@@ -27,7 +27,6 @@ import (
 	"maunium.net/go/mautrix/crypto"
 	"maunium.net/go/mautrix/id"
 	"maunium.net/go/mautrix/sqlstatestore"
-	_ "modernc.org/sqlite" // the driver, in go and with no cgo
 
 	"github.com/cortexobscura/orca-bridges/core/statefile"
 	"github.com/cortexobscura/orca-bridges/core/strict"
@@ -61,6 +60,10 @@ type Options struct {
 }
 
 // Client is the bot on its homeserver. One goroutine at a time may use it.
+//
+// Give its methods a context that ends only when the program ends. If it ends
+// while the key store works, the Client is of no use after it, see ErrStore. A
+// short timeout for one Send or Next would need a new Open each time.
 type Client struct {
 	login   Login
 	owner   id.UserID
@@ -208,16 +211,17 @@ func (c *Client) openStore(ctx context.Context, path string) error {
 	}
 	where := url.URL{Scheme: "file", OmitHost: true, Path: path, RawQuery: "_txlock=immediate" +
 		"&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=busy_timeout(5000)"}
-	raw, err := sql.Open("sqlite", where.String())
+	c.store = &store{step: c.step}
+	connector, err := watch(where.String(), c.store.note)
 	if err != nil {
 		return err
 	}
+	raw := sql.OpenDB(connector)
 	raw.SetMaxOpenConns(1)
 	if c.db, err = dbutil.NewWithDB(raw, "sqlite"); err != nil {
 		_ = raw.Close()
 		return err
 	}
-	c.store = &store{step: c.step}
 	c.db.Log = c.store
 	c.state = sqlstatestore.NewSQLStateStore(c.db, c.store, false)
 	if err = c.state.Upgrade(ctx); err != nil {
@@ -263,7 +267,7 @@ func (c *Client) Close() {
 	}
 }
 
-// ErrStore says that the key store could not save something. The Client is of no
+// ErrStore says that the key store could not read or save something. The Client is of no
 // use after it, because the library may have in memory what is not on disk.
 // Open the folder again, best in a new process.
 var ErrStore = errors.New("the key store failed")
