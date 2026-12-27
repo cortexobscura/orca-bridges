@@ -171,9 +171,9 @@ func (p *pairer) invited(ctx context.Context, all []matrix.Invite) (rooms []stri
 	p.step("rooms noted")
 	// a room can have two invites in it. the one of the owner counts.
 	foreign = slices.DeleteFunc(foreign, func(r string) bool { return slices.Contains(rooms, r) })
-	if len(foreign) > 0 {
+	// only when it is done. for a room that the bot could not leave, leaveRooms says so.
+	if p.leaveRooms(ctx, p.c, &p.s, p.say, foreign...) > 0 {
 		p.say("refused an invite of somebody else")
-		p.leaveRooms(ctx, p.c, &p.s, p.say, foreign...)
 	}
 	return rooms, nil
 }

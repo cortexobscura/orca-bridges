@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"maunium.net/go/mautrix"
@@ -805,6 +806,9 @@ func (e Env) endedLogin(ctx context.Context) error {
 // wrongRooms lets a stranger invite the bot, and then the owner to a room with no
 // encryption and to one with a third member. The bot leaves each, and waits on.
 func (e Env) wrongRooms(ctx context.Context) error {
+	p := newProxy(e.URL)
+	defer p.Close()
+	e.URL = p.URL
 	x, err := e.ready(ctx)
 	if x != nil {
 		defer x.end()
@@ -824,12 +828,36 @@ func (e Env) wrongRooms(ctx context.Context) error {
 	if err = s.sees(waits); err != nil {
 		return err
 	}
+	// the bot says that it refused an invite when it has, and not before.
+	const refused = "refused an invite of somebody else"
+	nothing := func([]byte) []byte { return nil }
+	all := func(b []byte) []byte { return b }
+	p.cut("/leave", nothing)
+	p.cut("/joined_rooms", nothing)
+	if _, err = stranger.room(ctx, x.bot.UserID); err != nil {
+		return err
+	}
+	if err = s.sees("the bot could not leave a room"); err != nil {
+		return err
+	}
+	p.cut("/leave", all)
+	p.cut("/joined_rooms", all)
+	var early atomic.Bool
+	p.lie("/leave", func(obj) {
+		if strings.Contains(s.shown(), refused) {
+			early.Store(true)
+		}
+	})
 	foreign, err := stranger.room(ctx, x.bot.UserID)
 	if err != nil {
 		return err
 	}
-	if err = s.sees("refused an invite of somebody else"); err != nil {
+	if err = s.sees(refused); err != nil {
 		return err
+	}
+	p.lie("/leave", func(obj) {})
+	if early.Load() {
+		return errors.New("the bot said that it refused an invite before it had")
 	}
 	state, err := stranger.State(ctx, foreign)
 	if err != nil {

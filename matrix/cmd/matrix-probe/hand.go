@@ -142,10 +142,10 @@ func follow(ctx context.Context, c *matrix.Client, owner string, out io.Writer) 
 		err = c.Next(ctx, 10*time.Second, func(b matrix.Batch) error {
 			for _, i := range b.Invites {
 				if i.From != owner {
-					_, _ = fmt.Fprintln(out, "refused an invite of somebody else")
 					if err := c.Leave(ctx, i.Room); err != nil {
 						return err
 					}
+					_, _ = fmt.Fprintln(out, "refused an invite of somebody else")
 				} else if room == "" {
 					if err := c.Join(ctx, i.Room); err != nil {
 						return err

@@ -180,10 +180,11 @@ func (f *Folder) fits(p *pairing, botKey string) bool {
 const leaveTime = 10 * time.Second
 
 // leaveRooms leaves rooms of an earlier or a failed pairing, and refuses invites,
-// also after ctrl-c. What it cannot leave stays in the state for the next start.
-func (f *Folder) leaveRooms(ctx context.Context, c *matrix.Client, s *state, say func(string, ...any), rooms ...string) {
+// also after ctrl-c. What it cannot leave stays in the state for the next start. It
+// returns how many rooms it left.
+func (f *Folder) leaveRooms(ctx context.Context, c *matrix.Client, s *state, say func(string, ...any), rooms ...string) (left int) {
 	if len(rooms) == 0 {
-		return
+		return 0
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveTime)
 	defer cancel()
@@ -194,8 +195,10 @@ func (f *Folder) leaveRooms(ctx context.Context, c *matrix.Client, s *state, say
 		}
 		f.step("left")
 		s.stays(room)
+		left++
 	}
 	if err := f.saveState(*s); err != nil {
 		say("%v", err)
 	}
+	return left
 }
