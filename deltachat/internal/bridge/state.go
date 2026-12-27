@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/cortexobscura/orca-bridges/core/strict"
 )
 
 // state is state.json, the record of the bridge: everything a restart needs. A
@@ -256,7 +258,7 @@ func (f *Folder) loadState() (state, error) {
 		return s, nil
 	}
 	if err == nil {
-		err = decodeStrict(b, &s)
+		err = strict.Decode(b, &s)
 	}
 	if err == nil && s.Owner != nil && !s.Owner.complete() {
 		err = errors.New("the pairing is not complete")
