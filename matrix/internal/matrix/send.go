@@ -15,7 +15,7 @@ var (
 	ErrOwnerChanged = errors.New("the master key of the owner is not the paired one: pair again")
 	ErrNoDevice     = errors.New("the paired owner has no signed device")
 	ErrNoSync       = errors.New("the bot has not heard from the homeserver since its start")
-	ErrNoneNamed    = errors.New("the homeserver named no device of the owner")
+	ErrNoneNamed    = errors.New("the homeserver has not named the devices of the owner")
 )
 
 // Send writes a text into the paired room, for the signed devices of the owner
@@ -45,7 +45,7 @@ func (c *Client) Send(ctx context.Context, transaction, text string) (string, er
 	} else if !same {
 		return "", ErrOwnerChanged
 	}
-	// the devices that the store still has may all be logged out.
+	// one of the devices that the store still has may be logged out, or all.
 	if none, err := c.store.noDevice(ctx, c.owner); err != nil {
 		return "", errors.Join(c.check(), err)
 	} else if none {

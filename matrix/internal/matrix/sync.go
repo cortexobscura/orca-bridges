@@ -75,6 +75,12 @@ func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) 
 		return errors.Join(c.check(), err)
 	}
 	if none || slices.Contains(resp.DeviceLists.Changed, c.owner) {
+		// one of the devices can be a lost phone. so from here on nothing is sent,
+		// also after a kill, until there is a good answer.
+		if err = c.store.setNoDevice(ctx, c.owner, true); err != nil {
+			return errors.Join(c.check(), err)
+		}
+		c.step("doubt")
 		if err = c.fetchOwner(ctx); err != nil {
 			return err
 		}

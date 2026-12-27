@@ -144,9 +144,10 @@ func (s *store) IsKeySignedBy(ctx context.Context, user id.UserID, key id.Ed2551
 	return s.SQLCryptoStore.IsKeySignedBy(ctx, user, key, by, byKey)
 }
 
-// While the owner has no device, nobody can say who comes back first. So the
-// store remembers that the last answer named none, also over a new start, and
-// Send refuses until an answer names one.
+// The store remembers that the devices of the owner are not known, also over a new
+// start, and Send refuses until an answer names one. This is so from the moment
+// that the bot hears of a change until the answer to its question, and while the
+// answers name no device: then nobody can say who comes back first.
 const noDeviceTable = `CREATE TABLE IF NOT EXISTS orca_no_device (user_id TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID`
 
 func (s *store) setNoDevice(ctx context.Context, user id.UserID, none bool) error {

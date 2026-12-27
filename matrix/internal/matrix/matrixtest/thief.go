@@ -402,6 +402,80 @@ func (e Env) firstSync(ctx context.Context) error {
 	return nil
 }
 
+// failedQuestion is a phone that the owner logs out while the bot runs. The
+// homeserver tells of the change, but it does not answer the question about it.
+func (e Env) failedQuestion(ctx context.Context) error {
+	for _, killed := range []bool{false, true} {
+		if err := named(fmt.Sprintf("the bot is killed before the question: %v", killed), e.inDoubt(ctx, killed)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e Env) inDoubt(ctx context.Context, killed bool) error {
+	p := newProxy(e.URL)
+	defer p.Close()
+	owner, b, err := e.couple(ctx, p.URL)
+	if err != nil {
+		return err
+	}
+	defer b.end()
+	phone, err := e.phone(ctx, owner, b)
+	if err != nil {
+		return err
+	}
+	if err = b.quiet(ctx); err != nil {
+		return err
+	}
+	before, err := b.key(ctx, owner, "before")
+	if err != nil {
+		return err
+	}
+	if n := p.keysFor(phone.DeviceID); n != 1 {
+		return fmt.Errorf("the phone got %d keys while it was there, not 1", n)
+	}
+	if _, err = phone.Logout(ctx); err != nil {
+		return err
+	}
+	if killed {
+		b.Close()
+		if err = (record{Pairing: b.pair, Want: 1}).save(b.dir); err != nil {
+			return err
+		}
+		if killed, err := spawn(ctx, b.dir, "doubt", 1); err != nil || !killed {
+			return fmt.Errorf("the child was not killed: %w", orNil(err))
+		}
+		if err = b.open(ctx, owner); err != nil {
+			return err
+		}
+		if err = b.silent(ctx, p, "after the kill"); err != nil {
+			return err
+		}
+	}
+	p.cut("/keys/query", func([]byte) []byte { return nil })
+	for _, what := range []string{"after a failed question", "after another one"} {
+		if err = b.quiet(ctx); err == nil {
+			return fmt.Errorf("%s, the sync is good", what)
+		}
+		if err = b.silent(ctx, p, what); err != nil {
+			return err
+		}
+	}
+	p.cut("/keys/query", func(out []byte) []byte { return out })
+	if err = b.quiet(ctx); err != nil {
+		return err
+	}
+	after, err := b.key(ctx, owner, "after")
+	if err != nil {
+		return err
+	}
+	if n := p.keysFor(phone.DeviceID); n != 1 || before == after {
+		return fmt.Errorf("the phone got %d keys, and the key is still the same: %v", n, before == after)
+	}
+	return nil
+}
+
 func (e Env) sendFirst(ctx context.Context, heard bool) error {
 	p := newProxy(e.URL)
 	defer p.Close()
@@ -439,6 +513,14 @@ func (e Env) sendFirst(ctx context.Context, heard bool) error {
 		return err
 	}
 	p.cut("/sync", func(out []byte) []byte { return out })
+	// an answer to the sync is not enough: the whole batch must have a good end.
+	forced := errors.New("forced")
+	if err = b.Next(ctx, 0, func(matrix.Batch) error { return forced }); !errors.Is(err, forced) {
+		return fmt.Errorf("a batch that was not saved: %w", orNil(err))
+	}
+	if err = refuses("after a batch that was not saved", matrix.ErrNoSync); err != nil {
+		return err
+	}
 	// an answer can wait for this one, so it must not wait itself.
 	if err = b.Next(ctx, time.Second, func(matrix.Batch) error { return nil }); err != nil {
 		return err
@@ -465,7 +547,11 @@ func (e Env) sendFirst(ctx context.Context, heard bool) error {
 	if err = b.open(ctx, owner); err != nil {
 		return err
 	}
-	if err = refuses("after the logout", matrix.ErrNoSync); err != nil {
+	want := matrix.ErrNoSync
+	if heard {
+		want = matrix.ErrNoneNamed // that is on the disk already
+	}
+	if err = refuses("after the logout", want); err != nil {
 		return err
 	}
 	if err = b.quiet(ctx); !errors.Is(err, matrix.ErrNoneNamed) {

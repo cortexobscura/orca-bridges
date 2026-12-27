@@ -55,6 +55,7 @@ func Proofs(e Env) []Proof {
 		{Name: "2 devices that are missing in one answer", Run: e.missing},
 		{Name: "4 no answer while the owner has no device", Run: e.loggedOut},
 		{Name: "4 no answer before the first sync of a run", Run: e.firstSync},
+		{Name: "4 no answer after a change of the devices, until a good answer", Run: e.failedQuestion},
 		{Name: "2 a forged sender", Run: e.forged},
 		{Name: "2 forwarded keys", Run: e.forwarded},
 		{Name: "3 one signature chain for each device, also after a reset", Run: e.chain},
