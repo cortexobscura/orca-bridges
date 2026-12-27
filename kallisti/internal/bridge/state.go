@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/cortexobscura/orca-bridges/core/strict"
 )
 
 // question is one thought of an owner, in one or more chat messages. It is in
@@ -196,7 +198,7 @@ func loadState(c Config) (state, error) {
 		return s, fmt.Errorf("state file: %w", err)
 	}
 	var old state
-	if decodeStrict(b, &old) != nil || old.Version != stateVersion {
+	if strict.Decode(b, &old) != nil || old.Version != stateVersion {
 		return s, errors.New("state file: not a state file of this version")
 	}
 	if old.Server != c.Server || old.Channel != c.Channel {

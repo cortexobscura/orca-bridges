@@ -8,6 +8,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/cortexobscura/orca-bridges/core/strict"
 	"github.com/cortexobscura/orca-bridges/kallisti/internal/kallisti"
 )
 
@@ -52,7 +53,7 @@ func TestConfig(t *testing.T) {
 	}
 	for text, want := range map[string]bool{`{}`: true, `{"direct_address":true}`: true, `{"direct_address":false}`: false} {
 		c := defaults()
-		if err = decodeStrict([]byte(text), &c); err != nil || c.Direct != want {
+		if err = strict.Decode([]byte(text), &c); err != nil || c.Direct != want {
 			t.Errorf("%s: direct_address is %v, %v", text, c.Direct, err)
 		}
 	}
@@ -116,8 +117,19 @@ func TestExampleConfigNeedsTheOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := defaults()
-	if err = decodeStrict(b, &c); err != nil {
+	if err = strict.Decode(b, &c); err != nil {
 		t.Fatalf("the example has a wrong field: %v", err)
+	}
+}
+
+// The error for a file that is too large has its whole path.
+func TestTooLargeConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, make([]byte, 64<<10+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(path); err == nil || err.Error() != path+" is too large" {
+		t.Errorf("got %v", err)
 	}
 }
 

@@ -602,3 +602,14 @@ func TestOpenRefuses(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// The error for a file that is too large has its name, and not its path.
+func TestTooLargeConfig(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), make([]byte, 64<<10+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadConfig(dir); err == nil || err.Error() != "config: config.json is too large" {
+		t.Errorf("got %v", err)
+	}
+}
