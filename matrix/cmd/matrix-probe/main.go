@@ -15,11 +15,13 @@ import (
 )
 
 const usage = `usage:
-  matrix-probe live [-runs n] [-only text]
+  matrix-probe live [-runs n] [-only text] [-image name]
       starts tuwunel in a container that only this computer can reach, checks
       the proofs of docs/facts.md there with throwaway accounts, and removes it.
       -runs is how often each kill is repeated, 3 without it. -only runs the
-      proofs whose name starts with this text
+      proofs whose name starts with this text. -image takes another image of
+      tuwunel than the pinned one, such as
+      ghcr.io/matrix-construct/tuwunel:latest
   matrix-probe pair -homeserver url -bot id -owner id -password-file file -dir folder
       logs the bot in, waits for a chat with the owner, and pairs the two with
       the master key that the owner pastes from a real client

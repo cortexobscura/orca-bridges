@@ -16,21 +16,26 @@ import (
 	"github.com/cortexobscura/orca-bridges/matrix/internal/matrix/matrixtest"
 )
 
-// tuwunel is v2.1.1. the digest is the one of the list for all platforms.
+// pinned is v2.1.1. the digest is the one of the list for all platforms.
 const (
-	tuwunel     = "ghcr.io/matrix-construct/tuwunel@sha256:9f6c4e472b63fb0be4c81ad346c32cd596adc9a4370e7b455a7d4c481d869c42"
-	tuwunelName = "2.1.1"
-	testToken   = "throwaway"
+	tuwunel    = "ghcr.io/matrix-construct/tuwunel"
+	pinned     = tuwunel + "@sha256:9f6c4e472b63fb0be4c81ad346c32cd596adc9a4370e7b455a7d4c481d869c42"
+	pinnedName = "2.1.1"
+	testToken  = "throwaway"
 )
 
 func live(ctx context.Context, args []string, _ io.Reader, _ io.Writer) error {
 	flags := newFlags("live")
 	runs := flags.Int("runs", 3, "")
 	only := flags.String("only", "", "")
+	image := flags.String("image", pinned, "")
 	if err := parse(flags, args); err != nil {
 		return err
 	}
-	s, err := startServer(ctx)
+	if !strings.HasPrefix(*image, tuwunel+":") && !strings.HasPrefix(*image, tuwunel+"@") {
+		return errors.New("the image must be one of " + tuwunel)
+	}
+	s, err := startServer(ctx, *image)
 	if err != nil {
 		return err
 	}
@@ -42,13 +47,16 @@ func live(ctx context.Context, args []string, _ io.Reader, _ io.Writer) error {
 			fmt.Println("remove the container yourself:", s.id)
 		}
 	}()
+	if err = s.wait(ctx); err != nil {
+		return err
+	}
 	version, err := s.get(ctx, "/_tuwunel/server_version")
 	if err != nil {
 		return err
 	}
 	fmt.Println("the server says:", version)
-	if !strings.Contains(version, `"`+tuwunelName+`"`) {
-		return errors.New("this is not tuwunel " + tuwunelName)
+	if *image == pinned && !strings.Contains(version, `"`+pinnedName+`"`) {
+		return errors.New("this is not tuwunel " + pinnedName)
 	}
 	return report(ctx, matrixtest.Proofs(matrixtest.Env{URL: s.url, Token: testToken, Restart: s.restart, Runs: *runs}), *only)
 }
@@ -110,8 +118,8 @@ func docker(ctx context.Context, args ...string) (string, error) {
 }
 
 // startServer starts a new, empty tuwunel, which only this computer can reach
-// and which talks to no other homeserver.
-func startServer(ctx context.Context) (*server, error) {
+// and which talks to no other homeserver. The caller waits for it and removes it.
+func startServer(ctx context.Context, image string) (*server, error) {
 	// the port stays the same over a restart, so docker must not choose it.
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -121,7 +129,11 @@ func startServer(ctx context.Context) (*server, error) {
 	if err = l.Close(); err != nil {
 		return nil, err
 	}
-	args := []string{"run", "--detach", "--label", "orca-bridges=matrix-probe", "--publish", address + ":8008"}
+	pull := "always" // a name such as latest moves
+	if image == pinned {
+		pull = "missing"
+	}
+	args := []string{"run", "--detach", "--pull", pull, "--label", "orca-bridges=matrix-probe", "--publish", address + ":8008"}
 	for _, v := range []string{
 		"SERVER_NAME=example.org", "DATABASE_PATH=/var/lib/tuwunel", "ADDRESS=0.0.0.0", "PORT=8008",
 		"ALLOW_REGISTRATION=true", "REGISTRATION_TOKEN=" + testToken, "ALLOW_FEDERATION=false", "TRUSTED_SERVERS=[]",
@@ -132,12 +144,11 @@ func startServer(ctx context.Context) (*server, error) {
 	} {
 		args = append(args, "--env", "TUWUNEL_"+v)
 	}
-	id, err := docker(ctx, append(args, tuwunel)...)
+	id, err := docker(ctx, append(args, image)...)
 	if err != nil {
 		return nil, err
 	}
-	s := &server{id, "http://" + address}
-	return s, s.wait(ctx)
+	return &server{id, "http://" + address}, nil
 }
 
 func (s *server) wait(ctx context.Context) error {
