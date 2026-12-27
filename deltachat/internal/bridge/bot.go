@@ -33,10 +33,9 @@ const (
 	// another bridge on the same machine.
 	mailboxTitle = "kali-delta mailbox"
 
-	answerWait = 10 * time.Minute
-	// Late answers are accepted for one day.
-	lateAge = 24 * time.Hour
-	maxLate = 20
+	answerWait = mailbox.AnswerWait
+	lateAge    = mailbox.LateAge
+	maxLate    = mailbox.MaxLate
 	// Messages that come this close together are one thought, for longest at most.
 	quiet   = 3 * time.Second
 	longest = 15 * time.Second

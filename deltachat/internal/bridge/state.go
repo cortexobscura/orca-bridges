@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cortexobscura/orca-bridges/core/mailbox"
 	"github.com/cortexobscura/orca-bridges/core/statefile"
 	"github.com/cortexobscura/orca-bridges/core/strict"
 )
@@ -90,16 +91,8 @@ type question struct {
 	// Messages and Reactions are in the state only until the question is sent.
 	Messages  []message      `json:"-"`
 	Reactions []ownerEmotion `json:"-"`
-	// Sent is when the send started, and then when orca had it.
-	Sent time.Time `json:"sent"`
-	// ID and Chat are Orca's. Without them, the result of the send is unknown.
-	ID   string `json:"question_id,omitempty"`
-	Chat string `json:"chat_id,omitempty"`
-	// Mailbox is the terminal that sent it, so the answer goes there.
-	Mailbox string `json:"mailbox,omitempty"`
-	// Ended is true after a turn of the bot that ended with no answer. The owner
-	// was told, but a later answer still counts.
-	Ended bool `json:"ended,omitempty"`
+	// The owner was told about one that has Ended.
+	mailbox.Question
 }
 
 // ownerEmotion is a reaction of the owner. It is information, never an order.
@@ -204,38 +197,13 @@ func (s *state) tooOld(ids []uint32, now time.Time) {
 }
 
 // sent returns the questions that Orca has and that still need an answer.
-func (s *state) sent() []question {
-	var qs []question
-	if s.Open != nil && s.Open.ID != "" {
-		qs = append(qs, *s.Open)
-	}
-	return append(qs, s.Late...)
-}
+func (s *state) sent() []question { return mailbox.Sent(s.Open, s.Late) }
 
 // find returns the sent question with this Orca id, open or late.
-func (s *state) find(id string) *question {
-	if id == "" {
-		return nil
-	}
-	if s.Open != nil && s.Open.ID == id {
-		return s.Open
-	}
-	for i := range s.Late {
-		if s.Late[i].ID == id {
-			return &s.Late[i]
-		}
-	}
-	return nil
-}
+func (s *state) find(id string) *question { return mailbox.Find(id, s.Open, s.Late) }
 
 // settle removes a question that needs nothing more from Orca.
-func (s *state) settle(id string) {
-	if s.Open != nil && s.Open.ID == id {
-		s.Open = nil
-		return
-	}
-	s.Late = slices.DeleteFunc(s.Late, func(q question) bool { return q.ID == id })
-}
+func (s *state) settle(id string) { mailbox.Settle(id, &s.Open, &s.Late) }
 
 // adopt saves the result of a pairing. Another owner gets nothing of the one
 // before. The same one keeps what waits, and the code message is the new floor.
