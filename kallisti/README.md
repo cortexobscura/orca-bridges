@@ -357,6 +357,10 @@ the bridge reads your message again just before the bot gets it. **an edit in th
 
 - **a repaired message is looked at as if it was new:** who wrote it, its length, who it is for, and its files. when the new text is too long, or has no text after the mention, you get the usual refusal. when it is for another account, or has no clear address and the bridge does not take such messages, it does not go to the bot and there is no word. the bot also gets the new text as context for a later question.
 - **the times of the server count,** and not when the bridge hears of the edit. so an edit in the quiet time is also good when the message must wait after it, and an edit later never is. after a break of the connection the quiet time can be over before the bridge has the message; an edit is then too late. a message that was edited before the bridge has it is ignored, with no word.
+- **only a message that the bridge already took can be repaired.** one that it refused, or that was for another name, is not read again, so write it again and do not edit it:
+  - `@kaly deploy`, corrected to `@kali deploy`, gives nothing.
+  - `@kali deploy` and a second message `@bob but not to production`, corrected to be for `kali`, give the bot only `deploy`.
+  - a part of a thought that was written and edited in a break of the connection is left out, with no word, and **the rest of the thought still goes to the bot.**
 - **deleted:** no word about it. **edited after the quiet time:** you get "you changed or deleted a message before the bot could work on it, so i left it out. please write it again." the new text is not used. for a message with no clear address there is no word. when the first turn of the bot failed and had the message already, the text says that this turn can have done a part of it.
 - **one thought in several messages** is left out whole when one of them is deleted, or edited after the quiet time, with the same text as a reply to a part that is still there. a part that you repaired takes its new text. a repaired part that is not for the bot any more is left out alone. messages that waited for a closed orca are looked at one by one, and the others still go.
 - **an order that the bot has already cannot be taken back.** stop it in orca: a new message can wait until the bot has answered. only a second attempt after a failed turn does not happen then.
@@ -371,7 +375,7 @@ when orca says that a turn failed, the bridge asks the bot the same question one
 - **one message for each outage.** the first message of an owner, with or without the name, gets the `offline_message`. later ones get no text until orca is back.
 - **the messages wait.** when orca is back, the bot gets all of them as one question, in order, each with its time. it decides what still needs an answer, and gives one reply. the bridge looks for orca at least each 15 seconds.
 - at most 20 messages wait, for 6 hours at most, and the time that the mac sleeps counts. the oldest ones go first, and the bot hears how many are gone. a restart of the bridge keeps them.
-- **`kali help`, `kali status` and `kali prs` work for an owner** in this time, with no model. they need a clear address. they do not go to the bot.
+- **`kali help`, `kali status` and `kali prs` work for an owner** in this time, with no model. they need a clear address. they do not go to the bot. the answer first waits for one check of orca, because the bridge reads your message again after it: normally short, 30 seconds at most.
 - a message that perhaps reached the bot is not sent again, as always.
 - **when orca is back but its mailbox or chat is not usable,** the messages still wait. after about 2 minutes the channel gets one message that the owner must check the bridge, and the log names the cause.
 
