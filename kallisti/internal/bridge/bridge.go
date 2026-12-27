@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/cortexobscura/orca-bridges/core/orca"
+	"github.com/cortexobscura/orca-bridges/core/secret"
 	"github.com/cortexobscura/orca-bridges/kallisti/internal/kallisti"
 )
 
@@ -1270,21 +1271,21 @@ func (b *Bridge) deliver(q question, text string) error {
 	if b.reacting[q.Message] {
 		return nil // It has its answer.
 	}
-	silent := strings.Contains(strings.ToUpper(clean(text)), silentForm)
+	silent := strings.Contains(strings.ToUpper(secret.Clean(text)), silentForm)
 	if emoji := reaction(text); emoji != "" {
 		b.react(q, emoji)
 		return nil
 	}
-	if q.Unsure && (strings.TrimSpace(text) == "NO_REPLY" || formWord.MatchString(clean(text))) {
+	if q.Unsure && (strings.TrimSpace(text) == "NO_REPLY" || formWord.MatchString(secret.Clean(text))) {
 		text = ""
 	}
 	parts := split(text, b.cfg.Limits.AnswerChars)
-	if hasSecret(text) {
+	if secrets.In(text) {
 		b.log.Warn("a secret was removed from an answer", "message", q.Message, "question", q.ID)
 	}
 	b.log.Info("answer", "message", q.Message, "question", q.ID, "chars", utf8.RuneCountInString(text), "parts", len(parts), "seconds", int(time.Since(q.Sent).Seconds()))
 	// The bot can find that nothing from an outage needs an answer any more.
-	if len(parts) == 0 && (q.Unsure || q.CatchUp && formWord.MatchString(clean(text))) {
+	if len(parts) == 0 && (q.Unsure || q.CatchUp && formWord.MatchString(secret.Clean(text))) {
 		what := "nothing to post"
 		if silent {
 			what = "the bot stays silent"

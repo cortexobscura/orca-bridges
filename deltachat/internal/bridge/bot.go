@@ -793,7 +793,7 @@ func (b *Bridge) deliver(q question, text, mail string) error {
 	s, now := &b.state, b.now()
 	b.bot.answered = append(b.bot.answered[max(0, len(b.bot.answered)-maxAnswered+1):], answered{id: q.ID, chat: q.Chat, mail: mail, reply: q.Reply})
 	parts := split(text)
-	if hasSecret(text) {
+	if secrets.In(text) {
 		b.log.Warn("a secret was removed from an answer", "message", q.Reply, "question", q.ID)
 	}
 	b.log.Info("answer", "message", q.Reply, "question", q.ID, "chars", utf8.RuneCountInString(text), "parts", len(parts), "seconds", int(now.Sub(q.Sent).Seconds()))

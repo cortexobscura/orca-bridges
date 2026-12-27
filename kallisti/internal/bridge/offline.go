@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/cortexobscura/orca-bridges/core/orca"
+	"github.com/cortexobscura/orca-bridges/core/secret"
 )
 
 const (
@@ -52,7 +53,7 @@ func (c Config) offlineText(name string) string {
 	if !username.MatchString(name) {
 		name = "there"
 	}
-	return pingAll.ReplaceAllString(redact(clean(strings.ReplaceAll(c.Offline, "{user}", name))), "@\u200b$1")
+	return pingAll.ReplaceAllString(secrets.Redact(secret.Clean(strings.ReplaceAll(c.Offline, "{user}", name))), "@\u200b$1")
 }
 
 // hold keeps a question that surely did not reach the bot until Orca is back.
