@@ -150,7 +150,7 @@ a stop waits for a send to orca that has begun, for a minute at most.
 
 for a new version: `kali stop`, build to the same path, `kali start`. an older version cannot read a state file with the new mailbox fields or `own_messages`.
 
-to go back to a version from before `unaddressed_messages`, remove that field and the two `unaddressed_*` limits from the configuration. also remove `offline_message` and the two `offline_*` limits. the state file needs a change only when a question is in it, or `outage`: then remove `outage`, and remove `first_message_id`, `unaddressed`, `last`, `said`, `ended`, `missed`, `lost` and `catch_up` from each entry in `queue`, `open` and `late`.
+to go back to a version from before `unaddressed_messages`, remove that field and the two `unaddressed_*` limits from the configuration. also remove `offline_message` and the two `offline_*` limits. the state file needs a change only when a question is in it, or `outage`: then remove `outage`, and remove `first_message_id`, `unaddressed`, `last`, `said`, `ended`, `missed`, `lost`, `catch_up` and `failed` from each entry in `queue`, `open` and `late`.
 
 the log is `~/Library/Logs/kali/kali.log`. at 1 mib it moves to `kali.log.1`, and three old files stay. the report of a program crash goes to `kali.log.crash`.
 
@@ -257,7 +257,7 @@ the bridge knows its newest 1000 answers to owners and its newest 1000 replies t
 each other message of an owner goes to the bot too, marked as not clearly addressed: `what is the status, kali?`, `kali?`, or one with no name. the bot answers, reacts with one emoji, or stays silent, and it is told to stay silent when it is not sure.
 
 - these messages stay with the bridge: one that starts with `@` and another name, and a reply to a message that is not from `kali`, unless it has `@kali` or starts with `kali`. a reply to your own message counts as such a reply too, because the bridge cannot tell whose it is.
-- the channel sees no 👀 and no word about a failure. the log has it.
+- the channel sees no 👀 and no word about a failure. the log has it. one failure is told: the turn of the bot failed, and [the second attempt](#when-the-turn-of-the-bot-fails) gave no answer either.
 - they have their own rate, and a clear question goes before them.
 - a message of a member or of another person never gets to the bot.
 - `"unaddressed_messages": false` turns this off. the default is `true`, because the owner decided that the bot takes part in the channel, only owners can cause it, and a wrong guess is a silent one. the cost is a turn of the bot for each such thought.
@@ -273,11 +273,16 @@ each other message of an owner goes to the bot too, marked as not clearly addres
 - the answer, as a reply, or one emoji as a reaction, for example for a "thanks". a long answer comes in more than one message, and is cut after 6000 characters.
 - "no answer yet": the bot needs longer than 10 minutes. the answer still comes if it arrives in one day.
 - "the bot ended its turn, but i cannot read its answer from here": the bot worked for so long that orca no longer shows the bridge your question. the answer can be in the chat in orca. please ask again.
-- "i do not know if the bot got your question": the bridge or orca stopped in the middle of the send. the bridge never sends a question two times.
+- "i do not know if the bot got your question": the bridge or orca stopped in the middle of the send. the bridge does not send it again.
+- "the bot could not answer, because its turn failed": see [when the turn of the bot fails](#when-the-turn-of-the-bot-fails).
 - a short refusal: too many questions, or too long.
 - the offline message; see [when orca is closed](#when-orca-is-closed).
 
 this is for a clear question of an owner. a member gets one reply and no reaction.
+
+## when the turn of the bot fails
+
+when orca says that a turn failed, the bridge asks the bot the same question one more time, about 5 seconds later and only when the chat does not work. the bot is told that this is a second attempt, and to check what the first turn already did. an answer to either one counts, and the channel gets one answer. when the second turn fails too, an owner gets "the bot could not answer, because its turn failed. please ask again.", also for a message with no clear address. a question that is already too old to send (10 minutes with no clear address, else 2 hours) is not asked again, and gets the same text.
 
 ## when orca is closed
 
@@ -344,7 +349,7 @@ when the mailbox terminal is gone:
 
 when a fixed `chat_id` closes, each new question is refused too. change `chat_id` to `new` or to an open chat, and start the bridge again. with `new` the bridge starts another chat by itself.
 
-logs have ids, sizes, times and error codes, and no message text. each decision has the user id, the role and `access=allow` or `access=refuse`. `-v` also logs dropped messages from the channel, such as those of users with no role. the state file has the text of waiting questions, also those that wait for orca, and of answers that are not posted yet.
+logs have ids, sizes, times and error codes, and no message text. each decision has the user id, the role and `access=allow` or `access=refuse`. `-v` also logs dropped messages from the channel, such as those of users with no role. the state file has the text of waiting questions, also those that wait for orca, of questions that the bot has and that can need a second attempt (for one day at most), and of answers that are not posted yet.
 
 ## development
 

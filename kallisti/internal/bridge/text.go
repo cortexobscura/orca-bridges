@@ -247,6 +247,11 @@ const lateInstructions = `You were offline. "late_messages" has what owners wrot
 
 `
 
+// retryInstructions come last when the first turn for the question failed.
+const retryInstructions = `This is the second attempt for the same message. Your first turn for it failed before you answered, and the channel got no answer. That turn can have started work, or even finished it. Before you repeat any work, check what it already did, and go on from there. Answer this question, and not the first one.
+
+`
+
 // lateMessage is one message from an outage, as the bot gets it.
 type lateMessage struct {
 	Message int64  `json:"message_id"`
@@ -277,6 +282,9 @@ func questionBody(channel int64, q question, recent ...said) string {
 	}
 	if late != nil {
 		b.WriteString(lateInstructions)
+	}
+	if q.Failed != nil {
+		b.WriteString(retryInstructions)
 	}
 	enc := json.NewEncoder(&data)
 	enc.SetEscapeHTML(false)

@@ -19,7 +19,7 @@ func (b *Bridge) hear(m kallisti.Message, text, by string, now time.Time) error 
 	var old question
 	at := -1
 	for i, o := range s.Queue {
-		if o.User == user && !b.ready(o, now) && m.At-o.Said <= b.quiet.Milliseconds() {
+		if o.User == user && o.Failed == nil && !b.ready(o, now) && m.At-o.Said <= b.quiet.Milliseconds() {
 			at = i
 		}
 	}
@@ -124,6 +124,8 @@ func (b *Bridge) next(now time.Time) *question {
 		q := &b.store.Queue[i]
 		switch {
 		case !b.ready(*q, now):
+		case q.Failed != nil && (b.store.Outage != nil || b.store.Open != nil || b.reacting[q.Message] || now.Before(b.probeAfter)):
+			// A second attempt never goes to an Orca that is offline.
 		case !q.Unsure:
 			return q
 		case unsure == nil:

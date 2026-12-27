@@ -268,6 +268,16 @@ func NoticeFor(m Message, question, chat string) bool {
 		noticeOf(m) == question && (m.From == session+chat || strings.HasPrefix(m.From, "run:"))
 }
 
+// failedTurn is how Orca 1.4.323 words a notice about a turn that failed, with
+// or without a reason. A turn that failed at a usage limit and that Orca
+// continues by itself has another end, and does not count.
+var failedTurn = regexp.MustCompile(`(?s)'s turn failed(?: with an error\.|: .*) It ended without answering your question\b`)
+
+// TurnFailed reports whether a notice says that the turn failed, and did not
+// only end. Nothing but the text of the notice has this. A notice that Orca
+// cleared has an answer, so it never counts.
+func TurnFailed(m Message) bool { return noticeOf(m) != "" && failedTurn.MatchString(m.Body) }
+
 const noReply = "NO_REPLY"
 
 // Entry is one line of a chat transcript.

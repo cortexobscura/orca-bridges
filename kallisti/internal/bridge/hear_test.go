@@ -156,12 +156,12 @@ func TestUnaddressedMessageStaysSilent(t *testing.T) {
 		"small letters":  {"answer", "kali_silent", "stays silent"},
 		"with a reason":  {"answer", silentForm + " - this is not for me", "stays silent"},
 		"in code":        {"answer", "`" + silentForm + "`", "stays silent"},
-		"no emoji":       {"answer", reactForm, "stays silent"},
-		"unknown emoji":  {"answer", reactForm + " " + received, "stays silent"},
-		"two emoji":      {"answer", reactForm + " 👍 👍", "stays silent"},
-		"emoji and text": {"answer", reactForm + " 👍 done", "stays silent"},
-		"no reply":       {"answer", "NO_REPLY", "stays silent"},
-		"only in chat":   {"notice", "", "stays silent"},
+		"no emoji":       {"answer", reactForm, "nothing to post"},
+		"unknown emoji":  {"answer", reactForm + " " + received, "nothing to post"},
+		"two emoji":      {"answer", reactForm + " 👍 👍", "nothing to post"},
+		"emoji and text": {"answer", reactForm + " 👍 done", "nothing to post"},
+		"no reply":       {"answer", "NO_REPLY", "nothing to post"},
+		"only in chat":   {"notice", "", "ended with no answer"},
 		"uncertain":      {"timeout", "", "send failed"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -174,6 +174,9 @@ func TestUnaddressedMessageStaysSilent(t *testing.T) {
 			w.eventually("settled", w.settled)
 			if p, r := w.server.texts(), w.server.reacts(); len(p)+len(r) != 0 {
 				t.Errorf("posts %q, reactions %q", p, r)
+			}
+			if strings.Contains(w.log.String(), "stays silent") != (c.log == "stays silent") {
+				t.Errorf("the log says the wrong thing:\n%s", w.log)
 			}
 		})
 	}

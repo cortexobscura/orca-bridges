@@ -50,8 +50,53 @@ type question struct {
 	// Lost counts the ones that were dropped.
 	Missed []question `json:"missed,omitempty"`
 	Lost   int        `json:"lost,omitempty"`
-	// CatchUp is true after such a question was sent, when Missed is empty.
+	// CatchUp is true after such a question was sent.
 	CatchUp bool `json:"catch_up,omitempty"`
+	// Failed is the first attempt, when its turn failed. The question is then
+	// asked one more time, and never again. An answer to either one counts.
+	Failed *attempt `json:"failed,omitempty"`
+}
+
+// attempt is one time that Orca got a question.
+type attempt struct {
+	ID      string `json:"question_id"`
+	Chat    string `json:"chat_id"`
+	Mailbox string `json:"mailbox,omitempty"`
+}
+
+// attempts returns each time that Orca got the question, the newest first.
+func (q question) attempts() []attempt {
+	var all []attempt
+	if q.ID != "" {
+		all = append(all, attempt{q.ID, q.Chat, q.Mailbox})
+	}
+	if q.Failed != nil {
+		all = append(all, *q.Failed)
+	}
+	return all
+}
+
+// chat returns the chat that got the attempt with this Orca id, or "".
+func (q question) chat(id string) string {
+	for _, a := range q.attempts() {
+		if a.ID == id {
+			return a.Chat
+		}
+	}
+	return ""
+}
+
+// has reports whether Orca got the question with this id.
+func (q question) has(id string) bool {
+	return slices.ContainsFunc(q.attempts(), func(a attempt) bool { return a.ID == id })
+}
+
+// key is an Orca id that finds the question, also before its second attempt.
+func (q question) key() string {
+	if q.ID == "" && q.Failed != nil {
+		return q.Failed.ID
+	}
+	return q.ID
 }
 
 // post is one chat message that still has to be stored by the server.
@@ -70,8 +115,8 @@ type handled struct {
 	Asked bool `json:"asked,omitempty"`
 }
 
-// state is everything a restart needs. A question's text leaves it when it is
-// sent, and an answer's when it is posted.
+// state is everything a restart needs. A question's text leaves it when the
+// question needs no second attempt any more, and an answer's when it is posted.
 type state struct {
 	Version int    `json:"version"`
 	Server  string `json:"server"`
@@ -106,6 +151,18 @@ func (s *state) sent() []question {
 		qs = append(qs, *s.Open)
 	}
 	return append(qs, s.Late...)
+}
+
+// awaited returns the questions that an answer can still come for. This has
+// also the ones that wait for their second attempt.
+func (s *state) awaited() []question {
+	qs := s.sent()
+	for _, q := range s.Queue {
+		if q.Failed != nil {
+			qs = append(qs, q)
+		}
+	}
+	return qs
 }
 
 const stateVersion = 1
@@ -344,17 +401,18 @@ func (s *state) unqueue(message int64) {
 	s.Queue = slices.DeleteFunc(s.Queue, func(q question) bool { return q.Message == message })
 }
 
-// find returns the sent question with this Orca id, open or late.
+// find returns the question that Orca got with this id, in either attempt.
 func (s *state) find(id string) *question {
 	if id == "" {
 		return nil
 	}
-	if s.Open != nil && s.Open.ID == id {
+	has := func(q question) bool { return q.has(id) }
+	if s.Open != nil && has(*s.Open) {
 		return s.Open
 	}
-	for i := range s.Late {
-		if s.Late[i].ID == id {
-			return &s.Late[i]
+	for _, qs := range [][]question{s.Late, s.Queue} {
+		if i := slices.IndexFunc(qs, has); i >= 0 {
+			return &qs[i]
 		}
 	}
 	return nil
@@ -362,14 +420,13 @@ func (s *state) find(id string) *question {
 
 // settle removes a question that needs nothing more from Orca.
 func (s *state) settle(id string) {
-	if s.Open != nil && s.Open.ID == id {
-		s.Open = nil
+	if id == "" {
 		return
 	}
-	for i := range s.Late {
-		if s.Late[i].ID == id {
-			s.Late = append(s.Late[:i], s.Late[i+1:]...)
-			return
-		}
+	has := func(q question) bool { return q.has(id) }
+	if s.Open != nil && has(*s.Open) {
+		s.Open = nil
 	}
+	s.Late = slices.DeleteFunc(s.Late, has)
+	s.Queue = slices.DeleteFunc(s.Queue, has)
 }
