@@ -1,0 +1,1195 @@
+package matrixtest
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+
+	"github.com/cortexobscura/orca-bridges/matrix/internal/bridge"
+	"github.com/cortexobscura/orca-bridges/matrix/internal/matrix"
+)
+
+// These proofs use the setup, the pairing and the status of the real program,
+// with a folder for each. Only the terminal and the client of the owner are not
+// real.
+func (e Env) bridgeProofs() []Proof {
+	list := []Proof{
+		{Name: "7 setup, and a second one that changes nothing", Run: e.setUp},
+		{Name: "7 a login that the homeserver has ended", Run: e.endedLogin},
+		{Name: "7 a lost store that is found in pair", Run: e.lostInPair},
+		{Name: "8 the rooms that are not right, and then the right one", Run: e.wrongRooms},
+		{Name: "8 a third member while the owner looks for the key", Run: e.lateMember},
+		{Name: "8 a wrong key", Run: e.wrongKey},
+		{Name: "8 a pairing that is stopped", Run: func(ctx context.Context) error { return e.stopped(ctx, false) }},
+		{Name: "8 a pairing that takes too long", Run: func(ctx context.Context) error { return e.stopped(ctx, true) }},
+		{Name: "8 the same key again, also with no state file", Run: e.pairAgain},
+		{Name: "8 a changed master key", Run: e.changedKey},
+		{Name: "8 an old key comes back when the state file is lost", Run: e.oldKeyAgain},
+		{Name: "8 two processes at once", Run: e.twoAtOnce},
+	}
+	for _, what := range []string{"crypto.db", "an empty crypto.db", "login.json", "both"} {
+		list = append(list, Proof{Name: "7 a lost store: " + what, Run: func(ctx context.Context) error { return e.lostStore(ctx, what, "") }})
+	}
+	for _, step := range []string{"planned", "login", "signed", "old"} {
+		list = append(list, Proof{Name: fmt.Sprintf("7 a lost store, and killed after %q", step),
+			Run: func(ctx context.Context) error { return e.lostStore(ctx, "crypto.db", step) }})
+	}
+	for _, step := range []string{"planned", "store", "logged in", "login", "device keys", "seeds", "identity", "signed"} {
+		list = append(list, Proof{Name: fmt.Sprintf("7 setup killed after %q", step),
+			Run: func(ctx context.Context) error { return e.killedSetup(ctx, step) }})
+	}
+	for _, step := range []string{"room noted", "joined", "proved", "paired", "left"} {
+		list = append(list, Proof{Name: fmt.Sprintf("8 pair killed after %q", step),
+			Run: func(ctx context.Context) error { return e.killedPair(ctx, step) }})
+	}
+	return list
+}
+
+// place is a data folder of kali-matrix.
+type place struct {
+	e           Env
+	dir, shared string
+	owner       *party
+	bot         *party // the account, with no device
+}
+
+func (e Env) place(ctx context.Context) (_ *place, err error) {
+	x := &place{e: e}
+	if x.owner, err = e.person(ctx, "owner"); err != nil {
+		return nil, err
+	}
+	if x.bot, err = e.account(ctx, "bot"); err != nil {
+		return nil, err
+	}
+	if _, err = x.bot.Logout(ctx); err != nil { // the registration has made a device
+		return nil, err
+	}
+	top, err := os.MkdirTemp("", "matrix-proof-")
+	if err != nil {
+		return nil, err
+	}
+	x.dir, x.shared = filepath.Join(top, "bot"), filepath.Join(top, "shared")
+	if err = os.Mkdir(x.dir, 0o700); err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(obj{"homeserver": e.URL, "bot": x.bot.UserID, "owner": x.owner.UserID})
+	if err == nil {
+		err = os.WriteFile(filepath.Join(x.dir, "config.json"), b, 0o600)
+	}
+	return x, err
+}
+
+func (x *place) end() { _ = os.RemoveAll(filepath.Dir(x.dir)) }
+
+func (x *place) open(o bridge.Options) (*bridge.Folder, error) {
+	o.Shared = x.shared
+	return bridge.Open(x.dir, o)
+}
+
+// ready is a place whose setup is complete.
+func (e Env) ready(ctx context.Context) (*place, error) {
+	x, err := e.place(ctx)
+	if err == nil {
+		_, err = x.setup(ctx, x.bot.password)
+	}
+	return x, err
+}
+
+var errAsked = errors.New("it asked for a password that it does not need")
+
+// setup runs it. With no password, it must not ask for one.
+func (x *place) setup(ctx context.Context, password string) (string, error) {
+	f, err := x.open(bridge.Options{})
+	if err != nil {
+		return "", err
+	}
+	asked := 0
+	var out bytes.Buffer
+	err = f.Setup(ctx, func(context.Context) (string, error) {
+		if asked++; password == "" || asked > 1 {
+			return "", errAsked
+		}
+		return password, nil
+	}, &out)
+	if password != "" && strings.Contains(out.String()+fmt.Sprint(err), password) {
+		return "", errors.New("the password is on the screen")
+	}
+	return out.String(), err
+}
+
+// status runs it, and checks that it tells no name.
+func (x *place) status(ctx context.Context, ready bool, want ...string) error {
+	f, err := x.open(bridge.Options{})
+	if err != nil {
+		return err
+	}
+	var out bytes.Buffer
+	got, err := f.Status(ctx, &out)
+	text := out.String()
+	if err != nil || got != ready {
+		return fmt.Errorf("the status: ready is %v, not %v, %w:\n%s", got, ready, orNil(err), text)
+	}
+	for _, w := range want {
+		if !strings.Contains(text, w) {
+			return fmt.Errorf("the status does not say %q:\n%s", w, text)
+		}
+	}
+	secrets := []string{"@", "!", x.owner.UserID.String(), x.bot.UserID.String()}
+	if l, err := x.login(); err == nil && l.Token != "" {
+		secrets = append(secrets, l.Token)
+	}
+	for _, s := range secrets {
+		if strings.Contains(text, s) {
+			return fmt.Errorf("the status shows a name or a secret:\n%s", text)
+		}
+	}
+	return nil
+}
+
+func (x *place) login() (l matrix.Login, err error) {
+	b, err := os.ReadFile(filepath.Join(x.dir, "login.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &l)
+	}
+	return l, err
+}
+
+// record is what state.json has.
+type bridgeRecord struct {
+	Pairing *struct {
+		matrix.Pairing
+		BotKey string `json:"bot_key"`
+	} `json:"pairing"`
+	Leave []string `json:"leave"`
+}
+
+func (x *place) record() (r bridgeRecord, err error) {
+	b, err := os.ReadFile(filepath.Join(x.dir, "state.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return r, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &r)
+	}
+	return r, err
+}
+
+// paired checks the saved pairing, and that the bot is in this one room alone.
+func (x *place) paired(ctx context.Context, room id.RoomID, key string) error {
+	r, err := x.record()
+	if err != nil {
+		return err
+	}
+	if r.Pairing == nil || r.Pairing.Room != room.String() || r.Pairing.MasterKey != key ||
+		r.Pairing.Owner != x.owner.UserID.String() || len(r.Leave) > 0 {
+		return errors.New("the saved pairing is not the right one")
+	}
+	return x.in(ctx, room)
+}
+
+// in checks the rooms of the bot, as the homeserver has them.
+func (x *place) in(ctx context.Context, want ...id.RoomID) error {
+	c, err := x.client()
+	if err != nil {
+		return err
+	}
+	got, err := c.JoinedRooms(ctx)
+	if err != nil {
+		return err
+	}
+	slices.Sort(got.JoinedRooms)
+	slices.Sort(want)
+	if !slices.Equal(got.JoinedRooms, want) {
+		return fmt.Errorf("the bot is in %d rooms, and not in the %d right ones", len(got.JoinedRooms), len(want))
+	}
+	return nil
+}
+
+// client uses the login of the bot, for questions that the program does not ask.
+func (x *place) client() (*mautrix.Client, error) {
+	l, err := x.login()
+	if err != nil {
+		return nil, err
+	}
+	return mautrix.NewClient(x.e.URL, x.bot.UserID, l.Token)
+}
+
+// devices checks that the bot has these devices and no other one, and that the
+// first one has keys on the homeserver, with the signature of the identity.
+func (x *place) devices(ctx context.Context, want ...string) error {
+	c, err := x.client()
+	if err != nil {
+		return err
+	}
+	got, err := c.GetDevicesInfo(ctx)
+	if err != nil {
+		return err
+	}
+	var names []string
+	for _, d := range got.Devices {
+		names = append(names, d.DeviceID.String())
+	}
+	first := want[0]
+	slices.Sort(names)
+	slices.Sort(want)
+	if !slices.Equal(names, want) {
+		return fmt.Errorf("the bot has %d devices, and not the %d right ones", len(names), len(want))
+	}
+	keys, err := c.QueryKeys(ctx, &mautrix.ReqQueryKeys{DeviceKeys: mautrix.DeviceKeysRequest{x.bot.UserID: {}}})
+	if err != nil {
+		return err
+	}
+	device := keys.DeviceKeys[x.bot.UserID][id.DeviceID(first)]
+	if len(device.Signatures[x.bot.UserID]) != 2 {
+		return errors.New("the device of the bot is not signed")
+	}
+	return nil
+}
+
+// session is a pairing that runs, with a person at its terminal.
+type session struct {
+	lock  sync.Mutex
+	text  bytes.Buffer
+	typed chan string
+	ended chan error
+	stop  func()
+}
+
+func (s *session) Write(b []byte) (int, error) {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	return s.text.Write(b)
+}
+
+func (s *session) shown() string {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	return s.text.String()
+}
+
+func (s *session) line(ctx context.Context) (string, error) {
+	select {
+	case text := <-s.typed:
+		return text, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// sees waits for a text on the screen.
+func (s *session) sees(text string) error {
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if strings.Contains(s.shown(), text) {
+			return nil
+		}
+		select {
+		case err := <-s.ended:
+			return fmt.Errorf("the pairing ended before %q: %w", text, orNil(err))
+		default:
+		}
+	}
+	return fmt.Errorf("the screen never had %q:\n%s", text, s.shown())
+}
+
+func (s *session) end() error {
+	select {
+	case err := <-s.ended:
+		return err
+	case <-time.After(30 * time.Second):
+		return errors.New("the pairing does not end")
+	}
+}
+
+const (
+	waits = "now open a new direct"
+	asks  = "paste it here"
+)
+
+func (x *place) pair(ctx context.Context, o bridge.Options) (*session, error) {
+	f, err := x.open(o)
+	if err != nil {
+		return nil, err
+	}
+	s := &session{typed: make(chan string, 5), ended: make(chan error, 1)}
+	ctx, s.stop = context.WithCancel(ctx)
+	go func() { s.ended <- f.Pair(ctx, s.line, s) }()
+	return s, nil
+}
+
+// pairWith goes the whole way. With an empty key, the program must not ask.
+func (x *place) pairWith(ctx context.Context, key string) (id.RoomID, error) {
+	s, err := x.pair(ctx, bridge.Options{})
+	if err != nil {
+		return "", err
+	}
+	defer s.stop()
+	if err = s.sees(waits); err != nil {
+		return "", err
+	}
+	room, err := x.owner.room(ctx, x.bot.UserID)
+	if err != nil {
+		return "", err
+	}
+	if key != "" {
+		if err = s.sees(asks); err != nil {
+			return room, err
+		}
+		s.typed <- key
+	} else if err = s.sees("paired."); err != nil {
+		return room, err
+	}
+	if err = s.end(); err != nil {
+		return room, err
+	}
+	if key == "" && strings.Contains(s.shown(), asks) {
+		return room, errors.New("it asked for a key that it does not need")
+	}
+	return room, nil
+}
+
+func (x *place) member(ctx context.Context, room id.RoomID) (string, error) {
+	state, err := x.owner.State(ctx, room)
+	if err != nil {
+		return "", err
+	}
+	evt := state[event.StateMember][x.bot.UserID.String()]
+	if evt == nil {
+		return "", nil
+	}
+	how, _ := evt.Content.Raw["membership"].(string)
+	return how, nil
+}
+
+func (e Env) setUp(ctx context.Context) error {
+	p := newProxy(e.URL)
+	defer p.Close()
+	e.URL = p.URL
+	x, err := e.place(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	if err = x.status(ctx, false, "run kali-matrix setup"); err != nil {
+		return err
+	}
+	if _, err = x.setup(ctx, "wrong"); !errors.Is(err, matrix.ErrPassword) {
+		return fmt.Errorf("a wrong password: %w", orNil(err))
+	}
+	if err = x.status(ctx, false, "not complete. run kali-matrix setup"); err != nil {
+		return err
+	}
+	p.lie("/login", func(o obj) { o["device_id"] = "OTHER" })
+	if _, err = x.setup(ctx, x.bot.password); err == nil || !strings.Contains(err.Error(), "another user or device") {
+		return fmt.Errorf("a login for another device: %w", orNil(err))
+	}
+	if l, err := x.login(); err != nil || l.Token != "" {
+		return fmt.Errorf("the login for another device is saved: %w", orNil(err))
+	}
+	p.lie("/login", func(obj) {})
+	out, err := x.setup(ctx, x.bot.password)
+	if err != nil {
+		return err
+	}
+	first, err := x.login()
+	if err != nil {
+		return err
+	}
+	if first.MasterKey == "" || !strings.Contains(out, first.MasterKey) || strings.Contains(out, first.Token) {
+		return errors.New("setup does not show the master key, or it shows the token")
+	}
+	if err = x.devices(ctx, first.Device); err != nil {
+		return err
+	}
+	if err = x.status(ctx, false, "complete, as device "+first.Device, first.MasterKey, "not paired", "it takes the login"); err != nil {
+		return err
+	}
+	err = filepath.WalkDir(x.dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(path) // #nosec G122 G304 -- a file of this proof
+		if err == nil && bytes.Contains(b, []byte(x.bot.password)) {
+			err = fmt.Errorf("the password is in %s", d.Name())
+		}
+		if info, err2 := d.Info(); err2 != nil || info.Mode().Perm() != 0o600 {
+			err = errors.Join(err, err2, fmt.Errorf("others can read %s", d.Name()))
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	before, calls := first, len(p.calls(""))
+	if out, err = x.setup(ctx, ""); err != nil {
+		return named("a second setup", err)
+	}
+	if !strings.Contains(out, "nothing was changed") || !strings.Contains(out, first.MasterKey) {
+		return fmt.Errorf("the second setup says: %s", out)
+	}
+	for _, c := range p.calls("")[calls:] {
+		if !strings.HasSuffix(c.path, "/keys/query") && !strings.HasSuffix(c.path, "/devices") {
+			return fmt.Errorf("the second setup makes a request to %s", c.path)
+		}
+	}
+	after, err := x.login()
+	if err != nil {
+		return err
+	}
+	if a, b := fmt.Sprint(before), fmt.Sprint(after); a != b {
+		return errors.New("the second setup changed the login")
+	}
+	return x.devices(ctx, first.Device)
+}
+
+func (x *place) child(ctx context.Context, command, answer, step string) (killed bool, err error) {
+	return spawn(ctx, x.dir, step, 1, x.env(command, answer)...)
+}
+
+func (x *place) env(command, answer string) []string {
+	return []string{childCommand + "=" + command, childShared + "=" + x.shared, childAnswer + "=" + answer}
+}
+
+// commandChild is kali-matrix in a process of its own. The answer is what the
+// person types.
+func commandChild(ctx context.Context, dir, command string, step func(string)) error {
+	f, err := bridge.Open(dir, bridge.Options{Shared: os.Getenv(childShared), Step: step})
+	if err != nil {
+		return err
+	}
+	answer := func(ctx context.Context) (string, error) {
+		if text := os.Getenv(childAnswer); text != "" {
+			return text, nil
+		}
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	if command == "setup" {
+		return f.Setup(ctx, answer, os.Stdout)
+	}
+	return f.Pair(ctx, answer, os.Stdout)
+}
+
+func (e Env) killedSetup(ctx context.Context, step string) error {
+	x, err := e.place(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	if killed, err := x.child(ctx, "setup", x.bot.password, step); err != nil || !killed {
+		return fmt.Errorf("the child was not killed: %w", orNil(err))
+	}
+	first, err := x.login()
+	if err != nil {
+		return err
+	}
+	password := x.bot.password
+	if first.Token != "" {
+		password = "" // the login is done, so nothing needs it any more
+	}
+	if _, err = x.setup(ctx, password); err != nil {
+		return named("setup again", err)
+	}
+	if err = x.devices(ctx, first.Device); err != nil {
+		return err
+	}
+	room, err := x.pairWith(ctx, x.owner.master())
+	if err != nil {
+		return err
+	}
+	return x.works(ctx, room)
+}
+
+// works checks that the bot of the program can do its work: the owner reads its
+// text, and it reads the one of the owner.
+func (x *place) works(ctx context.Context, room id.RoomID) error {
+	if err := x.paired(ctx, room, x.owner.master()); err != nil {
+		return err
+	}
+	if err := x.status(ctx, true, "the same as at the pairing", "encrypted, with the owner and the bot alone"); err != nil {
+		return err
+	}
+	texts, sealed, err := x.owner.reads(ctx, room, x.bot.UserID)
+	if err != nil || sealed != 1 || len(texts) != 1 {
+		return fmt.Errorf("the owner reads %d of %d texts: %w", len(texts), sealed, orNil(err))
+	}
+	r, err := x.record()
+	if err != nil {
+		return err
+	}
+	b := &bot{dir: x.dir, pair: r.Pairing.Pairing}
+	if err = b.open(ctx, x.owner); err != nil {
+		return err
+	}
+	defer b.Close()
+	sent, err := x.owner.tell(ctx, room, x.bot.UserID, "one")
+	if err != nil {
+		return err
+	}
+	return b.expect(ctx, sent, passed)
+}
+
+// lostStore checks that a lost store always means a new device, and that the old
+// one is gone after it. With a step, the second setup is killed there.
+func (e Env) lostStore(ctx context.Context, what, step string) error {
+	x, err := e.ready(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	if _, err = x.pairWith(ctx, x.owner.master()); err != nil {
+		return err
+	}
+	before, err := x.login()
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{"crypto.db", "crypto.db-wal", "crypto.db-shm", "login.json"} {
+		if isLogin := name == "login.json"; what != "both" && isLogin != (what == "login.json") {
+			continue
+		}
+		if err = os.Remove(filepath.Join(x.dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	if what == "an empty crypto.db" {
+		if err = os.WriteFile(filepath.Join(x.dir, "crypto.db"), nil, 0o600); err != nil {
+			return err
+		}
+	}
+	password := x.bot.password
+	if step != "" {
+		if killed, err := x.child(ctx, "setup", password, step); err != nil || !killed {
+			return fmt.Errorf("the child was not killed: %w", orNil(err))
+		}
+		if step == "signed" || step == "old" {
+			password = "" // the old device goes with its own login
+		}
+	}
+	out, err := x.setup(ctx, password)
+	if err != nil {
+		return err
+	}
+	after, err := x.login()
+	if err != nil {
+		return err
+	}
+	if after.Device == before.Device || after.MasterKey == before.MasterKey || len(after.Old) > 0 {
+		return errors.New("the new store has the old device or the old identity")
+	}
+	if what == "both" {
+		// nothing here knows the old device any more, so setup can only say it.
+		if !strings.Contains(out, "1 more device") {
+			return fmt.Errorf("setup does not tell of the other device: %s", out)
+		}
+		err = x.devices(ctx, after.Device, before.Device)
+	} else {
+		err = x.devices(ctx, after.Device)
+	}
+	if err != nil {
+		return err
+	}
+	if err = x.status(ctx, false, "paired with older keys of the bot"); err != nil {
+		return err
+	}
+	// the new identity has not signed the owner, so the owner must prove the key.
+	room, err := x.pairWith(ctx, x.owner.master())
+	if err != nil {
+		return err
+	}
+	return x.works(ctx, room)
+}
+
+func (e Env) lostInPair(ctx context.Context) error {
+	x, err := e.place(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	fails := func(want string) error {
+		s, err := x.pair(ctx, bridge.Options{})
+		if err != nil {
+			return err
+		}
+		defer s.stop()
+		if err = s.end(); err == nil || !strings.Contains(err.Error(), want) {
+			return fmt.Errorf("want %q: %w", want, orNil(err))
+		}
+		return nil
+	}
+	if err = named("with no setup", fails("run kali-matrix setup")); err != nil {
+		return err
+	}
+	if _, err = x.setup(ctx, x.bot.password); err != nil {
+		return err
+	}
+	for _, end := range []string{"", "-wal", "-shm"} {
+		if err = os.Remove(filepath.Join(x.dir, "crypto.db"+end)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	if err = named("with no store", fails(matrix.ErrLostStore.Error())); err != nil {
+		return err
+	}
+	if _, err = os.Stat(filepath.Join(x.dir, "crypto.db")); !errors.Is(err, fs.ErrNotExist) {
+		return errors.New("pair made a new store for the old device")
+	}
+	if err = os.WriteFile(filepath.Join(x.dir, "crypto.db"), nil, 0o600); err != nil {
+		return err
+	}
+	return named("with an empty store", fails(matrix.ErrLostStore.Error()))
+}
+
+func (e Env) endedLogin(ctx context.Context) error {
+	x, err := e.ready(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	if _, err = x.pairWith(ctx, x.owner.master()); err != nil {
+		return err
+	}
+	before, err := x.login()
+	if err != nil {
+		return err
+	}
+	c, err := x.client()
+	if err != nil {
+		return err
+	}
+	old, err := c.JoinedRooms(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err = c.Logout(ctx); err != nil {
+		return err
+	}
+	if err = x.status(ctx, false, "it does not take the login of the bot any more"); err != nil {
+		return err
+	}
+	s, err := x.pair(ctx, bridge.Options{})
+	if err != nil {
+		return err
+	}
+	defer s.stop()
+	if err = s.end(); !errors.Is(err, matrix.ErrToken) {
+		return fmt.Errorf("pair with a login that is gone: %w", orNil(err))
+	}
+	if _, err = x.setup(ctx, x.bot.password); err != nil {
+		return err
+	}
+	after, err := x.login()
+	if err != nil {
+		return err
+	}
+	if after.Device != before.Device || after.MasterKey != before.MasterKey || after.Token == before.Token {
+		return errors.New("the new login is not the same device with the same keys")
+	}
+	if err = x.devices(ctx, after.Device); err != nil {
+		return err
+	}
+	if err = x.paired(ctx, old.JoinedRooms[0], x.owner.master()); err != nil {
+		return named("the pairing after the new login", err)
+	}
+	if err = x.owner.catchUp(ctx); err != nil {
+		return err
+	}
+	room, err := x.pairWith(ctx, "")
+	if err != nil {
+		return err
+	}
+	return x.works(ctx, room)
+}
+
+// wrongRooms lets a stranger invite the bot, and then the owner to a room with no
+// encryption and to one with a third member. The bot leaves each, and waits on.
+func (e Env) wrongRooms(ctx context.Context) error {
+	x, err := e.ready(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	stranger, err := e.person(ctx, "stranger")
+	if err != nil {
+		return err
+	}
+	s, err := x.pair(ctx, bridge.Options{})
+	if err != nil {
+		return err
+	}
+	defer s.stop()
+	if err = s.sees(waits); err != nil {
+		return err
+	}
+	foreign, err := stranger.room(ctx, x.bot.UserID)
+	if err != nil {
+		return err
+	}
+	if err = s.sees("refused an invite of somebody else"); err != nil {
+		return err
+	}
+	state, err := stranger.State(ctx, foreign)
+	if err != nil {
+		return err
+	}
+	if how := state[event.StateMember][x.bot.UserID.String()]; how == nil || how.Content.Raw["membership"] != "leave" ||
+		strings.Contains(s.shown(), "the bot is in the room") {
+		return errors.New("the bot did not refuse the invite of the stranger")
+	}
+	plain, err := x.owner.CreateRoom(ctx, &mautrix.ReqCreateRoom{Preset: "trusted_private_chat", IsDirect: true, Invite: []id.UserID{x.bot.UserID}})
+	if err != nil {
+		return err
+	}
+	left := func(room id.RoomID, times int) error {
+		for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			how, err := x.member(ctx, room)
+			if err != nil {
+				return err
+			}
+			if how == "leave" && strings.Count(s.shown(), "the bot leaves it") == times {
+				return nil
+			}
+		}
+		return errors.New("the bot stays")
+	}
+	if err = named("a room with no encryption", left(plain.RoomID, 1)); err != nil {
+		return err
+	}
+	three, err := x.owner.room(ctx, x.bot.UserID, stranger.UserID)
+	if err != nil {
+		return err
+	}
+	if err = named("a room with a third member", left(three, 2)); err != nil {
+		return err
+	}
+	room, err := x.owner.room(ctx, x.bot.UserID)
+	if err != nil {
+		return err
+	}
+	if err = s.sees(asks); err != nil {
+		return err
+	}
+	for _, text := range []string{"", x.owner.master()[:42], " " + x.owner.master() + "\r\n"} {
+		s.typed <- text
+	}
+	if err = s.end(); err != nil {
+		return err
+	}
+	return x.works(ctx, room)
+}
+
+func (e Env) lateMember(ctx context.Context) error {
+	x, err := e.ready(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	stranger, err := e.person(ctx, "stranger")
+	if err != nil {
+		return err
+	}
+	s, err := x.pair(ctx, bridge.Options{})
+	if err != nil {
+		return err
+	}
+	defer s.stop()
+	room, err := x.owner.room(ctx, x.bot.UserID)
+	if err != nil {
+		return err
+	}
+	if err = s.sees(asks); err != nil {
+		return err
+	}
+	if _, err = x.owner.InviteUser(ctx, room, inviteOf(stranger)); err != nil {
+		return err
+	}
+	s.typed <- x.owner.master()
+	if err = s.end(); err == nil || !strings.Contains(err.Error(), "somebody else") {
+		return fmt.Errorf("a third member: %w", orNil(err))
+	}
+	return x.nothing(ctx)
+}
+
+// nothing checks that a failed pairing leaves no pairing and no room.
+func (x *place) nothing(ctx context.Context) error {
+	r, err := x.record()
+	if err != nil {
+		return err
+	}
+	if r.Pairing != nil || len(r.Leave) > 0 {
+		return errors.New("something is left in state.json")
+	}
+	return x.in(ctx)
+}
+
+func (e Env) wrongKey(ctx context.Context) error {
+	x, err := e.ready(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	stranger, err := e.person(ctx, "stranger")
+	if err != nil {
+		return err
+	}
+	right := x.owner.master()
+	flipped := "A" + right[1:]
+	if right[0] == 'A' {
+		flipped = "B" + right[1:]
+	}
+	for what, key := range map[string]string{"one other letter": flipped, "the key of a stranger": stranger.master()} {
+		if _, err = x.pairWith(ctx, key); !errors.Is(err, matrix.ErrOtherKey) {
+			return fmt.Errorf("%s: %w", what, orNil(err))
+		}
+		if err = named(what, x.nothing(ctx)); err != nil {
+			return err
+		}
+	}
+	room, err := x.pairWith(ctx, right)
+	if err != nil {
+		return err
+	}
+	return x.works(ctx, room)
+}
+
+func (e Env) stopped(ctx context.Context, late bool) error {
+	x, err := e.ready(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	o := bridge.Options{}
+	if late {
+		o.PairTime = 4 * time.Second
+	}
+	// two invites at once. the bot looks at one, and must not forget the other.
+	var rooms []id.RoomID
+	for range 2 {
+		room, err := x.owner.room(ctx, x.bot.UserID)
+		if err != nil {
+			return err
+		}
+		rooms = append(rooms, room)
+	}
+	s, err := x.pair(ctx, o)
+	if err != nil {
+		return err
+	}
+	defer s.stop()
+	if err = s.sees(asks); err != nil {
+		return err
+	}
+	want := "time for a pairing is over"
+	if !late {
+		s.stop()
+		want = context.Canceled.Error()
+	}
+	if err = s.end(); err == nil || !strings.Contains(err.Error(), want) {
+		return fmt.Errorf("want %q: %w", want, orNil(err))
+	}
+	for _, room := range rooms {
+		if how, err := x.member(ctx, room); err != nil || how != "leave" {
+			return fmt.Errorf("the bot is still there as %q: %w", how, orNil(err))
+		}
+	}
+	return x.nothing(ctx)
+}
+
+func (e Env) killedPair(ctx context.Context, step string) error {
+	x, err := e.ready(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	room, err := x.owner.room(ctx, x.bot.UserID)
+	if err != nil {
+		return err
+	}
+	answer := x.owner.master()
+	if step == "left" {
+		answer = x.owner.mach.OwnIdentity().SigningKey.String() // a wrong key
+	}
+	if killed, err := x.child(ctx, "pair", answer, step); err != nil || !killed {
+		return fmt.Errorf("the child was not killed: %w", orNil(err))
+	}
+	if step == "paired" {
+		if err = x.paired(ctx, room, x.owner.master()); err != nil {
+			return err
+		}
+		return x.status(ctx, true)
+	}
+	if step == "joined" || step == "proved" {
+		if err = named("the kill came too early", x.in(ctx, room)); err != nil {
+			return err
+		}
+	}
+	if err = x.status(ctx, false, "1 to leave"); err != nil {
+		return err
+	}
+	if _, err = x.setup(ctx, ""); err != nil {
+		return err
+	}
+	if how, err := x.member(ctx, room); err != nil || how != "leave" {
+		return fmt.Errorf("after the next start, the bot is still there as %q: %w", how, orNil(err))
+	}
+	if err = x.nothing(ctx); err != nil {
+		return err
+	}
+	// the key was proved before the last kill, so it needs no second proof.
+	key := x.owner.master()
+	if step == "proved" {
+		key = ""
+	}
+	if room, err = x.pairWith(ctx, key); err != nil {
+		return err
+	}
+	return x.works(ctx, room)
+}
+
+func (e Env) pairAgain(ctx context.Context) error {
+	x, err := e.ready(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	first, err := x.pairWith(ctx, x.owner.master())
+	if err != nil {
+		return err
+	}
+	second, err := x.pairWith(ctx, "")
+	if err != nil {
+		return err
+	}
+	if first == second {
+		return errors.New("this was no new room")
+	}
+	if err = x.paired(ctx, second, x.owner.master()); err != nil {
+		return named("the old room", err)
+	}
+	if err = os.Remove(filepath.Join(x.dir, "state.json")); err != nil {
+		return err
+	}
+	if err = x.status(ctx, false, "not paired. run kali-matrix pair"); err != nil {
+		return err
+	}
+	third, err := x.pairWith(ctx, "")
+	if err != nil {
+		return named("with no state file", err)
+	}
+	r, err := x.record()
+	if err != nil {
+		return err
+	}
+	if r.Pairing == nil || r.Pairing.Room != third.String() || r.Pairing.MasterKey != x.owner.master() {
+		return errors.New("the pairing after the loss of the state file is not the right one")
+	}
+	// nothing knows the room from before the loss.
+	return x.in(ctx, second, third)
+}
+
+func (e Env) changedKey(ctx context.Context) error {
+	x, err := e.ready(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	old := x.owner.master()
+	first, err := x.pairWith(ctx, old)
+	if err != nil {
+		return err
+	}
+	if err = x.owner.reset(ctx); err != nil {
+		return err
+	}
+	if err = x.status(ctx, false, "CHANGED since the pairing"); err != nil {
+		return err
+	}
+	if _, err = x.pairWith(ctx, old); !errors.Is(err, matrix.ErrOtherKey) {
+		return fmt.Errorf("the old key: %w", orNil(err))
+	}
+	if err = named("the old pairing after a failed one", x.paired(ctx, first, old)); err != nil {
+		return err
+	}
+	room, err := x.pairWith(ctx, x.owner.master())
+	if err != nil {
+		return err
+	}
+	return x.works(ctx, room)
+}
+
+// oldKeyAgain is a homeserver that shows a key which the owner has replaced. The
+// bot signed that key once, so only its own record tells it from the last one.
+func (e Env) oldKeyAgain(ctx context.Context) error {
+	p := newProxy(e.URL)
+	defer p.Close()
+	e.URL = p.URL
+	x, err := e.ready(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	name := x.owner.UserID.String()
+	var lock sync.Mutex
+	var kept obj
+	keep := func(o obj) {
+		if sub(sub(o, "master_keys"), name) != nil {
+			lock.Lock()
+			defer lock.Unlock()
+			kept = o
+		}
+	}
+	p.lie("/keys/query", keep)
+	if _, err = x.pairWith(ctx, x.owner.master()); err != nil {
+		return err
+	}
+	p.lie("/keys/query", func(obj) {})
+	if err = x.owner.reset(ctx); err != nil {
+		return err
+	}
+	if _, err = x.pairWith(ctx, x.owner.master()); err != nil {
+		return err
+	}
+	if err = os.Remove(filepath.Join(x.dir, "state.json")); err != nil {
+		return err
+	}
+	p.lie("/keys/query", func(o obj) {
+		if sub(sub(o, "master_keys"), name) == nil {
+			return
+		}
+		lock.Lock()
+		defer lock.Unlock()
+		for _, kind := range []string{"master_keys", "self_signing_keys", "device_keys"} {
+			sub(o, kind)[name] = sub(kept, kind)[name]
+		}
+	})
+	s, err := x.pair(ctx, bridge.Options{})
+	if err != nil {
+		return err
+	}
+	defer s.stop()
+	if err = s.sees(waits); err != nil {
+		return err
+	}
+	if _, err = x.owner.room(ctx, x.bot.UserID); err != nil {
+		return err
+	}
+	if err = s.sees("is NOT the one of the last pairing"); err != nil {
+		return err
+	}
+	if err = s.sees(asks); err != nil {
+		return err
+	}
+	s.typed <- x.owner.master() // the owner sees the right one in the client
+	if err = s.end(); !errors.Is(err, matrix.ErrOtherKey) {
+		return fmt.Errorf("the key from before the reset: %w", orNil(err))
+	}
+	return nil
+}
+
+func (e Env) twoAtOnce(ctx context.Context) error {
+	x, err := e.ready(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, self) // #nosec G204 -- this program again
+	cmd.Env = append(append(os.Environ(), childDir+"="+x.dir), x.env("pair", "")...)
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	pid := fmt.Sprintf("pair works in this folder now, as process %d", cmd.Process.Pid)
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if h, err := bridge.Running(x.dir); err != nil {
+			return err
+		} else if h.Held && h.PID == cmd.Process.Pid {
+			break
+		}
+		if time.Now().After(end) {
+			return errors.New("the first process never had the folder")
+		}
+	}
+	if err = x.status(ctx, false, pid, "it takes the login", "not paired"); err != nil {
+		return err
+	}
+	both := func(what, want string) error {
+		if _, err := x.setup(ctx, x.bot.password); err == nil || !strings.Contains(err.Error(), want) {
+			return fmt.Errorf("%s, setup: %w", what, orNil(err))
+		}
+		s, err := x.pair(ctx, bridge.Options{})
+		if err != nil {
+			return err
+		}
+		defer s.stop()
+		if err = s.end(); err == nil || !strings.Contains(err.Error(), want) {
+			return fmt.Errorf("%s, pair: %w", what, orNil(err))
+		}
+		return nil
+	}
+	if err = both("the same folder", pid); err != nil {
+		return err
+	}
+	folder := x.dir
+	x.dir += "-copy"
+	if err = os.CopyFS(x.dir, os.DirFS(folder)); err != nil {
+		return err
+	}
+	if err = os.Chmod(x.dir, 0o700); err != nil { // #nosec G302 -- a folder
+		return err
+	}
+	if err = both("a copy of the folder", "two copies must never run"); err != nil {
+		return err
+	}
+	x.dir = folder
+	if err = cmd.Process.Kill(); err != nil {
+		return err
+	}
+	_ = cmd.Wait()
+	_, err = x.setup(ctx, "")
+	return named("after a kill of the first process", err)
+}

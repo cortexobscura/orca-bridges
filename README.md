@@ -6,14 +6,14 @@ bridges between chat networks and an [orca](https://github.com/stablyai/orca) bo
 |---|---|---|
 | [kallisti/](kallisti/README.md) | kallisti: one channel, with roles for its users | works |
 | [deltachat/](deltachat/README.md) | delta chat: one person, in an encrypted private chat | works, new |
-| [matrix/](matrix/README.md) | matrix: one person, in an encrypted room | started: the way is proved, no bridge yet |
+| [matrix/](matrix/README.md) | matrix: one person, in an encrypted room | started: setup and pairing work, no messages to the bot yet |
 | | xmpp | planned |
 
 each bridge is a program of its own, with its own setup guide, configuration and service. a bridge does not need the other one.
 
 the repository is one go module. only the matrix part has dependencies, everything else uses the standard library alone. [core/](core) has the code that the bridges share: the orca client, the work with launchd and systemd, the log file of a service, the state file and its lock, the filter for secrets, the strict reader of json files, the look at the mailbox terminal and the chat of the bot, and the forms of the texts to and from the bot.
 
-**next:** the matrix bridge. the way is proved, and the setup, the pairing and the full loop come now. the shared core is done: the gates, the delivery, the pairing and the instructions stay in each bridge, because they depend on its network and its users.
+**next:** the matrix bridge. setup, pairing and status are there, and the full loop comes next. the shared core is done: the gates, the delivery, the pairing and the instructions stay in each bridge, because they depend on its network and its users.
 
 ## development
 

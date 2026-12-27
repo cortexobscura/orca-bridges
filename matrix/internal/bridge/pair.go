@@ -1,0 +1,272 @@
+package bridge
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/cortexobscura/orca-bridges/matrix/internal/matrix"
+)
+
+const (
+	pairTime = 10 * time.Minute
+	syncTime = 10 * time.Second
+	// retryTime is the pause after an error of the network.
+	retryTime = 2 * time.Second
+)
+
+var errLate = errors.New("the time for a pairing is over")
+
+// Line returns the next line that the person at the terminal writes.
+type Line func(context.Context) (string, error)
+
+// until ends a context at a time of the wall clock, because the other clock can
+// stand still while a machine sleeps.
+func until(ctx context.Context, end time.Time) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	go func() {
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for time.Now().Round(0).Before(end) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+		cancel(errLate)
+	}()
+	return ctx, func() { cancel(nil) }
+}
+
+// Pair waits for a chat with the owner, and pairs the bot with the master key
+// that the owner pastes from a verified client. A pairing from before stays until
+// the new one is saved.
+func (f *Folder) Pair(ctx context.Context, line Line, out io.Writer) error {
+	unlock, err := f.lock("pair")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	s, err := f.loadState()
+	if err != nil {
+		return err
+	}
+	saved, found, err := matrix.ReadSaved(f.dir)
+	if err != nil {
+		return err
+	}
+	if !found || saved.MasterKey == "" {
+		return errSetup
+	}
+	if saved.User != f.config.Bot || saved.Homeserver != f.config.Homeserver {
+		return explain(matrix.ErrOther)
+	}
+	c, err := matrix.Open(ctx, f.dir, f.options())
+	if err != nil {
+		return explain(err)
+	}
+	defer c.Close()
+
+	p := &pairer{Folder: f, c: c, s: s, line: line, out: out}
+	f.leaveRooms(ctx, c, &p.s, p.say)
+	end := time.Now().Round(0).Add(f.pairTime)
+	limited, cancel := until(ctx, end)
+	defer cancel()
+	if p.s.Pairing != nil {
+		p.say("there is a pairing already. it stays until a new one is complete.")
+	}
+	p.say("the master key of the bot, to compare in your client:\n\n  %s\n", c.MasterKey())
+	p.say("now open a new direct, encrypted chat with the bot in your client, before %s.", end.Format("15:04"))
+	err = p.wait(limited)
+	if err != nil && limited.Err() != nil {
+		err = fmt.Errorf("not paired: %w", context.Cause(limited))
+	}
+	return err
+}
+
+type pairer struct {
+	*Folder
+	c    *matrix.Client
+	s    state
+	line Line
+	out  io.Writer
+}
+
+func (p *pairer) say(format string, args ...any) { _, _ = fmt.Fprintf(p.out, format+"\n", args...) }
+
+// wait follows the invites of the owner, one after the other, until one of the
+// rooms is right. It refuses each other invite.
+func (p *pairer) wait(ctx context.Context) error {
+	var rooms []string
+	defer func() {
+		// an invite that nobody needs any more.
+		for _, room := range rooms {
+			p.refuse(ctx, room)
+		}
+	}()
+	said := ""
+	for {
+		err := p.c.Next(ctx, syncTime, func(b matrix.Batch) error {
+			for _, i := range b.Invites {
+				if i.From == p.config.Owner {
+					rooms = append(rooms, i.Room)
+				} else {
+					p.say("refused an invite of somebody else")
+					p.refuse(ctx, i.Room)
+				}
+			}
+			return nil
+		})
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case errors.Is(err, matrix.ErrStore):
+			return err
+		case errors.Is(err, matrix.ErrToken):
+			return explain(err)
+		case err != nil:
+			if said != err.Error() {
+				said = err.Error()
+				p.say("trying again: %v", err)
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(retryTime):
+			}
+			continue
+		}
+		for len(rooms) > 0 {
+			room := rooms[0]
+			rooms = rooms[1:]
+			if done, err := p.try(ctx, room); done || err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (p *pairer) refuse(ctx context.Context, room string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveTime)
+	defer cancel()
+	_ = p.c.Leave(ctx, room)
+}
+
+// try pairs in one room. The bot leaves it again after anything but a pairing.
+// With done false and no error, another room can still be the right one.
+func (p *pairer) try(ctx context.Context, room string) (done bool, err error) {
+	p.s.mustLeave(room)
+	if err = p.saveState(p.s); err != nil {
+		p.refuse(ctx, room)
+		return false, err
+	}
+	p.step("room noted")
+	defer func() {
+		if !done {
+			p.leaveRooms(ctx, p.c, &p.s, p.say)
+		}
+	}()
+	if err = p.c.Join(ctx, room); err != nil {
+		p.say("the bot could not join a room: %v", err)
+		return false, ctx.Err()
+	}
+	p.step("joined")
+	if err = p.look(ctx, room); errors.Is(err, errRoom) {
+		p.say("%v. the bot leaves it. open another chat with the bot.", err)
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	p.say("the bot is in the room.")
+	got, err := p.prove(ctx, room)
+	if err != nil {
+		return false, fmt.Errorf("not paired: %w", err)
+	}
+	p.step("proved")
+	// somebody can have come while the owner looked for the key.
+	if err = p.look(ctx, room); err != nil {
+		return false, fmt.Errorf("not paired: %w", err)
+	}
+	next := p.s
+	if old := next.Pairing; old != nil && old.Room != room {
+		next.mustLeave(old.Room)
+	}
+	next.stays(room)
+	next.Pairing = &pairing{Pairing: got, BotKey: p.c.MasterKey(), At: time.Now().UTC().Truncate(time.Second)}
+	if err = p.saveState(next); err != nil {
+		return false, err
+	}
+	p.s = next
+	p.step("paired")
+	p.greet(ctx, got)
+	p.leaveRooms(ctx, p.c, &p.s, p.say)
+	return true, nil
+}
+
+var errRoom = errors.New("the room is not encrypted, or somebody else than the owner and the bot is in it")
+
+func (p *pairer) look(ctx context.Context, room string) error {
+	r, err := p.c.Look(ctx, room)
+	if err == nil && !p.c.OnlyUs(r) {
+		err = errRoom
+	}
+	return err
+}
+
+// prove gets the master key of the owner. The one of the last pairing with this
+// identity of the bot needs no new proof when the homeserver still has it.
+func (p *pairer) prove(ctx context.Context, room string) (matrix.Pairing, error) {
+	known, err := p.c.Proved(ctx)
+	if err != nil {
+		return matrix.Pairing{}, err
+	}
+	if known != "" {
+		got, err := p.c.Pair(ctx, room, known)
+		if err == nil {
+			p.say("your master key is still the one of the last pairing.")
+			return got, nil
+		}
+		if !errors.Is(err, matrix.ErrOtherKey) {
+			return got, err
+		}
+		p.say("\nyour master key is NOT the one of the last pairing. go on only if you have reset your identity yourself.")
+	}
+	p.say("\nin a client that is itself verified, look at the source of one of your own encrypted messages in this room.\n" +
+		"copy the value of sender_identity.master_key, paste it here and press enter:")
+	for {
+		text, err := p.line(ctx)
+		if err != nil {
+			return matrix.Pairing{}, err
+		}
+		if text = strings.TrimSpace(text); text == "" {
+			continue
+		}
+		got, err := p.c.Pair(ctx, room, text)
+		if errors.Is(err, matrix.ErrKeyForm) {
+			p.say("%v. paste it again:", err)
+			continue
+		}
+		return got, err
+	}
+}
+
+// greet writes into the room, so that the owner can compare the key of the bot.
+func (p *pairer) greet(ctx context.Context, got matrix.Pairing) {
+	p.say("\npaired.")
+	err := p.c.Use(got)
+	if err == nil {
+		_, err = p.c.Send(ctx, "paired-"+rand.Text(),
+			"paired. now look at the source of this message: its sender_identity.master_key must be the key that kali-matrix shows in the terminal.")
+	}
+	if err != nil {
+		p.say("the bot could not say so in the room: %v", err)
+		return
+	}
+	p.say("now compare the other way: the bot has written into the room. in the source of its message,\n"+
+		"sender_identity.master_key must be this one. if it is not, do not use this pairing:\n\n  %s\n", p.c.MasterKey())
+}

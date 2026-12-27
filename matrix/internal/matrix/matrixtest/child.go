@@ -23,6 +23,10 @@ const (
 	childDir  = "MATRIX_PROOF_DIR"
 	childStep = "MATRIX_PROOF_STEP"
 	childNth  = "MATRIX_PROOF_NTH"
+	// with a command, the child is kali-matrix, see bridge.go.
+	childCommand = "MATRIX_PROOF_COMMAND"
+	childShared  = "MATRIX_PROOF_SHARED"
+	childAnswer  = "MATRIX_PROOF_ANSWER"
 )
 
 // record is the state.json of the child.
@@ -66,9 +70,10 @@ func Child() {
 	os.Exit(0)
 }
 
-func child(ctx context.Context, dir string) error {
+// killer returns the function that ends this process at its step.
+func killer() func(string) {
 	nth, _ := strconv.Atoi(os.Getenv(childNth))
-	step := func(name string) {
+	return func(name string) {
 		if name != os.Getenv(childStep) {
 			return
 		}
@@ -76,6 +81,13 @@ func child(ctx context.Context, dir string) error {
 			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 			select {}
 		}
+	}
+}
+
+func child(ctx context.Context, dir string) error {
+	step := killer()
+	if command := os.Getenv(childCommand); command != "" {
+		return commandChild(ctx, dir, command, step)
 	}
 	r, err := load(dir)
 	if err != nil {
@@ -123,13 +135,14 @@ func child(ctx context.Context, dir string) error {
 }
 
 // spawn runs the child, and reports whether it was killed.
-func spawn(ctx context.Context, dir, step string, nth int) (killed bool, err error) {
+func spawn(ctx context.Context, dir, step string, nth int, more ...string) (killed bool, err error) {
 	self, err := os.Executable()
 	if err != nil {
 		return false, err
 	}
 	cmd := exec.CommandContext(ctx, self) // #nosec G204 -- this program again
 	cmd.Env = append(os.Environ(), childDir+"="+dir, childStep+"="+step, childNth+"="+strconv.Itoa(nth))
+	cmd.Env = append(cmd.Env, more...)
 	out, err := cmd.CombinedOutput()
 	if failed, ok := errors.AsType[*exec.ExitError](err); ok {
 		if status, ok := failed.Sys().(syscall.WaitStatus); ok && status.Signaled() && status.Signal() == syscall.SIGKILL {

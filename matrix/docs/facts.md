@@ -201,9 +201,23 @@ As a second wall, the HTTP client refuses each request while the transaction is 
 - **It also needs a floor.** Before the pairing the bot does not decrypt anything, so it has no index of a text that the owner wrote in the room at that time. A homeserver can deliver this text after the pairing as new, and it passes the gate. The bridge must refuse what is older than the pairing, and must not trust the time of the homeserver alone for that.
 - A context that ends while the key store works makes the client useless. So no short timeout for one `Send` or `Next`.
 
+## Setup and pairing of kali-matrix
+
+The proofs with 7 and 8 at the front run the commands of the real program, in the small homeserver and on Tuwunel. Only the terminal and the client of the owner are not real.
+
+| Question | Answer | Status |
+|---|---|---|
+| Can the bot choose the name of its device | Yes. So setup saves a new name, then the keys, then logs in under this name, and then saves the token. A stop at any place goes on with the same device and leaves no second one. | Checked, with a `kill -9` at 8 steps |
+| When is a store lost | A login with a token always had a store before. When the store is not there, is empty or is of another device, it is lost, and the bot gets a new device. No answer of the homeserver decides this. | Checked |
+| What happens to the old device | It is logged out with its own token, or with the password when the token is lost. Until then its name stays in `login.json`, and `status` tells of it. When `login.json` **and** `crypto.db` are lost, nothing here knows its name: setup only says how many other devices there are. | Checked |
+| A login that the homeserver has ended | Setup logs in under the same name with the same store. Tuwunel has forgotten the keys of the device then, so setup uploads the same ones again. The identity stays the same, and the pairing too. | Checked |
+| Does a second pairing need the key again | Not when the homeserver shows the key that the owner proved last to this identity of the bot. That key is in `crypto.db`, in the table `orca_proved_key`, so this also works without `state.json`. | Checked |
+| Why not take the signature of the bot for that | The bot also signed each older key of the owner. A homeserver could show such a key again after the loss of `state.json`, and a thief can have it. | Checked, "8 an old key comes back when the state file is lost" |
+| What if the bot is killed after a join | The room is in `state.json` before the join. The next `setup` or `pair` leaves it. | Checked, at 5 steps |
+
 ## Not tested
 
-- More than the steps of [hand-test.md](hand-test.md) with a real client. All owners in the proofs are the same library as the bot. A fault that both sides share would not show there.
+- More than the steps of [hand-test.md](hand-test.md) with a real client. All owners in the proofs are the same library as the bot. A fault that both sides share would not show there. The test by hand was with `matrix-probe`; `kali-matrix` itself was not used with a real client yet.
 - A server with federation, a proxy with TLS, or real delays.
 - Loss of power. A `kill -9` does not lose what the system has not yet written to the disk. The database syncs at each commit.
 - What to do with an edit, a delete, a reply, a reaction, a file or a room upgrade. An edit is refused, and a gap is reported. The rest belongs to later milestones.

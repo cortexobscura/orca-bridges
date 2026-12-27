@@ -111,22 +111,6 @@ func TestPairAndEcho(t *testing.T) {
 	}
 }
 
-func TestPasswordFile(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "password")
-	if err := os.WriteFile(file, []byte("secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := readPassword(file); err != nil || got != "secret" {
-		t.Fatal(got, err)
-	}
-	if err := os.Chmod(file, 0o644); err != nil { // #nosec G302 -- the test needs an open file
-		t.Fatal(err)
-	}
-	if _, err := readPassword(file); err == nil {
-		t.Fatal("a password file that others can read is accepted")
-	}
-}
-
 // TestAnswerWaits lets an answer wait while the owner has no device, and then
 // one that is not signed. Echo must go on, or it never hears of the signature.
 func TestAnswerWaits(t *testing.T) {

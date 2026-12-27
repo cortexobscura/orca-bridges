@@ -1,13 +1,111 @@
 # matrix
 
-the first part of a bridge between one person on matrix and an orca bot, in encrypted rooms. **there is no bridge yet.** this folder has the way to matrix and the proofs that it holds.
+a bridge between one person on matrix and an orca bot, in encrypted rooms. **it is not complete.** `kali-matrix` can set the bot up, pair it with you and show the state. it does not bring messages to the bot yet.
+
+## what you need
+
+- macos or linux, on arm64 or x86_64.
+- go 1.27.5 or newer, and git.
+- your own homeserver. it was tested with tuwunel 2.1.1, which is the oldest version that this bridge supports.
+- an account for the bot on it, with a password. the bridge makes no account, and it cannot use your own one.
+- a client that can show the source of a message with the key of its sender. it was tested by hand with sable v2, see [docs/hand-test.md](docs/hand-test.md). the client must itself be verified.
+
+## setup
+
+build the program:
+
+```sh
+git clone https://github.com/cortexobscura/orca-bridges
+cd orca-bridges/matrix
+go build -o bin/kali-matrix ./cmd/kali-matrix
+```
+
+make the data folder and its `config.json`. only you may read them, or the program stops:
+
+```sh
+mkdir -p ~/.config
+mkdir -m 700 ~/.config/kali-matrix
+(umask 077; cat > ~/.config/kali-matrix/config.json) <<'END'
+{
+  "homeserver": "https://matrix.example.org",
+  "bot": "@bot:example.org",
+  "owner": "@owner:example.org"
+}
+END
+```
+
+| field | what it is |
+| --- | --- |
+| `homeserver` | the address of the homeserver, with `https://`. it can have another name than the matrix ids. only `127.0.0.1` may have `http://` |
+| `bot` | the whole matrix id of the bot |
+| `owner` | your whole matrix id |
+| `bot_id`, `chat_id`, `mailbox_workspace`, `mailbox_terminal`, `orca_bin` | optional, and not used yet. they mean the same as [in kali-delta](../deltachat/README.md#setup) |
+
+log the bot in:
+
+```sh
+bin/kali-matrix setup
+```
+
+- it asks for the password of the bot account, and shows nothing while you type. the password is not saved. for a script, `-password-file` reads it from a file with mode 600.
+- it makes one new device and the keys of the bot, and prints the **master key** of the bot. this key is not secret.
+- when it stops halfway, run it again. when all is there, it changes nothing and asks for nothing.
+- when it says that the account has more devices, log out those that you do not know in a client. an account from a registration in a client has one.
+
+## pair
+
+a matrix id proves nothing alone, because the homeserver writes it. so you give the bot your master key by hand. run this in a terminal:
+
+```sh
+bin/kali-matrix pair
+```
+
+1. it prints the master key of the bot, and waits for 10 minutes at most.
+2. in your client, open a **new** direct, encrypted chat with the bot, with nobody else in it. the bot joins.
+3. write something, and open the source of your message. in `sender_identity`, look that `verified` is true, copy the value of `master_key`, and paste it into the terminal.
+4. the program says "paired", and the bot writes into the room. **open the source of that message too: its `sender_identity.master_key` must be the key in the terminal.** if it is another one, somebody stands between you and the bot. do not use this pairing.
+
+the bot refuses an invite of anybody else. it leaves a room that is not encrypted or that has a third member, and waits for another chat. it also leaves the room when the key was wrong, when the time is over and after ctrl-c. after a kill, the next `setup` or `pair` does it.
+
+you can pair again at any time, always with a new chat. the old pairing stays until the new one is complete, and then the bot leaves the old room. you need no key again when yours is still the one of the last pairing. **when it says that your key is not that one, and you did not reset your identity yourself, stop there.**
+
+## status
+
+```sh
+bin/kali-matrix status
+```
+
+it says what is there, and asks the homeserver if it still takes the login, if your key is the same and who is in the room. it changes nothing, and works while another kali-matrix runs. it shows no secret, no matrix id and no text. the exit code is 1 when something is missing or wrong.
+
+## when something is lost
+
+| what | what to do |
+| --- | --- |
+| `state.json` | `pair`. the bot stays in the old room, so remove it there |
+| `crypto.db` or `login.json` | `setup`, then `pair`. the bot is a new device with a new master key. your client can warn you, and you compare the key again. setup logs the old device out |
+| the whole folder | the same, with a new `config.json`. log out the old device of the bot in a client |
+| the homeserver has ended the login | `setup`. the keys and the pairing stay |
+| setup says that the homeserver has other keys for this device | `crypto.db` is not the one of this login. delete it, then as in the second line |
+| somebody else had the folder | delete `login.json`, `crypto.db` with its `-wal` and `-shm`, and `state.json`. change the password of the bot, log out all its devices, then `setup` and `pair`. a new login alone is not enough, because it keeps the keys |
+| you have reset your identity | `pair`, with your new key |
+
+- when a file is damaged and not lost, the program stops and changes nothing. if the disk is well, move that file away and do what the table says.
+- **never use an old copy of the folder.** the keys go forward with each message, and an old copy breaks the encryption. to move to another computer, stop the program, copy the whole folder and delete the old one.
+- on one computer, two copies cannot run at the same time. on two computers nothing stops you, and both break.
+- the files are not encrypted with a password. what protects them is their mode and the encryption of your disk.
+
+## what is in this folder
 
 | part | what it is |
 |---|---|
 | [docs/facts.md](docs/facts.md) | what was proved, what was wrong in the plan, and what is not tested |
 | [docs/hand-test.md](docs/hand-test.md) | the test by hand with a real client, and its result |
+| [cmd/kali-matrix](cmd/kali-matrix/main.go) | the program |
+| [internal/bridge](internal/bridge) | the configuration, the locks, setup, pair and status |
 | [internal/matrix](internal/matrix) | login, pairing, the gate, the sync loop, the send |
 | [cmd/matrix-probe](cmd/matrix-probe/main.go) | runs the proofs against tuwunel, and a small echo bot for the test by hand |
+
+## development
 
 ```
 make check   # build, tests, lint, gosec, govulncheck. no server is needed

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/cortexobscura/orca-bridges/core/statefile"
+	"github.com/cortexobscura/orca-bridges/matrix/internal/bridge"
 	"github.com/cortexobscura/orca-bridges/matrix/internal/matrix"
 )
 
@@ -69,7 +70,7 @@ func pair(ctx context.Context, args []string, in io.Reader, out io.Writer) error
 	if err := os.MkdirAll(*dir, 0o700); err != nil {
 		return err
 	}
-	password, err := readPassword(*passwordFile)
+	password, err := bridge.ReadPassword(*passwordFile)
 	if err != nil {
 		return err
 	}
@@ -159,27 +160,6 @@ func follow(ctx context.Context, c *matrix.Client, owner string, out io.Writer) 
 		}
 	}
 	return room, nil
-}
-
-func readPassword(path string) (string, error) {
-	f, err := os.Open(path) // #nosec G304 -- the operator names the file
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return "", err
-	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return "", errors.New("others can read the password file: run chmod 600 on it")
-	}
-	b, err := io.ReadAll(io.LimitReader(f, 4096))
-	password := strings.TrimRight(string(b), "\r\n")
-	if err == nil && password == "" {
-		err = errors.New("the password file is empty")
-	}
-	return password, err
 }
 
 func readLine(ctx context.Context, in io.Reader) (string, error) {

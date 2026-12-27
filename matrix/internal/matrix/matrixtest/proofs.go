@@ -90,6 +90,7 @@ func Proofs(e Env) []Proof {
 			})
 		}
 	}
+	list = append(list, e.bridgeProofs()...)
 	if e.Restart != nil {
 		for _, hard := range []bool{false, true} {
 			list = append(list, Proof{

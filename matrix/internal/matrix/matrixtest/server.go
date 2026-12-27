@@ -95,14 +95,20 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.toDevice(d, p[1], sub(body, "messages"))
 		out = obj{}
 	case "logout":
-		delete(s.devices, token)
-		u := s.users[d.user]
-		delete(u.keys, d.id)
-		s.pos++
-		u.changed = s.pos
+		s.remove(token)
 		out = obj{}
 	case "createRoom":
 		out = s.create(d, body)
+	case "devices":
+		out = s.deviceCall(d, r, p, body)
+	case "joined_rooms":
+		in := []string{}
+		for name, room := range s.rooms {
+			if _, joined := room.joined[d.user]; joined {
+				in = append(in, name)
+			}
+		}
+		out = obj{"joined_rooms": in}
 	case "rooms":
 		out = s.roomCall(d, r, s.rooms[p[1]], p, body)
 	}
@@ -147,8 +153,46 @@ func (s *server) enter(how string, body obj) any {
 	if id == "" {
 		id = s.id("DEVICE")
 	}
-	s.devices[token] = &device{user: full, id: id, once: map[string]obj{}}
+	d := &device{user: full, id: id, once: map[string]obj{}}
+	for old, other := range s.devices {
+		if other.user == full && other.id == id {
+			d = other // a new token for the same device, and the old one is gone
+			delete(s.devices, old)
+		}
+	}
+	s.devices[token] = d
 	return obj{"user_id": full, "device_id": id, "access_token": token}
+}
+
+// remove ends a login. The homeserver forgets the keys of the device with it.
+func (s *server) remove(token string) {
+	d := s.devices[token]
+	delete(s.devices, token)
+	u := s.users[d.user]
+	delete(u.keys, d.id)
+	s.pos++
+	u.changed = s.pos
+}
+
+func (s *server) deviceCall(d *device, r *http.Request, p []string, body obj) any {
+	all := []obj{}
+	for token, other := range s.devices {
+		if other.user != d.user {
+			continue
+		}
+		if r.Method == http.MethodDelete && other.id == p[1] {
+			if str(sub(body, "auth"), "password") != s.users[d.user].password {
+				return askPassword
+			}
+			s.remove(token)
+			return obj{}
+		}
+		all = append(all, obj{"device_id": other.id})
+	}
+	if r.Method == http.MethodDelete {
+		return nil
+	}
+	return obj{"devices": all}
 }
 
 // askPassword is the answer to a call that needs the password.
