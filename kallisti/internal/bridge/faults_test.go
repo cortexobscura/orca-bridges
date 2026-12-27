@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -424,6 +425,60 @@ func TestOldPostIsNotRepeated(t *testing.T) {
 	w.expect("young")
 }
 
+// The server says 401 also when it cannot look the token up.
+func TestOneRefusalOfTheTokenIsWaitedOut(t *testing.T) {
+	t.Parallel()
+	isChannels := func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/channels") }
+	for kind, is := range map[string]func(*http.Request) bool{"start": isChannels, "stream": isStream, "history": isHistory, "post": isPost} {
+		for _, status := range []int{401, 403} {
+			t.Run(fmt.Sprintf("%s/%d", kind, status), func(t *testing.T) {
+				t.Parallel()
+				w := newWorld(t, "answer")
+				// Two refusals, a success, and two again: only the ones with no
+				// success between them count together.
+				var tries atomic.Int32
+				w.front(func(rw http.ResponseWriter, r *http.Request) bool {
+					if !is(r) {
+						return false
+					}
+					if n := tries.Add(1); n == 3 || n > 5 {
+						return false
+					}
+					rw.WriteHeader(status)
+					return true
+				})
+				w.seed(func(*state) {})
+				b := w.bridge(false)
+				b.Service = true
+				w.begin(b)
+				w.server.say(message(11, owner, "@kali one"))
+				w.expect("answer 1")
+				if kind != "start" && kind != "post" {
+					w.server.cutStreams()
+					w.eventually("the stream again", func() bool { return tries.Load() >= 6 && w.server.open() > 0 })
+				}
+				w.server.say(message(12, owner, "@kali two"))
+				w.expect("answer 1", "answer 2")
+			})
+		}
+	}
+}
+
+// A person at a terminal learns at once that the token is wrong.
+func TestRefusedTokenAtAStartByHand(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "answer")
+	w.server.setDown(401)
+	if err := w.runs(w.bridge(false), nil); !errors.As(err, new(Stop)) {
+		t.Errorf("got %v", err)
+	}
+	w.server.mu.Lock()
+	defer w.server.mu.Unlock()
+	if w.server.calls != 1 {
+		t.Errorf("%d tries", w.server.calls)
+	}
+}
+
 // A token that ended must stop the bridge. A loop of refused requests can get
 // the account banned.
 func TestRefusedTokenStopsTheBridge(t *testing.T) {
@@ -447,7 +502,7 @@ func TestRefusedTokenStopsTheBridge(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), "access token") || strings.Contains(err.Error(), goodPAT) {
 					t.Errorf("got %v", err)
 				}
-				if n := tries.Load(); n != 1 {
+				if n := tries.Load(); n != 3 {
 					t.Errorf("%d tries", n)
 				}
 				if kind == "post" && len(w.saved().Outbox) != 1 {

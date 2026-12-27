@@ -77,6 +77,8 @@ type Bridge struct {
 
 	// Timing, which tests make short.
 	mailWait, lostWait, retryMin, retryMax, tick, makeWait, faultWait, quiet, longest time.Duration
+	// deniedWaits are the waits after each 401 or 403 but the last one.
+	deniedWaits []time.Duration
 
 	results chan func() error
 	dead    chan struct{}
@@ -116,7 +118,9 @@ type Bridge struct {
 	// names has the chat names of owners, only to show them.
 	names map[uint32]string
 	// refusals counts the 400s for the first post of the outbox.
-	refusals    int
+	refusals int
+	// postDenied counts the 401s and 403s for posts, one after the other.
+	postDenied  int
 	lastRefusal time.Time
 
 	// recent has the newest messages of owners and of kali itself, by id.
@@ -146,7 +150,8 @@ func New(c Config, token string, log *slog.Logger, dry bool) (*Bridge, error) {
 	return &Bridge{
 		cfg: c, server: server, orca: orca.New(c.OrcaBin), log: log, dry: dry,
 		mailWait: 30 * time.Second, lostWait: 10 * time.Second, retryMin: time.Second, retryMax: time.Minute, tick: time.Second, makeWait: time.Minute, faultWait: 2 * time.Minute, quiet: quiet, longest: longest,
-		results: make(chan func() error), dead: make(chan struct{}), noticed: map[string]*look{}, unread: map[string]time.Time{}, names: map[uint32]string{}, reacting: map[int64]bool{}, recheck: true,
+		deniedWaits: []time.Duration{30 * time.Second, 270 * time.Second},
+		results:     make(chan func() error), dead: make(chan struct{}), noticed: map[string]*look{}, unread: map[string]time.Time{}, names: map[uint32]string{}, reacting: map[int64]bool{}, recheck: true,
 		members: newMemberDesk(), desk: postDesk{requests: make(chan postRequest)},
 	}, nil
 }
@@ -175,18 +180,41 @@ type Stop struct{ error }
 // Unwrap gives the cause.
 func (s Stop) Unwrap() error { return s.error }
 
+// isDenied reports whether the server refuses the access token. It says the same
+// when it cannot look the token up, so one time is no proof.
+func isDenied(err error) bool {
+	code := kallisti.Status(err)
+	return code == http.StatusUnauthorized || code == http.StatusForbidden
+}
+
+// denied counts a refusal of the access token in n, and returns the wait before
+// the next try. last is true when there is none: a loop of refused sign-ins can
+// get the account banned.
+func (b *Bridge) denied(n *int) (wait time.Duration, last bool) {
+	if *n >= len(b.deniedWaits) {
+		return 0, true
+	}
+	wait = b.deniedWaits[*n]
+	*n++
+	return wait, false
+}
+
 // untilServer makes a call to the server at the start. A service repeats it
 // while the server or the network is away.
 func (b *Bridge) untilServer(ctx context.Context, call func() error) error {
+	refused := 0
 	for fails := 0; ; fails++ {
 		err := call()
-		if code := kallisti.Status(err); code == http.StatusUnauthorized || code == http.StatusForbidden {
-			return Stop{fmt.Errorf("the server refuses the access token: %w", err)}
+		wait := b.backoff(fails)
+		if isDenied(err) {
+			var last bool
+			if wait, last = b.denied(&refused); last || !b.Service {
+				return Stop{fmt.Errorf("the server refuses the access token: %w", err)}
+			}
 		}
 		if err == nil || !b.Service || errors.As(err, new(Stop)) {
 			return err
 		}
-		wait := b.backoff(fails)
 		b.log.Warn("the server is not ready", "error", err, "retry_in", wait)
 		select {
 		case <-ctx.Done():
@@ -415,6 +443,7 @@ func (b *Bridge) listen(ctx context.Context, out chan<- kallisti.Message) error 
 		case <-ctx.Done():
 		}
 	}
+	refused := 0
 	for fails := 0; ; fails++ {
 		began := time.Now()
 		sctx, cancel := context.WithCancel(ctx)
@@ -425,6 +454,8 @@ func (b *Bridge) listen(ctx context.Context, out chan<- kallisti.Message) error 
 			// A message in both is dropped by its id.
 			if missed = b.catchUp(sctx, func(m kallisti.Message) { pass(sctx, m) }); missed != nil {
 				cancel()
+			} else {
+				refused = 0
 			}
 		}, func(m kallisti.Message) { pass(sctx, m) })
 		cancel()
@@ -434,13 +465,16 @@ func (b *Bridge) listen(ctx context.Context, out chan<- kallisti.Message) error 
 		if missed != nil {
 			err = missed
 		}
-		if code := kallisti.Status(err); code == http.StatusUnauthorized || code == http.StatusForbidden {
-			return Stop{fmt.Errorf("the server refuses the access token: %w", err)}
-		}
 		if time.Since(began) > time.Minute {
 			fails = 0
 		}
 		wait := b.backoff(fails)
+		if isDenied(err) {
+			var last bool
+			if wait, last = b.denied(&refused); last {
+				return Stop{fmt.Errorf("the server refuses the access token: %w", err)}
+			}
+		}
 		b.log.Warn("event stream ended", "error", err, "retry_in", wait)
 		select {
 		case <-ctx.Done():
@@ -615,7 +649,7 @@ func (b *Bridge) posted(p post, m kallisti.Message, err error) error {
 	code := kallisti.Status(err)
 	switch {
 	case err == nil:
-		b.postFails, b.refusals = 0, 0
+		b.postFails, b.refusals, b.postDenied = 0, 0, 0
 		s.Outbox = slices.DeleteFunc(s.Outbox, func(o post) bool { return o.Nonce == p.Nonce })
 		s.posted(m.ID)
 		b.noteOwn(m.ID, p.Text)
@@ -624,8 +658,14 @@ func (b *Bridge) posted(p post, m kallisti.Message, err error) error {
 		}
 		b.log.Info("posted", "reply_to", p.Reply, "message", m.ID, "chars", utf8.RuneCountInString(p.Text))
 		return b.checkOwnID(m)
-	case code == http.StatusUnauthorized || code == http.StatusForbidden:
-		return Stop{fmt.Errorf("the access token may not post: %w", err)}
+	case isDenied(err):
+		wait, last := b.denied(&b.postDenied)
+		if last {
+			return Stop{fmt.Errorf("the access token may not post: %w", err)}
+		}
+		b.postAfter = time.Now().Add(wait)
+		b.log.Warn("post failed", "reply_to", p.Reply, "error", err, "retry_in", wait)
+		return nil
 	case kallisti.NoTarget(err) && !p.Unlinked:
 		return b.unlink(p, err)
 	case code == http.StatusBadRequest && b.refusals < maxRefusals:

@@ -204,10 +204,11 @@ func TestStartAfterACrash(t *testing.T) {
 	}
 }
 
-// launchd must not repeat a start that only the owner can repair.
-func TestRefusedTokenEndsTheService(t *testing.T) {
+// launchd must not repeat a start that only the owner can repair. A refused
+// token ends it in the same way, but only after some minutes.
+func TestUnseenChannelEndsTheService(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"channels":[]}`))
 	}))
 	defer server.Close()
 	c := setup(t, server.URL)

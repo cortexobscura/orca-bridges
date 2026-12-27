@@ -345,7 +345,7 @@ the bridge ends with an error that names the cause when it needs you: the token 
 started by launchd, it also behaves like this:
 
 - **a crash or another error:** it starts again after 30 seconds.
-- **the token or the channel is refused:** a new start cannot repair this, so it stays stopped. `kali status` shows the reason. repair it, then `kali start`.
+- **the token or the channel is refused:** one refusal of the token can be a fault of the server, so the bridge tries three times in 5 minutes. then it stays stopped, because a new start cannot repair this. `kali status` shows the reason. repair it, then `kali start`.
 - **the server or orca is not there yet:** it waits and tries again. until orca is there, messages of owners wait; see [when orca is closed](#when-orca-is-closed).
 
 when the mailbox terminal is gone:

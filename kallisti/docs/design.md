@@ -146,7 +146,7 @@ facts from the server code that shape the bridge **[read]**:
 - **a post is safe to repeat.** the same nonce, account and channel give the stored message again for 24 hours. a nonce has at most 64 bytes. save the nonce before the first attempt.
 - **limits:** 5 requests each second with bursts of 10, and 4 streams for each account. http 429 means wait, also for slow mode.
 - a keep-alive line comes each 25 seconds. no data for 60 seconds means the stream is dead: connect again, with a growing delay.
-- http 401, or 403 on a read, means the token ended or the account is banned: stop, and do not try again in a loop.
+- http 401, or 403 on a read, means the token ended or the account is banned: stop, and do not try again in a loop. but the server also gives a 401 when it has a database error, **[read]**, `auth/apitokens.go`, so one is no proof. the bridge tries again after 30 seconds and after 4.5 minutes more, and stops at the third refusal with no success between them. the event stream and the posts count apart, because a token that can only read gets the 403 only for a post. a start by hand stops at the first one, because a person waits for the result.
 - a message has at most 2000 characters. the server can also apply word replacements, so do not compare the stored text with the sent text.
 
 ## the kallisti client
@@ -362,7 +362,7 @@ later: more channels, one orca chat for each owner.
 
 `kali install` makes a launchd agent of the user. the tests use a fake launchctl, a fake orca, a fake server and real child processes. **[not tested]** with the real launchd, a real login or a real orca restart.
 
-- **when it starts again:** launchd starts it after a crash or an error, 30 seconds between two starts. it does not after exit code 0. the bridge gives 0 after a clean stop, and also when the server refuses the token or the channel: a loop of refused sign-ins helps nobody.
+- **when it starts again:** launchd starts it after a crash or an error, 30 seconds between two starts. it does not after exit code 0. the bridge gives 0 after a clean stop, and also when the server keeps refusing the token for 5 minutes, or the account does not see the channel: a loop of refused sign-ins helps nobody.
 - **waiting:** a start by hand ends with an error when the server or orca is away. the service waits for the server with a growing delay. for orca it does not wait: it reads the channel, tells an owner one time that the bot is offline, and keeps the messages until orca is there.
 - **one bridge for each state file:** a lock on `<state file>.lock`. the system frees it when the process ends, also after a crash. the file has the process id for `stop` and `status`. a state file that is a link is refused, because two names would be two locks. a lock file that is a link is refused too, because the bridge writes into it. two state files with one configuration are not detected.
 - **environment:** the launchd file sets no variables. the service also removes each `ORCA_*` variable at its start, and the orca client passes only four variables.

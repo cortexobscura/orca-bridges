@@ -530,6 +530,7 @@ func (w *world) bridge(dry bool) *Bridge {
 	b.orca.Env = append(b.orca.Env, fakeDir+"="+w.dir, "GORACE=atexit_sleep_ms=0")
 	b.quiet = 0
 	b.mailWait, b.retryMin, b.retryMax, b.tick = 200*time.Millisecond, 5*time.Millisecond, 50*time.Millisecond, 10*time.Millisecond
+	b.deniedWaits = []time.Duration{5 * time.Millisecond, 10 * time.Millisecond}
 	return b
 }
 
