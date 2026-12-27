@@ -6,14 +6,14 @@ bridges between chat networks and an [orca](https://github.com/stablyai/orca) bo
 |---|---|---|
 | [kallisti/](kallisti/README.md) | kallisti: one channel, with roles for its users | works |
 | [deltachat/](deltachat/README.md) | delta chat: one person, in an encrypted private chat | works, new |
-| | matrix | planned |
+| [matrix/](matrix/README.md) | matrix: one person, in an encrypted room | started: the way is proved, no bridge yet |
 | | xmpp | planned |
 
 each bridge is a program of its own, with its own setup guide, configuration and service. a bridge does not need the other one.
 
-the repository is one go module. [core/](core) has the code that the bridges share: the orca client, the work with launchd and systemd, the log file of a service, the state file and its lock, the filter for secrets, the strict reader of json files, the look at the mailbox terminal and the chat of the bot, and the forms of the texts to and from the bot.
+the repository is one go module. only the matrix part has dependencies, everything else uses the standard library alone. [core/](core) has the code that the bridges share: the orca client, the work with launchd and systemd, the log file of a service, the state file and its lock, the filter for secrets, the strict reader of json files, the look at the mailbox terminal and the chat of the bot, and the forms of the texts to and from the bot.
 
-**next:** the rounds of the mail check are still in both bridges and can move to the core. the gates, the delivery, the pairing and the instructions stay in each bridge, because they depend on its network and its users.
+**next:** the rounds of the mail check are still in kallisti and delta chat and can move to the core. the gates, the delivery, the pairing and the instructions stay in each bridge, because they depend on its network and its users.
 
 ## development
 
@@ -21,7 +21,7 @@ the repository is one go module. [core/](core) has the code that the bridges sha
 make check
 ```
 
-this runs the checks of `core/` and of both bridges. in one of these folders, it runs only the checks of that folder. it needs `gosec` and `govulncheck`, in the versions that `.github/workflows/check.yml` installs.
+this runs the checks of `core/` and of each bridge. in one of these folders, it runs only the checks of that folder. it needs `gosec` and `govulncheck`, in the versions that `.github/workflows/check.yml` installs.
 
 ci runs the same targets for each folder, see `.github/workflows/`.
 
@@ -29,4 +29,4 @@ the web page is in `site/`. `make site` copies it to `dist/site`, and `make site
 
 ## license
 
-this is free and unencumbered software, released into the public domain under the [unlicense](LICENSE).
+this is free and unencumbered software, released into the public domain under the [unlicense](LICENSE). the libraries of the matrix part have licenses of their own, see [matrix/README.md](matrix/README.md#dependencies).
