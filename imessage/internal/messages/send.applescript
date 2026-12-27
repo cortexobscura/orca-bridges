@@ -1,9 +1,17 @@
 -- sends one text to one chat, and only when all of this is right. the values
--- come as arguments and are never a part of this source.
-on run argv
-	set chatID to item 1 of argv
-	set ownerAddress to item 2 of argv
-	set messageText to item 3 of argv
+-- come as json through stdin. they are never a part of this source, and nobody can
+-- see them in the list of processes.
+use framework "Foundation"
+use scripting additions
+
+on run
+	set rawInput to current application's NSFileHandle's fileHandleWithStandardInput()'s readDataToEndOfFile()
+	set theValues to current application's NSJSONSerialization's JSONObjectWithData:rawInput options:0 |error|:(missing value)
+	if theValues is missing value then error number 1007
+	set chatID to my valueOf(theValues, "chat")
+	set ownerAddress to my valueOf(theValues, "owner")
+	set messageText to my valueOf(theValues, "text")
+	-- the app begins here.
 	if application id "com.apple.MobileSMS" is not running then error number 1000
 	tell application "Messages"
 		set foundChats to every chat whose id is chatID
@@ -24,6 +32,15 @@ on run argv
 		send messageText to theChat
 	end tell
 end run
+
+-- a value that is not there or empty must not go on as another text.
+on valueOf(theValues, theName)
+	set theValue to theValues's objectForKey:theName
+	if theValue is missing value then error number 1007
+	set theValue to theValue as text
+	if theValue is "" then error number 1007
+	return theValue
+end valueOf
 
 -- after this line, nobody can say any more that nothing was sent.
 on tellStart()

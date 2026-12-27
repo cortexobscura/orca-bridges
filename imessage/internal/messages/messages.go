@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -43,6 +44,7 @@ var known = map[string]error{
 	"1003":  errors.New("the account of the chat is off"),
 	"1004":  errors.New("the account of the chat is not connected"),
 	"1005":  errors.New("the chat has not exactly one other person"),
+	"1007":  errors.New("the script did not get its values"),
 	"1006":  errors.New("the chat is with another address"),
 	"-1743": ErrNotAllowed,
 	"-1744": ErrNotAllowed,
@@ -61,14 +63,22 @@ type App struct {
 // the text was sent: osascript also says that when nothing happened. Only a row
 // in the database proves it.
 //
-// The chat and the text are arguments, so each user of this computer can see them
-// in the list of processes while the script runs.
+// The values go through stdin. As arguments, each user of this computer could see
+// them in the list of processes while the script runs.
 func (a App) Send(ctx context.Context, chat, owner, text string) error {
-	if chat == "" || strings.HasPrefix(chat, "-") || owner == "" || strings.TrimSpace(text) == "" ||
+	if chat == "" || owner == "" || strings.TrimSpace(text) == "" ||
 		strings.ContainsRune(chat+owner+text, 0) {
 		return fmt.Errorf("%w: the chat, the owner or the text is not usable", ErrNotSent)
 	}
-	_, faults, err := a.run(ctx, sendScript, chat, owner, text)
+	values, err := json.Marshal(map[string]string{"chat": chat, "owner": owner, "text": text})
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNotSent, err)
+	}
+	_, faults, err := a.run(ctx, sendScript, values)
+	return sendError(faults, err)
+}
+
+func sendError(faults string, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -90,7 +100,7 @@ type Account struct {
 // Accounts returns the accounts of Messages. The first call of a program makes
 // macOS ask the person at the computer, and waits for the answer.
 func (a App) Accounts(ctx context.Context) ([]Account, error) {
-	out, faults, err := a.run(ctx, accountsScript)
+	out, faults, err := a.run(ctx, accountsScript, nil)
 	if err != nil {
 		return nil, reason(faults, err)
 	}
@@ -116,12 +126,11 @@ func reason(faults string, err error) error {
 	return fmt.Errorf("osascript: %w", err)
 }
 
-func (a App) run(ctx context.Context, script string, args ...string) (out, faults string, err error) {
+func (a App) run(ctx context.Context, script string, input []byte) (out, faults string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, a.Patience)
 	defer cancel()
-	// #nosec G204 -- the program and the script are fixed. The first argument does
-	// not start with a hyphen, and osascript reads no option after it.
-	cmd := exec.CommandContext(ctx, a.Osascript, append([]string{"-e", script}, args...)...)
+	cmd := exec.CommandContext(ctx, a.Osascript, "-e", script) // #nosec G204 -- both are fixed
+	cmd.Stdin = bytes.NewReader(input)
 	cmd.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

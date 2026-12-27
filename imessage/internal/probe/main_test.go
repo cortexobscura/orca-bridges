@@ -3,6 +3,7 @@ package probe
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -35,11 +36,15 @@ func TestMain(m *testing.M) {
 // with a send, and each send is one line in the file FAKE_LOG.
 func osascript() int {
 	args := os.Args[1:]
-	if len(args) == 2 {
+	if len(args) != 2 || args[0] != "-e" {
+		return 3
+	}
+	if !strings.Contains(args[1], "send messageText") {
 		fmt.Printf("iMessage\ton\tconnected\tE:%s\n", chatdbtest.Bot)
 		return 0
 	}
-	if len(args) != 5 || args[2] != chatdbtest.Chat || args[3] != chatdbtest.Owner {
+	var in struct{ Chat, Owner, Text string }
+	if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil || in.Chat != chatdbtest.Chat || in.Owner != chatdbtest.Owner {
 		fmt.Fprintln(os.Stderr, "execution error: (1001)")
 		return 1
 	}
@@ -52,14 +57,14 @@ func osascript() int {
 	if err != nil {
 		return 3
 	}
-	_, _ = fmt.Fprintf(f, "%q\n", args[4])
+	_, _ = fmt.Fprintf(f, "%q\n", in.Text)
 	_ = f.Close()
 	fmt.Fprintln(os.Stderr, "started")
 	db := chatdbtest.DB{Path: os.Getenv("FAKE_DB")}
 	if mode == "kills the bot before" {
 		_ = syscall.Kill(os.Getppid(), syscall.SIGKILL)
 	}
-	m := chatdbtest.Message{Text: args[4], Mine: true, Set: "is_sent = 1, is_delivered = 1"}
+	m := chatdbtest.Message{Text: in.Text, Mine: true, Set: "is_sent = 1, is_delivered = 1"}
 	switch mode {
 	case "lies":
 		return 0

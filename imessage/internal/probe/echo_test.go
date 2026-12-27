@@ -375,7 +375,7 @@ func TestStopWaitsForTheSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(w.fake, []byte(strings.Replace(string(b), "\n", "\n[ $# -lt 5 ] || sleep 1\n", 1)), 0o700); err != nil {
+	if err = os.WriteFile(w.fake, []byte(strings.Replace(string(b), "\n", "\ncase \"$2\" in *'send messageText'*) sleep 1;; esac\n", 1)), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	w.db.Add(t, msg{Text: "x"})
