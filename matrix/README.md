@@ -21,4 +21,14 @@ only `internal/matrix` and its test package import code of others. a test checks
 - [mautrix-go](https://github.com/mautrix/go) and [go-util](https://github.com/mautrix/go-util), under the MPL-2.0. their source is at these links, in the versions of `go.mod`. no file of them is copied or changed here.
 - [modernc.org/sqlite](https://gitlab.com/cznic/sqlite), under BSD-3-Clause.
 
+these bring more modules into the binary:
+
+| license | modules |
+|---|---|
+| BSD-3-Clause | filippo.io/edwards25519, github.com/google/uuid, github.com/remyoudompheng/bigfft, golang.org/x/crypto, exp, net, sys and text, modernc.org/libc, mathutil and memory |
+| MIT | github.com/dustin/go-humanize, mattn/go-colorable, mattn/go-isatty, ncruces/go-strftime, rs/zerolog, tidwall/gjson, match, pretty and sjson |
+| Apache-2.0 | github.com/petermattis/goid |
+
+who gives a binary to others must add the notices of all of them. modernc.org/libc also has notices of the code that it was made from. there is no such binary yet.
+
 mautrix-go is pinned to a commit after v0.34.0, because that release does not have its later security fixes. see [docs/facts.md](docs/facts.md).

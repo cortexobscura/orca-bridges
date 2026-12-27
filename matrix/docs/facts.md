@@ -18,27 +18,28 @@ Date: 2026-12-27. This is milestone 1 of the Matrix bridge: prove the way from t
 
 ## The six proofs
 
-In the last run on Tuwunel each kill was done 10 times: 145 runs, 0 failed.
+In the last run on Tuwunel each kill was done 10 times: 153 runs, 0 failed.
 
 | # | What | Result |
 |---|---|---|
 | 1 | The right master key pairs. A short key, a key with one other letter, the key of another user, a key that the server swaps in its first or its second answer, and an old key after a reset pair nothing. | Checked by program. **With a real Sable: not tested**, see [hand-test.md](hand-test.md) |
-| 2 | A message of a signed device passes. These do not: an unsigned device, a forged sender, an event that is not encrypted, a forwarded key, a changed master key, a second event with the same place in the encryption. | Checked |
-| 3 | Each device of the owner is trusted by the same chain of signatures, also after the owner resets the identity and pairs again. Nothing marks a device as "verified" by hand, and a device with such a mark is refused. | Checked |
-| 4 | The bot's key goes to the signed devices of the owner. A third member and an unsigned device get nothing, also when they ask for the key. | Checked |
-| 5 | Three messages that were sent while the bridge was dead arrive one time each, after a `kill -9` at each of 10 steps. A write that fails saves nothing, and the messages arrive after a new start. | Checked |
+| 2 | A message of a signed device passes. These do not: an unsigned device, a forged sender, an event that is not encrypted, a forwarded key, a changed master key, a second event with the same place in the encryption, a device that the owner removed, an edit, a notice, an emote, a sticker, a state event. | Checked |
+| 3 | Each device of the owner is trusted by the same chain of signatures, also after the owner resets the identity and pairs again. Nothing marks a device as "verified" by hand, and a device with such a mark is refused. A newly signed device passes, also when the homeserver does not tell of it. | Checked |
+| 4 | The bot's key goes to the signed devices of the owner. A third member and an unsigned device get nothing, also when they ask for the key. After a pairing and after each change of the devices, the next answer has a new key, so a removed device cannot read it. | Checked |
+| 5 | Three messages that were sent while the bridge was dead arrive one time each, after a `kill -9` at each of 10 steps. A read or a write of the database that fails saves no token, and the messages arrive after a new start. | Checked |
 | 6 | An answer whose send was killed at one of 3 steps arrives one time, also when the homeserver was restarted or killed between. | Checked |
 
-To see that the proofs can fail, I broke the code in 14 ways, one at a time, on the small homeserver: no transaction, the token saved first, failed writes ignored, a new transaction ID for each try, any trust accepted, and so on. A proof failed each time.
+To see that the proofs can fail, I broke the code in more than 40 ways, one at a time, on the small homeserver: no transaction, the token saved first, failed queries ignored, a new transaction ID for each try, any trust accepted, and so on. A proof or a test failed each time, with one exception: `AllowKeyShare`, which refuses each request for a key. No request gets that far, because the filter before it lets only encrypted messages in, and the filter has a proof.
 
 ## The rules that follow from the facts
 
 1. Pair with the pasted master key. Do not use the emoji verification of the library.
 2. Let the library work on the to-device messages of one sync in **one database transaction**. Save the token last.
-3. After a failed write, end the process and start again from the disk. The library only logs such an error, and its memory is then ahead of the database.
+3. After a failed read or write of the database, end the process and start again from the disk. The library only logs some of these errors, and its memory is then ahead of the database.
 4. Give the library only the encrypted to-device messages. Never answer a request for a key.
 5. Accept only the trust state "cross-signed verified", and nothing above it. Compare the owner's master key with the paired one at each message and at each send.
-6. Save the transaction ID of an answer before the send, and use the same one for each try.
+6. Refuse a device that the owner removed, and forget its signature. See "A removed device".
+7. Save the transaction ID of an answer before the send, and use the same one for each try.
 
 ## What the plan assumed
 
@@ -49,7 +50,7 @@ To see that the proofs can fail, I broke the code in 14 ways, one at a time, on 
 | Tuwunel keeps transaction IDs over its own restart | **True**, after a normal restart and after a kill. The second try gives the same event. | "6 with a restart of the homeserver between" | Checked |
 | How long Tuwunel keeps them | With no limit. | Tuwunel `src/service/transaction_ids/mod.rs` | Source |
 | The server names the transaction of an event to the device that sent it | **True.** But the bridge does not need to look: the second try is enough on this server. | "6 killed after", with `unsigned.transaction_id` | Checked |
-| The place in the encryption is needed against old messages that come back as new, and is easy to have | **True.** The library refuses a second event with the same place. But it lets the same event pass again, with its old ID, at any time. So the bridge must remember the highest index of each session once it forgets event IDs. Each message has `Session` and `Index` for this. That record is not built yet. | "2 the gate"; `crypto/sql_store.go:761` | Checked |
+| The place in the encryption is needed against old messages that come back as new, and is easy to have | **True.** The library refuses a second event with the same place. But it lets the same event pass again, with its old ID, at any time. So the bridge must remember the highest index of each session once it forgets event IDs. Each message has `Session` and `Index` for this. That record is not built yet, and it needs a floor too, see "For the bridge later". | "2 the gate"; `crypto/sql_store.go:761` | Checked |
 | The mock homeserver of the library is enough for tests with rooms | **False.** It has no rooms and no sync. The proofs use a small server of our own. | `mockserver/mockserver.go:78` | Source |
 | Two copies of the folder on two computers break each other | A lock stops a second start on one computer. Two computers: open. | | Not tested |
 | Whether Sable v2 sends keys to a device that is not cross-signed | The device of the bot is always cross-signed, so it does not matter to us. | | Not tested |
@@ -79,6 +80,26 @@ Step 4 matters: without it a hostile homeserver could stand in for the bot and r
 
 `SignUser` alone gives the trust state "cross-signed verified" for each device that the owner has signed ("3 one signature chain"). The library's verification is not needed for it.
 
+## A removed device
+
+The library keeps a device that is gone, with a mark, and still finds it by its key. It does not look at the mark when it tells the trust state. It also keeps the signature of the device, and knows it by the **key** of the device and not by its name. Both are a way in for a thief who has the keys of a lost phone and a new login of the account, for example by the password:
+
+- to write with the keys of the phone, after the owner logged it out
+- to bring the keys of the phone back as the keys of the new login. It then counted as signed, and got the key of the next answer.
+
+So the gate refuses a device with the mark, and the signature is deleted when the device is gone ("2 a device that the owner removed"). This has a price: a message that was written before the removal and is read only after it is refused too.
+
+**A homeserver that hides the removal gets past this.** The bot knows the devices of the owner only from the homeserver. If it still lists the phone, the phone is still a signed device. Only a new identity of the owner and a new pairing help then.
+
+## A device that is not known yet
+
+A refused event can mean that the homeserver has not told of a new device. So the bot asks for the devices of the owner, and saves no token before it has a good answer.
+
+- One answer that is newer than the batch decides about the whole batch.
+- A device that is still not signed after an answer stays refused for 30 seconds with no new question. So one device that writes all the time costs one question in 30 seconds. It does not hold the token.
+- For another device, the bot asks at once, but not more than one time in 2 seconds. The batch waits for that. A flood of new devices makes the bot slower, and no more.
+- **Left over:** a device that wrote before it was signed, was then signed, and writes again within the 30 seconds is refused, but only if the homeserver also says nothing about the signature. Tuwunel 2.1.1 told of it each time in the proofs.
+
 ## The saves
 
 The library writes the hash of a key message before the key in it. After a crash between the two, the message comes again, counts as known, and the key is lost. The order in `state.json` does not help, because the loss is inside the database.
@@ -101,7 +122,13 @@ The order now, with a real `kill -9` after each step in the proofs:
 5. `state.json`
 6. the token
 
-A failed write is made by a trigger in the database that refuses it. The library goes on after such an error, so our store notes the first one, and nothing after it is saved.
+### A database that fails
+
+The library only logs some errors of the database, and goes on. Its own logger does not see those of a query for one row: `dbutil/connlog.go:96` reports no error there. An earlier version of this file said that a failed write saves nothing, but for such queries this was not true. A failed write of the message index was taken for a bad message, and a failed read of a session lost the room key.
+
+Now the bot sees the errors between Go's `database/sql` and the driver (`watch.go`). There each query of each store passes, whichever function of the library made it. The first error ends the use of the client: no commit, no token. No row is not an error. The proofs force it with triggers and with a table that is away, and a test does it for each kind of query and for both stores.
+
+What this cannot see is a value that is whole for the database and wrong for the library, such as a damaged key.
 
 ### Work that the library starts by itself
 
@@ -121,11 +148,12 @@ As a second wall, the HTTP client refuses each request while the transaction is 
 | Question | Answer | Status |
 |---|---|---|
 | Why a commit and not v0.34.0 | v0.34.0 does not have "fix assorted security issues" (`36ac916ec6`, 2026-12-17). One of them: a later `m.room.encryption` event could make a room count as not encrypted. `b434381db8` (2026-12-21) also stops a false session key from replacing a better one. | Source |
+| First upload of keys whose answer is lost | The private keys are on the disk before the upload. `Setup` sees its own key on the homeserver and goes on. | Checked |
 | When to go back to a release | With the first one that has both. Releases come around the 16th of a month. | |
 | No cgo | It builds for macOS and Linux on arm64 and amd64 with `CGO_ENABLED=0`. | Checked |
 | Does it refuse messages without trust | No. It decrypts and tells the trust state. The gate is ours. | Checked |
 | Who gets keys by default | Each device of each member. `SendKeysMinTrust` is set to "cross-signed verified". | Source |
-| New device of the owner | It passes when it is signed. If the server said nothing about it, the bot asks one more time, at most each 30 seconds. | Checked |
+| New device of the owner | It passes when it is signed, see "A device that is not known yet". | Checked |
 
 ## Tuwunel 2.1.1
 
@@ -136,10 +164,18 @@ As a second wall, the HTTP client refuses each request while the transaction is 
 | Sync with a wait of 0 | It took 5 seconds. With `client_sync_timeout_min` at 0 it answers at once. The test container sets this. | Checked |
 | Messages to a device after a kill of the bot | They come again until the bot uses the next token. | Checked |
 
+## For the bridge later
+
+- The library lets the same event pass again, see above. The bridge needs a record of the highest index of each session.
+- **It also needs a floor.** Before the pairing the bot does not decrypt anything, so it has no index of a text that the owner wrote in the room at that time. A homeserver can deliver this text after the pairing as new, and it passes the gate. The bridge must refuse what is older than the pairing, and must not trust the time of the homeserver alone for that.
+- A context that ends while the key store works makes the client useless. So no short timeout for one `Send` or `Next`.
+
 ## Not tested
 
 - A real client. All owners in the proofs are the same library as the bot. A fault that both sides share would not show. [hand-test.md](hand-test.md) is the test for this.
 - A server with federation, a proxy with TLS, or real delays.
 - Loss of power. A `kill -9` does not lose what the system has not yet written to the disk. The database syncs at each commit.
-- Edits, deletes, replies, reactions, files, a room upgrade, a sync with a gap. They belong to later milestones.
+- What to do with an edit, a delete, a reply, a reaction, a file or a room upgrade. An edit is refused, and a gap is reported. The rest belongs to later milestones.
+- A real gap, a full disk and a broken disk. The proofs make them up.
+- `null` in the list of the room state or in the answer about keys. The library itself panics there. Only the homeserver can do that, and it ends the process with nothing saved.
 - Whether goolm is right in itself. We know of no audit.
