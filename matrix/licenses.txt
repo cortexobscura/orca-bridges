@@ -1,0 +1,51 @@
+# the licenses of the modules that go into the programs of this folder, on macos
+# and linux. `make test` fails when a module or a license file is new, is gone or
+# has another text. read the file then, and correct its line.
+#
+# module, file, license, sha256 of the file. "notices" is a file with the
+# licenses of many parts, "patents" is a grant next to the license.
+#
+# code of others inside of a module, which has no license file of its own there:
+#   maunium.net/go/mautrix crypto/goolm: MIT, made from codeberg.org/DerLukas/goolm
+#   maunium.net/go/mautrix crypto/floe: Apache-2.0, of Snowflake
+#   go.mau.fi/util base58: ISC, of btcsuite
+# the test cannot see these. look for new ones at an update of the two.
+#
+# the standard library of go is in each program too, under BSD-3-Clause.
+
+filippo.io/edwards25519 LICENSE BSD-3-Clause 2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067
+github.com/dustin/go-humanize LICENSE MIT a973b4498c13eb74baa2a8e5c351426a6826f2fcdd909916dbe53ee2e755fd71
+github.com/google/uuid LICENSE BSD-3-Clause 0a8d61ed3cbfd5312326e8126c31ce9c627a283adc99131b56896d29ada04b2d
+github.com/mattn/go-colorable LICENSE MIT 88a2379b3ca34bf5c57127aff9dcb802bbb60ece0805cdbda65b3bd115f971d9
+github.com/mattn/go-isatty LICENSE MIT 08eab1118c80885fa1fa6a6dd7303f65a379fcb3733e063d20d1bbc2c76e6fa1
+github.com/ncruces/go-strftime LICENSE MIT 38ae43959daf953a393a585b2988672cb65a5a541aca0d0be5e72595a0a16883
+github.com/petermattis/goid LICENSE Apache-2.0 cb5e8e7e5f4a3988e1063c142c60dc2df75605f4c46515e776e3aca6df976e14
+github.com/remyoudompheng/bigfft LICENSE BSD-3-Clause dd26a7abddd02e2d0aba97805b31f248ef7835d9e10da289b22e3b8ab78b324d
+github.com/rs/zerolog LICENSE MIT 1b8f6b05dd66f6eec835515706886cb01bf00358cb9312301ed6ad23d6b2d008
+github.com/tidwall/gjson LICENSE MIT be83ad53208d03a9fe08c7fac231cabf79422989ef5706bff217bd35104ebf07
+github.com/tidwall/match LICENSE MIT be83ad53208d03a9fe08c7fac231cabf79422989ef5706bff217bd35104ebf07
+github.com/tidwall/pretty LICENSE MIT 0ca70311227fe097c662dece3f359e3317fa7f9d41f8d29eb45fc5135e216139
+github.com/tidwall/sjson LICENSE MIT dbf5e2aa91aee5f19a1ce2cc7891e2ac37204b6461c0adc539426636e27b208e
+go.mau.fi/util LICENSE MPL-2.0 1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5
+golang.org/x/crypto LICENSE BSD-3-Clause 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
+golang.org/x/crypto PATENTS patents 96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc
+golang.org/x/exp LICENSE BSD-3-Clause 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
+golang.org/x/exp PATENTS patents 96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc
+golang.org/x/net LICENSE BSD-3-Clause 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
+golang.org/x/net PATENTS patents 96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc
+golang.org/x/sys LICENSE BSD-3-Clause 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
+golang.org/x/sys PATENTS patents 96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc
+golang.org/x/text LICENSE BSD-3-Clause 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
+golang.org/x/text PATENTS patents 96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc
+maunium.net/go/mautrix LICENSE MPL-2.0 1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5
+modernc.org/libc LICENSE BSD-3-Clause 95ff867eb55a56935fa7492406cfa953fb7c13ca73f4c0a86ae05756b4605600
+modernc.org/libc LICENSE-3RD-PARTY.md notices f597097efe3d97021f89170746bd3a0fb9a8b6fb26b82043ed68a4e0283bee6c
+modernc.org/mathutil LICENSE BSD-3-Clause bfa9bf72a72ca009fd62a8f84fca3dca67e51d93af96352723646599898b6cf5
+modernc.org/memory LICENSE BSD-3-Clause 59895e669f48f168b6b858358f6005779cdf40a265f7828813061b56af67b496
+modernc.org/memory LICENSE-GO BSD-3-Clause 2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067
+modernc.org/memory LICENSE-LOGO link-to-an-image 5ae5bee3072a841376451b48d8cfcec7188e10543926d5870828d36c8a750dc5
+modernc.org/memory LICENSE-MMAP-GO BSD-3-Clause c2eba69f20d05414538c3a5df7694dde392e065ff70882e1625e90f5d6659fff
+modernc.org/sqlite LICENSE BSD-3-Clause c6fe05491a60ae13bcd223088d2705e36dede24e5587226231d2459ada5c4822
+modernc.org/sqlite LICENSE-3RD-PARTY.md notices f4a00ade8f4057ab0ea49097d9c459df8559fcf10ca78da0c950343fb7428d37
+modernc.org/sqlite LICENSE-SQLITE public-domain 8438c9c89b849131ead81d5435cb97fcf052df5b0b286dda8a2d4c29e6cb3fd0
+modernc.org/sqlite LICENSE-SQLITE_VEC MIT 6ce72bbe12d975bd5286e5ab0a064c069693300c47bccbc57bec18485f1621ea
