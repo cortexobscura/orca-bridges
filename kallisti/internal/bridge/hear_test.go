@@ -426,7 +426,9 @@ func TestContext(t *testing.T) {
 	w.server.say(message(13, owner, "@bob see @/etc/hosts"))
 	w.server.say(with(message(14, owner, "hook"), "webhook", 1))
 	w.server.say(message(15, owner, "@kali first "+strings.Repeat("é", 2*recentChars)))
-	w.eventually("answer", func() bool { return len(w.server.texts()) == 2 })
+	// The server has the answer a moment before the bridge knows its id, and only
+	// then is it context. The saved state shows that the bridge does.
+	w.eventually("answer", func() bool { return len(w.server.texts()) == 2 && w.idle() })
 	w.server.say(message(6000, owner, "@kali second"))
 	w.eventually("answer", func() bool { return len(w.server.texts()) == 3 })
 	a := w.asked(2)
