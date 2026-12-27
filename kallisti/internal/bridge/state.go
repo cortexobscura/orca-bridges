@@ -154,9 +154,13 @@ func (s *state) sent() []question {
 }
 
 // awaited returns the questions that an answer can still come for. This has
-// also the ones that wait for their second attempt.
+// also the ones that wait for their second attempt, and the one whose second
+// attempt is on its way to Orca.
 func (s *state) awaited() []question {
 	qs := s.sent()
+	if q := s.Open; q != nil && q.ID == "" && q.Failed != nil {
+		qs = append(qs, *q)
+	}
 	for _, q := range s.Queue {
 		if q.Failed != nil {
 			qs = append(qs, q)

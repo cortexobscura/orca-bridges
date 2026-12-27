@@ -173,8 +173,15 @@ func TestAnswerToTheFirstAttempt(t *testing.T) {
 			w.seed(func(s *state) { s.Queue = []question{q} })
 			w.begin(w.bridge(false))
 			w.asked(2)
+			// One check can still run from before the send. The next ones must
+			// not wait for its end.
+			n := len(w.calls("wait"))
+			w.eventually("mail checks during the send", func() bool { return len(w.calls("wait")) >= n+2 })
 			w.mail(answerMail(1, answer))
 			w.eventually("the answer", func() bool { return strings.Contains(w.log.String(), "answer") && w.saved().Open == nil })
+			if strings.Contains(w.log.String(), "question sent") {
+				t.Error("the answer waited for the end of the send")
+			}
 			w.release("sent")
 			w.logs(1, "question sent")
 			check(t, w, 2)
