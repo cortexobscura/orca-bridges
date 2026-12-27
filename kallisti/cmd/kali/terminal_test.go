@@ -20,6 +20,8 @@ import (
 	"github.com/cortexobscura/orca-bridges/kallisti/internal/bridge"
 )
 
+const madeTerminal = "term_00000000-0000-4000-8000-000000000007"
+
 const secretToken = "kallisti_pat_not_a_real_token"
 
 // screen is the program in a pseudo-terminal, with a fake server and a fake orca.
@@ -42,9 +44,15 @@ func newScreen(t *testing.T) *screen {
 	home := t.TempDir()
 	s := &screen{t: t, config: filepath.Join(home, "config.json"), ended: make(chan error, 1)}
 	for name, text := range map[string]string{"token": secretToken, "orca": `#!/bin/sh
-case "$1" in
-bot) echo '{"ok":true,"result":{"bots":[{"id":"00000000-0000-4000-8000-000000000001","name":"b"}]}}' ;;
-*) echo '{"ok":true,"result":{"worktrees":[{"path":"/a/main","isMainWorktree":true}]}}' ;;
+echo "$*" >> "${0%/*}/calls"
+case "$1 $2" in
+"bot list") echo '{"ok":true,"result":{"bots":[{"id":"00000000-0000-4000-8000-000000000001","name":"b"}]}}' ;;
+"bot chats") echo '{"ok":true,"result":{"chats":[]}}' ;;
+"terminal create") echo '{"ok":true,"result":{"terminal":{"handle":"` + madeTerminal + `"}}}' ;;
+"terminal show") echo '{"ok":true,"result":{"terminal":{"connected":true}}}' ;;
+"orchestration check") sleep 0.1; echo '{"ok":true,"result":{"messages":[]}}' ;;
+"worktree list") echo '{"ok":true,"result":{"worktrees":[{"path":"/a/main","isMainWorktree":true}]}}' ;;
+*) echo '{"ok":false,"error":{"code":"unknown_command"}}'; exit 1 ;;
 esac
 `} {
 		// #nosec G306 -- the stand-in for orca must be executable.
@@ -100,6 +108,12 @@ func (s *screen) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/channels"):
 		answer = map[string]any{"channels": []any{map[string]any{"id": 9, "name": "c"}}}
+	case strings.HasSuffix(r.URL.Path, "/events"):
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "event: ready\ndata: {}\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		return
 	case r.Method == http.MethodPost:
 		m := s.post(500, "hello", "kali")
 		w.WriteHeader(http.StatusCreated)
@@ -177,9 +191,9 @@ func (s *screen) end() error {
 
 const secondCode = `second code(?s:.*)\n  (kali-\w{5}-\w{5})\r?\n`
 
-func TestSetupInATerminal(t *testing.T) {
-	t.Parallel()
-	s := newScreen(t)
+// finish does the whole setup, with no start at the end.
+func (s *screen) finish() {
+	s.t.Helper()
 	s.post(1001, s.untilCode(), "someone")
 	s.post(1001, s.await(secondCode), "someone")
 	s.await(`  id 1001\r?\n  name "someone"(?s:.*)is this you.*: `)
@@ -189,8 +203,14 @@ func TestSetupInATerminal(t *testing.T) {
 		s.typed("no\n")
 	}
 	if err := s.end(); err != nil {
-		t.Errorf("%v\n%s", err, s.text())
+		s.t.Fatalf("%v\n%s", err, s.text())
 	}
+}
+
+func TestSetupInATerminal(t *testing.T) {
+	t.Parallel()
+	s := newScreen(t)
+	s.finish()
 	if c, err := bridge.LoadConfig(s.config); err != nil || len(c.Users) != 1 || c.Users[0].ID != 1001 {
 		t.Errorf("got %+v, %v", c.Users, err)
 	}
