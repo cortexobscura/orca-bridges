@@ -49,9 +49,10 @@ you need:
    it writes `~/.config/kali/config.json`, or the file that you name with `-config`. you type no id:
 
    - it asks for the address of the server and for the file with the token. `-server` and `-token-file` answer this too. it never takes the token itself.
-   - it lists the channels that the account sees, your bots and your workspaces, and you choose by number. **choose a channel that you trust,** see below. in the workspace, the bridge later opens a terminal for the answers of the bot.
-   - **it posts one message in the channel, after your yes.** the stored message tells it the name and the id of its own account, and that the token may post there. the server has no other way to ask for this.
-   - it shows a code. post it in the channel, as the account that will be the owner. the message must have only the code. then it shows a second code: post that too, as the same account.
+   - it lists the channels that the account sees, your bots and your workspaces. type the number or the whole name. a part of a name shows a shorter list, and you choose from that. **choose a channel that you trust,** see below.
+   - in the workspace, the bridge later opens a terminal for the answers of the bot. the list has only the main ones. `all` shows the further worktrees too, which can go away.
+   - it shows the channel, the bot and the workspace together. **after your yes, it posts one message in the channel.** any other answer posts nothing and goes back to the choice of the channel. the stored message tells it the name and the id of its own account, and that the token may post there. the server has no other way to ask for this.
+   - it shows a code. post it in the channel, as the account that will be the owner. the message must have only the code. then it shows a second code: post that too, as the same account. each minute without a code, it says in which channel it waits. it does not look into other channels.
    - it shows the registered id that posted both codes, and its name. this id gets full control of the bot. only a whole `yes` counts. see [how to compare the id](#how-to-compare-the-id).
    - it checks the configuration, writes it with mode 0600, and on macos offers [the start at each login](#start-at-login). for that, build the program at a path that stays, before you run the setup.
 
@@ -74,6 +75,8 @@ you need:
    ```
    bin/kali -config ~/.config/kali/config.json -dry-run
    ```
+
+   before the first start there is no terminal yet. then this looks if orca has the workspace, and the log says that a start without `-dry-run` makes the terminal.
 
 5. start it, when the setup did not. stop it with ctrl-c:
 

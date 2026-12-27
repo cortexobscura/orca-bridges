@@ -81,7 +81,7 @@ seen with two terminals that were made for this and closed again. **[tested]** u
 so an answer to a question from a closed mailbox never arrives. the bridge does this:
 
 - only a result that proves the end makes a new terminal. an orca that does not run, a timeout or an unknown answer does not.
-- at most one new terminal each minute, and none in a dry run. its handle goes into the state file, together with the configured handle that it replaces. a change of the configuration ends its use.
+- at most one new terminal each minute, and none in a dry run: when a start would make one, the dry run only looks if `orca worktree list` has the workspace. its handle goes into the state file, together with the configured handle that it replaces. a change of the configuration ends its use.
 - each question keeps the handle that sent it. when that one is gone, the bridge reads its old mail with `check --all`, and then the chat with `agent read`. it takes the text only when the question is in the chat and orca says that the newest turn is `done`. it never sends the question again. when two looks with a pause find a chat that does not work and no longer shows the question, the bridge says that it cannot read the answer, and closes the question.
 - if the bot runs its reply command after the mailbox closed, the command fails, and the bot can write about that failure in its chat. the user can then see this text as the answer. **[not tested]**
 
@@ -374,7 +374,10 @@ later: more channels, one orca chat for each owner.
 
 ## setup command
 
-`kali setup` finds the ids, so that nobody types one. **[not tested]** with a real server and a real orca: the tests use a fake of each.
+`kali setup` finds the ids, so that nobody types one. the tests use a fake server and a fake orca. an earlier version ran one time with a real server and a real orca, up to the written configuration. **[not tested]** there: the choice by name, the way back to the channel, and the word for each minute of waiting.
+
+- **the choice:** a number is always the one of the whole list, also in a shorter list, and it counts before a name. a whole name counts when only one entry has it. a part of a name never chooses, also when only one entry has it: it only makes the list shorter. a bot shows its id only when another one has the same name. a channel always shows its id, after the name.
+- **a wrong channel:** channel, bot and workspace are shown together before the post, and all but a `yes` goes back to the channel. while no code comes, one line each minute names the channel. the setup does not look for the code in other channels: it would read what nobody chose.
 
 - **its own account:** the agent api has no call for "who am i". the answer to a post has the stored message, with `author` and `authorId`. **[read]**, `agentPost` in `agent.go`. so the setup posts one fixed message, after a yes. the same post shows that the token may post in this channel, which a check of the token alone would not.
 - **the owner** is the verified registered id that posts two codes, never a name or a text. the id of the bridge's own post is the start: only later messages count.
@@ -383,7 +386,7 @@ later: more channels, one orca chat for each owner.
 - **why two codes:** the first one is in the channel, so a person who can delete it can post it again in the owner's place. the second one is in the terminal only until the owner posts it, and must come from the same id. a person who took the first place does not have it, and the owner's own message then ends the setup.
 - **what is left:** a person who deletes and repeats both codes, each one before the bridge looks. a bot that signs in with a password has no mark. a person who runs the server can write as any id. so the terminal shows the id and wants a whole `yes`, and the readme says to choose a channel that one trusts.
 - **input from before a question never answers it.** the input is read all the time, also while a request runs. directly before a question, the setup drops what it read and what the terminal still holds, also a part of a line. the start at each login wants the word `start`, so that a second `yes` does not cause it.
-- **names are text from strangers:** the id comes first and on its own line. a character that controls the terminal, that nobody sees or that looks empty is shown by its number, such as `<U+3164>`. each quotation mark in a name becomes a plain one.
+- **names are text from strangers:** in the question about the owner, the id comes first and on its own line. a character that controls the terminal, that nobody sees or that looks empty is shown by its number, such as `<U+3164>`. each quotation mark in a name becomes a plain one.
 - **the messages of the setup never reach the bot.** the first start of a bridge skips all older messages. with a state file from before, the setup raises `floor` in it to the last message that it saw. the bridge also drops each message that is only a code of this form, so none is context for a later question. the digit inside each part keeps words of the owner out of this rule, such as `kali-stop-that`. the log names a dropped code at the level info, by the id of the message.
 - **the new floor and the new configuration are two files,** and no rename changes both at one time. the floor comes first, and when the step after it fails or is stopped, the old floor is put back. **a crash or a power cut exactly between the two** leaves the old configuration with the new floor: its bridge then does not answer messages from before the end of that setup. the other order would be worse: a new configuration could give messages from the time of the setup to the bot.
 - **no bridge runs meanwhile:** the setup looks at the start and again directly before the rename. during the rename it holds the lock of the state file.
