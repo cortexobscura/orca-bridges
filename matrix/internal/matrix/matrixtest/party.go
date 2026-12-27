@@ -85,7 +85,11 @@ func (p *party) identity(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	err = p.mach.PublishCrossSigningKeys(ctx, keys, func(ui *mautrix.RespUserInteractive) any {
+	return p.publish(ctx, keys)
+}
+
+func (p *party) publish(ctx context.Context, keys *crypto.CrossSigningKeysCache) error {
+	err := p.mach.PublishCrossSigningKeys(ctx, keys, func(ui *mautrix.RespUserInteractive) any {
 		return &mautrix.ReqUIAuthLogin{
 			BaseAuthData: mautrix.BaseAuthData{Type: mautrix.AuthTypePassword, Session: ui.Session},
 			User:         p.UserID.String(), Password: p.password,

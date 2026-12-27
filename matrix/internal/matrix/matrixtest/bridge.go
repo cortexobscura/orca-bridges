@@ -40,6 +40,7 @@ func (e Env) bridgeProofs() []Proof {
 		{Name: "8 the same key again, also with no state file", Run: e.pairAgain},
 		{Name: "8 a changed master key", Run: e.changedKey},
 		{Name: "8 an old key comes back when the state file is lost", Run: e.oldKeyAgain},
+		{Name: "8 the last key comes back after a reset", Run: e.lastKeyAgain},
 		{Name: "8 two processes at once", Run: e.twoAtOnce},
 		{Name: "8 the status sees a key store that is not right", Run: e.badStore},
 		{Name: "8 the status sees what the homeserver says", Run: e.badAnswers},
@@ -360,6 +361,8 @@ func (s *session) end() error {
 const (
 	waits = "now open a new direct"
 	asks  = "paste it here"
+	// this is there only when the bot has a key from before.
+	saysNo = "type no and press enter"
 )
 
 func (x *place) pair(ctx context.Context, o bridge.Options) (*session, error) {
@@ -373,7 +376,8 @@ func (x *place) pair(ctx context.Context, o bridge.Options) (*session, error) {
 	return s, nil
 }
 
-// pairWith goes the whole way. With an empty key, the program must not ask.
+// pairWith goes the whole way. With an empty key, the person says that the key of
+// the last pairing is still right.
 func (x *place) pairWith(ctx context.Context, key string) (id.RoomID, error) {
 	s, err := x.pair(ctx, bridge.Options{})
 	if err != nil {
@@ -387,19 +391,22 @@ func (x *place) pairWith(ctx context.Context, key string) (id.RoomID, error) {
 	if err != nil {
 		return "", err
 	}
-	if key != "" {
-		if err = s.sees(asks); err != nil {
-			return room, err
-		}
-		s.typed <- key
-	} else if err = s.sees("paired."); err != nil {
+	if err = s.sees(asks); err != nil {
 		return room, err
 	}
+	taken := key
+	if key == "" {
+		key, taken = "no", x.owner.master()
+		if !strings.Contains(s.shown(), saysNo) || !strings.Contains(s.shown(), taken) {
+			return room, fmt.Errorf("it does not ask about the saved key:\n%s", s.shown())
+		}
+	}
+	s.typed <- key
 	if err = s.end(); err != nil {
 		return room, err
 	}
-	if key == "" && strings.Contains(s.shown(), asks) {
-		return room, errors.New("it asked for a key that it does not need")
+	if _, after, _ := strings.Cut(s.shown(), "paired. "); !strings.Contains(after, taken) {
+		return room, errors.New("it does not show the key that it took")
 	}
 	return room, nil
 }
@@ -1155,10 +1162,19 @@ func (e Env) oldKeyAgain(ctx context.Context) error {
 	if _, err = x.owner.room(ctx, x.bot.UserID); err != nil {
 		return err
 	}
-	if err = s.sees("is NOT the one of the last pairing"); err != nil {
+	if err = s.sees(asks); err != nil {
 		return err
 	}
-	if err = s.sees(asks); err != nil {
+	// the key that the bot knows is the new one, and not the one that is shown.
+	if !strings.Contains(s.shown(), x.owner.master()) {
+		return errors.New("the bot does not know the last key")
+	}
+	s.typed <- "no"
+	if err = s.sees("shows ANOTHER master key"); err != nil {
+		return err
+	}
+	s.typed <- "no" // this is no answer any more
+	if err = s.sees("paste it again"); err != nil {
 		return err
 	}
 	s.typed <- x.owner.master() // the owner sees the right one in the client
@@ -1166,6 +1182,88 @@ func (e Env) oldKeyAgain(ctx context.Context) error {
 		return fmt.Errorf("the key from before the reset: %w", orNil(err))
 	}
 	return nil
+}
+
+// lastKeyAgain is a thief with a phone of the owner and the password. The owner
+// has reset the identity, and the thief uploads the old one again. That is the
+// key of the last pairing, so only the owner can tell the bot not to take it.
+func (e Env) lastKeyAgain(ctx context.Context) error {
+	x, err := e.ready(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	old := x.owner.master()
+	first, err := x.pairWith(ctx, old)
+	if err != nil {
+		return err
+	}
+	stolen := x.owner.mach.CrossSigningKeys
+	if err = x.owner.reset(ctx); err != nil {
+		return err
+	}
+	right := x.owner.master()
+	if err = x.owner.publish(ctx, stolen); err != nil {
+		return err
+	}
+	if err = x.owner.mach.SignOwnDevice(ctx, x.owner.mach.OwnIdentity()); err != nil {
+		return err
+	}
+	if old == right || x.owner.master() != old {
+		return errors.New("the old identity is not back, so this proves nothing")
+	}
+	s, err := x.pair(ctx, bridge.Options{})
+	if err != nil {
+		return err
+	}
+	defer s.stop()
+	if err = s.sees(waits); err != nil {
+		return err
+	}
+	if _, err = x.owner.room(ctx, x.bot.UserID); err != nil {
+		return err
+	}
+	if err = s.sees(saysNo); err != nil {
+		return err
+	}
+	if !strings.Contains(s.shown(), old) {
+		return errors.New("it does not show the key that it knows")
+	}
+	const again = "neither no nor a whole master key"
+	for i, text := range []string{"", "\r\n", "yes", "n", "NO", "no no", "not sure", old[:42]} {
+		s.typed <- text
+		for end := time.Now().Add(20 * time.Second); strings.Count(s.shown(), again) != i+1; time.Sleep(5 * time.Millisecond) {
+			select {
+			case err = <-s.ended:
+				return fmt.Errorf("the pairing ended after %q: %w", text, orNil(err))
+			default:
+			}
+			if time.Now().After(end) {
+				return fmt.Errorf("it does not ask again after %q", text)
+			}
+		}
+	}
+	s.typed <- right
+	if err = s.end(); !errors.Is(err, matrix.ErrOtherKey) {
+		return fmt.Errorf("the right key, while the homeserver shows the old one: %w", orNil(err))
+	}
+	if strings.Contains(s.shown(), "paired. ") {
+		return errors.New("it says that it is paired")
+	}
+	if err = named("the old pairing", x.paired(ctx, first, old)); err != nil {
+		return err
+	}
+	// the owner resets once more, and now the thief is out.
+	if err = x.owner.reset(ctx); err != nil {
+		return err
+	}
+	room, err := x.pairWith(ctx, x.owner.master())
+	if err != nil {
+		return err
+	}
+	return x.works(ctx, room)
 }
 
 func (e Env) twoAtOnce(ctx context.Context) error {

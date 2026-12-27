@@ -84,8 +84,8 @@ func (c *Client) Pair(ctx context.Context, room, key string) (Pairing, error) {
 }
 
 // Proved returns the master key that the owner proved last to this identity of
-// the bot, or nothing. A new pairing with the same key needs no new proof: Pair
-// compares it with the homeserver again.
+// the bot, or nothing. That the homeserver shows it does not mean that the owner
+// still uses it, so the owner must say so before it goes to Pair.
 func (c *Client) Proved(ctx context.Context) (string, error) {
 	key, err := c.store.proved(ctx, c.owner)
 	return key, errors.Join(c.check(), err)

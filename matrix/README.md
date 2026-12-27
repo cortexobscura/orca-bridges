@@ -67,7 +67,11 @@ bin/kali-matrix pair
 
 the bot refuses an invite of anybody else. it leaves a room that is not encrypted or that has a third member, and waits for another chat. it also leaves the room when the key was wrong, when the time is over and after ctrl-c. after a kill, the next `setup` or `pair` does it.
 
-you can pair again at any time, always with a new chat. the old pairing stays until the new one is complete, and then the bot leaves the old room. you need no key again when yours is still the one of the last pairing. **when it says that your key is not that one, and you did not reset your identity yourself, stop there.**
+you can pair again at any time, always with a new chat. the old pairing stays until the new one is complete, and then the bot leaves the old room. 
+
+the program then shows your master key of the last pairing, and asks if you have reset your identity or lost a device since then. **type `no` only when neither has happened.** the bot then takes this key again. in any other case, copy your key from your client and paste it. the homeserver cannot answer this for you: it, or somebody who has your password and a stolen device, can show your old key again. when you typed `no` and the program says that the homeserver shows another key, stop there, unless you did reset your identity.
+
+at the end the program prints the master key that it took as yours.
 
 ## status
 
@@ -89,7 +93,7 @@ the exit code is 0 when the setup and the pairing are complete and right, and 1 
 | the homeserver has ended the login | `setup`. the keys and the pairing stay |
 | setup says that the homeserver has other keys for this device | `crypto.db` is not the one of this login. delete it, then as in the second line |
 | somebody else had the folder | delete `login.json`, `crypto.db` with its `-wal` and `-shm`, and `state.json`. change the password of the bot, log out all its devices, then `setup` and `pair`. a new login alone is not enough, because it keeps the keys |
-| you have reset your identity | `pair`, with your new key |
+| you have reset your identity | `pair`, and paste your new key. do not type `no` |
 
 - when a file is damaged and not lost, the program stops and changes nothing. if the disk is well, move that file away and do what the table says.
 - **never use an old copy of the folder.** the keys go forward with each message, and an old copy breaks the encryption. to move to another computer, stop the program, copy the whole folder and delete the old one.

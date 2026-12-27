@@ -218,46 +218,62 @@ func (p *pairer) look(ctx context.Context, room string) error {
 	return err
 }
 
-// prove gets the master key of the owner. The one of the last pairing with this
-// identity of the bot needs no new proof when the homeserver still has it.
+const where = "in a client that is itself verified, look at the source of one of your own encrypted messages in this room.\n" +
+	"copy the value of sender_identity.master_key, "
+
+// prove gets the master key of the owner from the person at the terminal.
+//
+// The one of the last pairing with this identity of the bot needs no new paste,
+// but it needs an answer. Only the owner knows if a thief has the private part of
+// it. The homeserver could show it again after a reset, and a thief with the
+// password can upload it again.
 func (p *pairer) prove(ctx context.Context, room string) (matrix.Pairing, error) {
 	known, err := p.c.Proved(ctx)
 	if err != nil {
 		return matrix.Pairing{}, err
 	}
-	if known != "" {
-		got, err := p.c.Pair(ctx, room, known)
-		if err == nil {
-			p.say("your master key is still the one of the last pairing.")
-			return got, nil
+	ask := func() {
+		if known == "" {
+			p.say("\n" + where + "paste it here and press enter:")
+			return
 		}
-		if !errors.Is(err, matrix.ErrOtherKey) {
-			return got, err
-		}
-		p.say("\nyour master key is NOT the one of the last pairing. go on only if you have reset your identity yourself.")
+		p.say("\nthe bot knows this master key of you from the last pairing:\n\n  %s\n\n"+
+			"have you reset your identity, or lost a device, since then?\n"+
+			"- if neither has happened, type no and press enter. the bot then takes this key again.\n"+
+			"- if you have, or are not sure, do not type no. "+where+"and paste it here.", known)
 	}
-	p.say("\nin a client that is itself verified, look at the source of one of your own encrypted messages in this room.\n" +
-		"copy the value of sender_identity.master_key, paste it here and press enter:")
-	for {
+	for ask(); ; {
 		text, err := p.line(ctx)
 		if err != nil {
 			return matrix.Pairing{}, err
 		}
-		if text = strings.TrimSpace(text); text == "" {
+		text = strings.TrimSpace(text)
+		if known != "" && text == "no" {
+			got, err := p.c.Pair(ctx, room, known)
+			if !errors.Is(err, matrix.ErrOtherKey) {
+				return got, err
+			}
+			p.say("\nbut the homeserver shows ANOTHER master key for you. if you did not reset your identity yourself, stop here with ctrl-c.")
+			known = ""
+			ask()
 			continue
 		}
 		got, err := p.c.Pair(ctx, room, text)
-		if errors.Is(err, matrix.ErrKeyForm) {
-			p.say("%v. paste it again:", err)
-			continue
+		if !errors.Is(err, matrix.ErrKeyForm) {
+			return got, err
 		}
-		return got, err
+		if known != "" {
+			p.say("\nthat is neither no nor a whole master key.")
+			ask()
+		} else if text != "" {
+			p.say("%v. paste it again:", err)
+		}
 	}
 }
 
 // greet writes into the room, so that the owner can compare the key of the bot.
 func (p *pairer) greet(ctx context.Context, got matrix.Pairing) {
-	p.say("\npaired.")
+	p.say("\npaired. the bot takes this master key as yours:\n\n  %s\n", got.MasterKey)
 	err := p.c.Use(got)
 	if err == nil {
 		_, err = p.c.Send(ctx, "paired-"+rand.Text(),
