@@ -1,4 +1,5 @@
-package service
+// Package logfile writes the log of a bridge that runs as a service.
+package logfile
 
 import (
 	"errors"
@@ -24,8 +25,8 @@ type Log struct {
 	f    *os.File
 }
 
-// OpenLog opens a log file that only its owner can read, and its folder.
-func OpenLog(path string) (*Log, error) {
+// Open opens a log file that only its owner can read, and its folder.
+func Open(path string) (*Log, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}

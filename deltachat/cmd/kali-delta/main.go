@@ -15,6 +15,7 @@ import (
 	"slices"
 	"syscall"
 
+	"github.com/cortexobscura/orca-bridges/core/logfile"
 	"github.com/cortexobscura/orca-bridges/deltachat/internal/bridge"
 	"github.com/cortexobscura/orca-bridges/deltachat/internal/service"
 )
@@ -139,13 +140,13 @@ func status(ctx context.Context, dir string, s *service.Service, out io.Writer) 
 // serve is run for launchd and systemd, with a log file. No error means a clean
 // end, after which they do not start it again.
 func serve(ctx context.Context, dir, logPath string) error {
-	file, err := service.OpenLog(logPath)
+	file, err := logfile.Open(logPath)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = file.Close() }()
 	log := slog.New(slog.NewTextHandler(file, nil))
-	if crash, err := service.OpenCrash(logPath + ".crash"); err != nil {
+	if crash, err := logfile.OpenCrash(logPath + ".crash"); err != nil {
 		log.Warn("no file for a crash report", "error", err)
 	} else {
 		if err = debug.SetCrashOutput(crash, debug.CrashOptions{}); err != nil {

@@ -1,4 +1,4 @@
-package service
+package logfile
 
 import (
 	"errors"
@@ -10,7 +10,7 @@ import (
 
 func TestLogRotates(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "logs", "x.log")
-	l, err := OpenLog(path)
+	l, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,11 +33,12 @@ func TestLogRotates(t *testing.T) {
 			t.Errorf("%s: %v, %v", f.Name(), info, err)
 		}
 	}
-	if got := tail(path, 1); got != strings.Repeat(string(rune('A'+59)), 39) {
-		t.Errorf("newest line: %q", got)
+	// #nosec G304 -- a file of this test.
+	if got, err := os.ReadFile(path); err != nil || !strings.HasSuffix(string(got), strings.Repeat(string(rune('A'+59)), 39)+"\n") {
+		t.Errorf("newest line: %q, %v", got, err)
 	}
 	// A new start goes on in the same file, with its size.
-	if l, err = OpenLog(path); err != nil {
+	if l, err = Open(path); err != nil {
 		t.Fatal(err)
 	}
 	defer l.Close()
@@ -71,7 +72,7 @@ func TestLogThatCannotRotate(t *testing.T) {
 	mkdir(t, filepath.Join(path+".1", "x"), 0o700)
 	mkdir(t, filepath.Join(path+".2", "x"), 0o700)
 	write(t, path+".3", "oldest\n", 0o600)
-	l, err := OpenLog(path)
+	l, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,12 +111,26 @@ func TestLogClosesItsMode(t *testing.T) {
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	l, err := OpenLog(path)
+	l, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer l.Close()
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("%v, %v", info, err)
+	}
+}
+
+func write(t *testing.T, path, text string, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mkdir(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(path, mode); err != nil {
+		t.Fatal(err)
 	}
 }
