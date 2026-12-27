@@ -133,6 +133,12 @@ func (f *fakeCore) Chat(_ context.Context, _, contact uint32) (uint32, error) {
 }
 
 func (f *fakeCore) Fingerprints(_ context.Context, _, contact uint32) ([2]string, error) {
+	f.db.mu.Lock()
+	defer f.db.mu.Unlock()
+	if f.db.noKeys > 0 {
+		f.db.noKeys--
+		return [2]string{}, &deltachat.RPCError{Code: -1, Message: "disk I/O error"}
+	}
 	if !slices.Contains(f.db.contacts, contact) {
 		return [2]string{}, &deltachat.RPCError{Code: -1, Message: "no contact"}
 	}

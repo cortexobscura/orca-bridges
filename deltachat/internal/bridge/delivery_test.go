@@ -3,10 +3,13 @@ package bridge
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"os"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -653,7 +656,7 @@ func TestStopsForTheOperator(t *testing.T) {
 			bubble(t, func(t *testing.T, x *fixture) {
 				x.write(deltachat.Message{Text: "hello"}, false)
 				c.change(t, x)
-				err := x.running(t, nil, func() { nap(time.Minute) })
+				err := x.running(t, nil, func() { nap(3 * time.Minute) })
 				if !errors.As(err, new(Stop)) || !strings.Contains(err.Error(), c.want) {
 					t.Errorf("got %v", err)
 				}
@@ -676,6 +679,96 @@ func TestStopsForTheOperator(t *testing.T) {
 			t.Errorf("got %v", err)
 		}
 	})
+}
+
+// One refused call is no proof of another owner, and neither is a system that
+// starts no process for a moment.
+func TestShortFaultAtAStartOfCore(t *testing.T) {
+	t.Parallel()
+	refuse := func(x *fixture, times int, err error) {
+		start := x.start
+		x.start = func(binary, accounts string) (Core, error) {
+			if times > 0 {
+				times--
+				return nil, fmt.Errorf("start: %w", err)
+			}
+			return start(binary, accounts)
+		}
+	}
+	keys := func(x *fixture, times int) { x.change(func(d *database) { d.noKeys = times }) }
+	works := func(t *testing.T, x *fixture, n int) {
+		t.Helper()
+		x.write(deltachat.Message{Text: "hello"}, false)
+		// The tries need three minutes, and after a good minute the pauses are short
+		// again.
+		nap(5 * time.Minute)
+		equal(t, "the queue", len(x.saved(t).Queue), n)
+	}
+	for name, fault := range map[string]func(x *fixture, times int){
+		"the keys":  keys,
+		"a process": func(x *fixture, times int) { refuse(x, times, syscall.EAGAIN) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			bubble(t, func(t *testing.T, x *fixture) {
+				fault(x, 1)
+				x.ok(t, func() { works(t, x, 1) })
+				fault(x, maxUnclear-1)
+				x.ok(t, func() { works(t, x, 2) })
+				x.quiet(t)
+				if strings.Contains(x.log.String(), "disk I/O") {
+					t.Error("the log has the text of core")
+				}
+			})
+			bubble(t, func(t *testing.T, x *fixture) {
+				fault(x, maxUnclear)
+				err := x.running(t, nil, func() { nap(time.Hour) })
+				if !errors.As(err, new(Stop)) || errors.Is(err, errOtherOwner) || !strings.Contains(err.Error(), "8 tries") {
+					t.Errorf("got %v", err)
+				}
+				equal(t, "the queue", len(x.saved(t).Queue), 0)
+			})
+		})
+	}
+	// The faults count together only with no good start between them.
+	bubble(t, func(t *testing.T, x *fixture) {
+		x.ok(t, func() {
+			for n := range 3 {
+				keys(x, maxUnclear-1)
+				x.current().Kill()
+				works(t, x, n+1)
+			}
+		})
+	})
+	// Another key that was read stops the bridge at once.
+	bubble(t, func(t *testing.T, x *fixture) {
+		x.db.key = "OTHER"
+		begin := time.Now()
+		b, err := newBridge(x.Folder, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.run(t.Context()); !errors.Is(err, errOtherOwner) || !errors.As(err, new(Stop)) || time.Since(begin) > 0 {
+			t.Errorf("got %v after %s", err, time.Since(begin))
+		}
+	})
+}
+
+func TestStartError(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		err  error
+		stop bool
+	}{
+		"too many files": {&fs.PathError{Op: "open", Path: "core", Err: syscall.EMFILE}, false},
+		"no process":     {errors.Join(&fs.PathError{Op: "fork/exec", Path: "core", Err: syscall.EAGAIN}, nil), false},
+		"no file":        {&fs.PathError{Op: "stat", Path: "core", Err: syscall.ENOENT}, true},
+		"a wrong digest": {errors.New("it is not the pinned core"), true},
+	} {
+		if got := startError(c.err); errors.As(got, new(Stop)) != c.stop || errors.As(got, new(unclear)) == c.stop {
+			t.Errorf("%s: got %T", name, got)
+		}
+	}
 }
 
 func TestAdopt(t *testing.T) {

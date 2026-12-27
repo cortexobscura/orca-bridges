@@ -21,6 +21,9 @@ const (
 	retryMax = time.Minute
 	// So many looks in a row with no answer mean that core hangs.
 	maxMisses = 2
+	// So many unclear errors with no good start of core between them are no short
+	// fault. With the pauses, that is two minutes or more.
+	maxUnclear = 8
 	// A tick that comes this late means that the machine slept.
 	slept = 15 * time.Second
 )
@@ -56,6 +59,12 @@ type Stop struct{ error }
 // Unwrap gives the cause.
 func (s Stop) Unwrap() error { return s.error }
 
+// unclear is an error at the start of core that can be over at the next try, or
+// stay until the operator repairs it. Its text has nothing that core said.
+type unclear struct{ error }
+
+func (u unclear) Unwrap() error { return u.error }
+
 // Bridge connects the owner with the bot. Run owns all of its state; every other
 // goroutine makes outside calls and hands the result back.
 type Bridge struct {
@@ -80,6 +89,7 @@ type Bridge struct {
 	connecting                 bool
 	connectAfter               time.Time
 	connectFails               int
+	unclears                   int  // since the last good start of core
 	profiled                   bool // the name, the picture and the bio were compared
 	lastTick                   time.Time
 	looking, giving, stranging bool
@@ -154,6 +164,9 @@ func backoff(fails int) time.Duration { return min(retryMin<<min(fails, 16), ret
 func reason(err error) string {
 	if e, ok := errors.AsType[*deltachat.RPCError](err); ok {
 		return fmt.Sprintf("core refused the call with code %d", e.Code)
+	}
+	if e, ok := errors.AsType[unclear](err); ok {
+		return e.Error()
 	}
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
@@ -258,10 +271,16 @@ func (b *Bridge) connect(ctx context.Context) {
 			if errors.As(err, new(Stop)) {
 				return err
 			}
+			if errors.As(err, new(unclear)) {
+				if b.unclears++; b.unclears >= maxUnclear {
+					return Stop{fmt.Errorf("%w (%d tries)", err, b.unclears)}
+				}
+			}
 			if err != nil {
 				b.retryCore(reason(err))
 				return nil
 			}
+			b.unclears = 0
 			now := b.now()
 			b.core, b.account, b.events, b.born = c, account, events, now
 			b.inbox.after, b.inbox.compare, b.inbox.misses = now, true, 0

@@ -154,7 +154,7 @@ the service runs as you, with launchd on macos and with systemd on linux. it sta
 
 - a stop waits for a question that is on its way to orca, for a minute at most. nothing gets lost: an answer that comes in this time is there after the start.
 - **a new version, or a change in `config.json`:** `stop`, build to the same path, `start`.
-- when something needs you, such as a new pairing, the service stays off. `status` shows the reason. repair it, then `start`.
+- when something needs you, such as a new pairing, the service stays off. `status` shows the reason. repair it, then `start`. when core cannot read the key of the owner, or the system does not start core, this can be a short fault: the bridge tries 8 times, for 2 minutes or more, and only then stays off. another key stops it at once.
 - **the log** is `~/Library/Logs/kali-delta/kali-delta.log`, on linux `~/.local/state/kali-delta/kali-delta.log`. at 1 mib it moves to `.log.1`, and three old files stay. the report of a program crash goes to `.log.crash`.
 - **linux:** set `orca_bin` in `config.json`, because the service can have another `PATH` than your terminal. the service ends when you log out. without systemd, let the service manager of the host start `kali-delta run`.
 - each data folder has a service of its own. for another folder, use `-dir` on each command. its log has a number in the name.

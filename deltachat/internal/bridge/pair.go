@@ -171,13 +171,19 @@ func pair(ctx context.Context, c Core, account uint32, code string, until time.T
 	}
 }
 
-var errOtherOwner = errors.New("the saved owner has another key now, or the database of core is another one")
+var (
+	errOtherOwner = errors.New("the saved owner has another key now, or the database of core is another one")
+	errNoKey      = errors.New("core cannot read the key of the owner. the disk or its database has a fault, or the database is another one. run kali-delta pair only when it is another one")
+)
 
-// Check fails when the saved contact is not the same person any more.
+// Check fails when the saved contact is not the same person any more. Only keys
+// that were read prove that.
 func (o Owner) Check(ctx context.Context, c Core, account uint32) error {
 	prints, err := c.Fingerprints(ctx, account, o.Contact)
 	if _, ok := errors.AsType[*deltachat.RPCError](err); ok {
-		return errOtherOwner // a new database does not have the contact
+		// A new database does not have the contact, and core gives the same error
+		// for a fault of the disk.
+		return unclear{errNoKey}
 	}
 	if err != nil {
 		return err

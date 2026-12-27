@@ -85,7 +85,7 @@ Config keys: `bot=1`, `displayname`, `selfavatar`, `selfstatus`. The core keeps 
 
 ### when the child dies or hangs
 
-- **It dies.** All waiting calls fail. The bridge starts it again after 1 second, then 2, up to 60.
+- **It dies.** All waiting calls fail. The bridge starts it again after 1 second, then 2, up to 60. When the system refuses to start it, the bridge stops after eight tries. A missing binary or a wrong digest stops it at once.
 - **It hangs.** The look at the list runs each 30 seconds. After two missed deadlines the bridge stops the child.
 - **To stop it**, the bridge waits for an open `send_msg`, closes stdin, and sends SIGKILL after 10 seconds.
 - **The Mac slept.** When the clock jumped between two ticks, the bridge calls `maybe_network`. A message then came after 16 seconds, and after 312 without the call. **[run]** A connection that dies with no sleep can still cost about 5 minutes. `status` shows the time of the last message and the last delivery, because the core can say "connected" when it is not. **[run]**
@@ -141,7 +141,7 @@ The bridge saves the **contact id** of the owner in the core database, and the *
 
 So `isVerified` and `showPadlock` are not needed.
 
-**One gap, and how we close it.** The contact id is a number in a local database. An earlier core update gave contacts new ids when it changed to keys. **[read: sql/migrations.rs:36, 621]** A new, empty database also starts to count again. So at each start the bridge asks for the encryption info of the saved contact, and compares the fingerprint. If it is different, it stops and asks for a new pairing. It reads only the hex blocks of that text.
+**One gap, and how we close it.** The contact id is a number in a local database. An earlier core update gave contacts new ids when it changed to keys. **[read: sql/migrations.rs:36, 621]** A new, empty database also starts to count again. So at each start the bridge asks for the encryption info of the saved contact, and compares the fingerprint. If it is different, it stops and asks for a new pairing. A refused call is no proof: a new database gives an error, but a fault of the disk gives the same one. So the bridge starts the core again with the normal pauses, and stops at the eighth error with no good start between them, after two minutes or more. It is not online in this time. It reads only the hex blocks of that text.
 
 ### other cases
 

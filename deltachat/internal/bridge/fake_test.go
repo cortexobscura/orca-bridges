@@ -35,6 +35,8 @@ type world struct {
 	broken map[uint32]error
 	// values are the config keys that run compares.
 	values map[string]string
+	// noKeys is how many reads of the keys fail.
+	noKeys int
 	// hang names a method that gives no answer.
 	hang string
 	// calls has the names of all calls. at runs at both sides of each one.

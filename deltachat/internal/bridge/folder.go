@@ -69,16 +69,25 @@ func (f *Folder) findCore() (string, error) {
 	return binary, nil
 }
 
+// startError says if a new try can help. The system can refuse a file or a process
+// for a moment, but a missing file or a wrong digest stays.
+func startError(err error) error {
+	if _, ok := errors.AsType[syscall.Errno](err); ok && !errors.Is(err, fs.ErrNotExist) {
+		return unclear{err}
+	}
+	return Stop{err}
+}
+
 // open starts core, but does not go online. The account is 0 when there is none
 // yet. It first removes all invites, so that a crash in a pairing leaves none.
 func (f *Folder) open(ctx context.Context) (c Core, account uint32, configured bool, err error) {
 	binary, err := f.findCore()
 	if err != nil {
-		return nil, 0, false, Stop{err}
+		return nil, 0, false, startError(err)
 	}
 	started, err := f.start(binary, f.accounts())
 	if err != nil {
-		return nil, 0, false, Stop{err}
+		return nil, 0, false, startError(err)
 	}
 	defer func() {
 		if err != nil {
@@ -313,6 +322,9 @@ func (f *Folder) Status(ctx context.Context, out io.Writer) (ready bool, err err
 	switch checkErr := s.Owner.Check(ctx, c, account); {
 	case errors.Is(checkErr, errOtherOwner):
 		say("owner", "%v. run kali-delta pair", checkErr)
+		return false, err
+	case errors.Is(checkErr, errNoKey):
+		say("owner", "%v", checkErr)
 		return false, err
 	case checkErr != nil:
 		return false, checkErr
