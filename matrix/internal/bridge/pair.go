@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -73,7 +74,7 @@ func (f *Folder) Pair(ctx context.Context, line Line, out io.Writer) error {
 	defer c.Close()
 
 	p := &pairer{Folder: f, c: c, s: s, line: line, out: out}
-	f.leaveRooms(ctx, c, &p.s, p.say)
+	f.leaveRooms(ctx, c, &p.s, p.say, p.s.Leave...)
 	end := time.Now().Round(0).Add(f.pairTime)
 	limited, cancel := until(ctx, end)
 	defer cancel()
@@ -102,29 +103,21 @@ func (p *pairer) say(format string, args ...any) { _, _ = fmt.Fprintf(p.out, for
 // wait follows the invites of the owner, one after the other, until one of the
 // rooms is right. It refuses each other invite.
 func (p *pairer) wait(ctx context.Context) error {
-	var rooms []string
-	defer func() {
-		// an invite that nobody needs any more.
-		for _, room := range rooms {
-			p.refuse(ctx, room)
-		}
-	}()
+	// the invites that nobody needs any more, and what a failed pairing joined.
+	defer func() { p.leaveRooms(ctx, p.c, &p.s, p.say, p.s.Leave...) }()
 	said := ""
 	for {
+		var rooms []string
+		var failed error
 		err := p.c.Next(ctx, syncTime, func(b matrix.Batch) error {
-			for _, i := range b.Invites {
-				if i.From == p.config.Owner {
-					rooms = append(rooms, i.Room)
-				} else {
-					p.say("refused an invite of somebody else")
-					p.refuse(ctx, i.Room)
-				}
-			}
-			return nil
+			rooms, failed = p.invited(ctx, b.Invites)
+			return failed
 		})
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
+		case failed != nil:
+			return failed
 		case errors.Is(err, matrix.ErrStore):
 			return err
 		case errors.Is(err, matrix.ErrToken):
@@ -141,9 +134,7 @@ func (p *pairer) wait(ctx context.Context) error {
 			}
 			continue
 		}
-		for len(rooms) > 0 {
-			room := rooms[0]
-			rooms = rooms[1:]
+		for _, room := range rooms {
 			if done, err := p.try(ctx, room); done || err != nil {
 				return err
 			}
@@ -151,24 +142,49 @@ func (p *pairer) wait(ctx context.Context) error {
 	}
 }
 
-func (p *pairer) refuse(ctx context.Context, room string) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveTime)
-	defer cancel()
-	_ = p.c.Leave(ctx, room)
+// invited returns the rooms of the owner, each one time, and refuses the others.
+// All of them are in the state before that. The homeserver does not tell of an
+// invite again after the token of the batch, so a kill must not lose one.
+func (p *pairer) invited(ctx context.Context, all []matrix.Invite) (rooms []string, err error) {
+	var foreign []string
+	for _, i := range all {
+		if p.s.Pairing != nil && i.Room == p.s.Pairing.Room {
+			// the pairing stays until a new one is there, so the bot does not leave.
+			p.say("there is an invite to the room of the pairing from before. open a new chat with the bot.")
+			continue
+		}
+		list := &foreign
+		if i.From == p.config.Owner {
+			list = &rooms
+		}
+		if !slices.Contains(*list, i.Room) {
+			*list = append(*list, i.Room)
+		}
+		p.s.mustLeave(i.Room)
+	}
+	if len(rooms)+len(foreign) == 0 {
+		return nil, nil
+	}
+	if err = p.saveState(p.s); err != nil {
+		return nil, err
+	}
+	p.step("rooms noted")
+	// a room can have two invites in it. the one of the owner counts.
+	foreign = slices.DeleteFunc(foreign, func(r string) bool { return slices.Contains(rooms, r) })
+	if len(foreign) > 0 {
+		p.say("refused an invite of somebody else")
+		p.leaveRooms(ctx, p.c, &p.s, p.say, foreign...)
+	}
+	return rooms, nil
 }
 
-// try pairs in one room. The bot leaves it again after anything but a pairing.
-// With done false and no error, another room can still be the right one.
+// try pairs in one room, which is in the state already. The bot leaves it again
+// after anything but a pairing. With done false and no error, another room can
+// still be the right one.
 func (p *pairer) try(ctx context.Context, room string) (done bool, err error) {
-	p.s.mustLeave(room)
-	if err = p.saveState(p.s); err != nil {
-		p.refuse(ctx, room)
-		return false, err
-	}
-	p.step("room noted")
 	defer func() {
 		if !done {
-			p.leaveRooms(ctx, p.c, &p.s, p.say)
+			p.leaveRooms(ctx, p.c, &p.s, p.say, room)
 		}
 	}()
 	if err = p.c.Join(ctx, room); err != nil {
@@ -204,7 +220,6 @@ func (p *pairer) try(ctx context.Context, room string) (done bool, err error) {
 	p.s = next
 	p.step("paired")
 	p.greet(ctx, got)
-	p.leaveRooms(ctx, p.c, &p.s, p.say)
 	return true, nil
 }
 

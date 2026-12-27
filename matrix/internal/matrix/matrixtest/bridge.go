@@ -41,6 +41,7 @@ func (e Env) bridgeProofs() []Proof {
 		{Name: "8 a changed master key", Run: e.changedKey},
 		{Name: "8 an old key comes back when the state file is lost", Run: e.oldKeyAgain},
 		{Name: "8 the last key comes back after a reset", Run: e.lastKeyAgain},
+		{Name: "8 an invite that is named two times", Run: e.invitedTwice},
 		{Name: "8 two processes at once", Run: e.twoAtOnce},
 		{Name: "8 the status sees a key store that is not right", Run: e.badStore},
 		{Name: "8 the status sees what the homeserver says", Run: e.badAnswers},
@@ -57,7 +58,7 @@ func (e Env) bridgeProofs() []Proof {
 		list = append(list, Proof{Name: fmt.Sprintf("7 setup killed after %q", step),
 			Run: func(ctx context.Context) error { return e.killedSetup(ctx, step) }})
 	}
-	for _, step := range []string{"room noted", "joined", "proved", "paired", "left"} {
+	for _, step := range []string{"rooms noted", "joined", "proved", "paired", "left"} {
 		list = append(list, Proof{Name: fmt.Sprintf("8 pair killed after %q", step),
 			Run: func(ctx context.Context) error { return e.killedPair(ctx, step) }})
 	}
@@ -976,6 +977,8 @@ func (e Env) stopped(ctx context.Context, late bool) error {
 	return x.nothing(ctx)
 }
 
+// killedPair kills a pairing with two invites of the owner, and one of a stranger
+// at the first step. The next start leaves all that is not the pairing.
 func (e Env) killedPair(ctx context.Context, step string) error {
 	x, err := e.ready(ctx)
 	if x != nil {
@@ -984,9 +987,21 @@ func (e Env) killedPair(ctx context.Context, step string) error {
 	if err != nil {
 		return err
 	}
-	room, err := x.owner.room(ctx, x.bot.UserID)
-	if err != nil {
-		return err
+	who := []*party{x.owner, x.owner}
+	if step == "rooms noted" {
+		stranger, err := e.person(ctx, "stranger")
+		if err != nil {
+			return err
+		}
+		who = append(who, stranger)
+	}
+	var rooms []id.RoomID
+	for _, p := range who {
+		room, err := p.room(ctx, x.bot.UserID)
+		if err != nil {
+			return err
+		}
+		rooms = append(rooms, room)
 	}
 	answer := x.owner.master()
 	if step == "left" {
@@ -995,38 +1010,141 @@ func (e Env) killedPair(ctx context.Context, step string) error {
 	if killed, err := x.child(ctx, "pair", answer, step); err != nil || !killed {
 		return fmt.Errorf("the child was not killed: %w", orNil(err))
 	}
-	if step == "paired" {
-		if err = x.paired(ctx, room, x.owner.master()); err != nil {
-			return err
-		}
-		return x.status(ctx, true)
+	c, err := x.client()
+	if err != nil {
+		return err
 	}
-	if step == "joined" || step == "proved" {
-		if err = named("the kill came too early", x.in(ctx, room)); err != nil {
-			return err
-		}
+	in, err := c.JoinedRooms(ctx)
+	if err != nil {
+		return err
 	}
-	if err = x.status(ctx, false, "1 to leave"); err != nil {
+	if n := len(in.JoinedRooms); (n == 1) != (step != "rooms noted" && step != "left") || n > 1 {
+		return fmt.Errorf("the kill came at another time, with %d rooms", n)
+	}
+	paired := step == "paired"
+	waiting := len(rooms)
+	if paired {
+		waiting = 1
+	}
+	if err = x.status(ctx, paired, fmt.Sprintf("%d to leave", waiting)); err != nil {
 		return err
 	}
 	if _, err = x.setup(ctx, ""); err != nil {
 		return err
 	}
-	if how, err := x.member(ctx, room); err != nil || how != "leave" {
-		return fmt.Errorf("after the next start, the bot is still there as %q: %w", how, orNil(err))
+	for i, room := range rooms {
+		want := "leave"
+		if paired && room == in.JoinedRooms[0] {
+			want = "join"
+		}
+		state, err := who[i].State(ctx, room)
+		if err != nil {
+			return err
+		}
+		if evt := state[event.StateMember][x.bot.UserID.String()]; evt == nil || evt.Content.Raw["membership"] != want {
+			return fmt.Errorf("after the next start, the bot has not done %q in room %d", want, i)
+		}
+	}
+	if paired {
+		if err = x.paired(ctx, in.JoinedRooms[0], x.owner.master()); err != nil {
+			return err
+		}
+		return x.status(ctx, true)
 	}
 	if err = x.nothing(ctx); err != nil {
 		return err
 	}
-	// the key was proved before the last kill, so it needs no second proof.
+	// the key was proved before the last kill, so the owner can take it again.
 	key := x.owner.master()
 	if step == "proved" {
 		key = ""
 	}
-	if room, err = x.pairWith(ctx, key); err != nil {
+	room, err := x.pairWith(ctx, key)
+	if err != nil {
 		return err
 	}
 	return x.works(ctx, room)
+}
+
+// invitedTwice is a homeserver that names an invite two times in one answer, and
+// that makes up one to the room of the pairing.
+func (e Env) invitedTwice(ctx context.Context) error {
+	p := newProxy(e.URL)
+	defer p.Close()
+	e.URL = p.URL
+	x, err := e.ready(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	var lock sync.Mutex
+	var late []string
+	joins, twice := 0, 0
+	join := func(o obj) {
+		lock.Lock()
+		defer lock.Unlock()
+		joins++
+		// the bot does not have this answer yet. a kill now must not lose the room.
+		if r, err := x.record(); err != nil || !slices.Contains(r.Leave, str(o, "room_id")) {
+			late = append(late, str(o, "room_id"))
+		}
+	}
+	p.lie("/join", join)
+	var again string
+	p.lie("/sync", func(o obj) {
+		lock.Lock()
+		defer lock.Unlock()
+		rooms := sub(o, "rooms")
+		if rooms == nil {
+			rooms = obj{}
+			o["rooms"] = rooms
+		}
+		invite := sub(rooms, "invite")
+		if invite == nil {
+			invite = obj{}
+			rooms["invite"] = invite
+		}
+		for _, room := range invite {
+			state := sub(room.(obj), "invite_state")
+			state["events"] = append(list(state["events"]), list(state["events"])...)
+			twice++
+		}
+		if again != "" {
+			invite[again] = obj{"invite_state": obj{"events": []obj{{"type": "m.room.member", "sender": x.owner.UserID,
+				"state_key": x.bot.UserID, "content": obj{"membership": "invite"}}}}}
+		}
+	})
+	room, err := x.pairWith(ctx, x.owner.master())
+	if err != nil {
+		return err
+	}
+	if err = x.works(ctx, room); err != nil {
+		return err
+	}
+	lock.Lock()
+	if joins != 1 || twice == 0 || len(late) > 0 {
+		err = fmt.Errorf("%d joins of a room, %d answers with two invites, %d rooms that were joined before they were noted", joins, twice, len(late))
+	}
+	again = room.String()
+	lock.Unlock()
+	if err != nil {
+		return err
+	}
+	s, err := x.pair(ctx, bridge.Options{})
+	if err != nil {
+		return err
+	}
+	defer s.stop()
+	if err = s.sees("an invite to the room of the pairing from before"); err != nil {
+		return err
+	}
+	s.stop()
+	if err = s.end(); !errors.Is(err, context.Canceled) {
+		return fmt.Errorf("a stop: %w", orNil(err))
+	}
+	return named("the pairing from before", x.paired(ctx, room, x.owner.master()))
 }
 
 func (e Env) pairAgain(ctx context.Context) error {

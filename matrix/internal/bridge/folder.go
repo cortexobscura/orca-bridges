@@ -139,7 +139,7 @@ func (f *Folder) Setup(ctx context.Context, password matrix.Password, out io.Wri
 	if err != nil {
 		return explain(err)
 	}
-	f.leaveRooms(ctx, c, &s, say)
+	f.leaveRooms(ctx, c, &s, say, s.Leave...)
 	if err = c.DropOld(ctx, once); err != nil {
 		return fmt.Errorf("the setup is complete, but the bot still has an old device. run setup again, or log it out in a client: %w", err)
 	}
@@ -179,15 +179,15 @@ func (f *Folder) fits(p *pairing, botKey string) bool {
 
 const leaveTime = 10 * time.Second
 
-// leaveRooms leaves what an earlier or a failed pairing has joined, also after
-// ctrl-c. What it cannot leave stays in the state for the next start.
-func (f *Folder) leaveRooms(ctx context.Context, c *matrix.Client, s *state, say func(string, ...any)) {
-	if len(s.Leave) == 0 {
+// leaveRooms leaves rooms of an earlier or a failed pairing, and refuses invites,
+// also after ctrl-c. What it cannot leave stays in the state for the next start.
+func (f *Folder) leaveRooms(ctx context.Context, c *matrix.Client, s *state, say func(string, ...any), rooms ...string) {
+	if len(rooms) == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveTime)
 	defer cancel()
-	for _, room := range s.Leave {
+	for _, room := range rooms {
 		if err := c.Leave(ctx, room); err != nil {
 			say("the bot could not leave a room. the next setup or pair tries again: %v", err)
 			continue

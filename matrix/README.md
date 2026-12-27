@@ -65,9 +65,9 @@ bin/kali-matrix pair
 3. write something, and open the source of your message. in `sender_identity`, look that `verified` is true, copy the value of `master_key`, and paste it into the terminal.
 4. the program says "paired", and the bot writes into the room. **open the source of that message too: its `sender_identity.master_key` must be the key in the terminal.** if it is another one, somebody stands between you and the bot. do not use this pairing.
 
-the bot refuses an invite of anybody else. it leaves a room that is not encrypted or that has a third member, and waits for another chat. it also leaves the room when the key was wrong, when the time is over and after ctrl-c. after a kill, the next `setup` or `pair` does it.
+the bot refuses an invite of anybody else. it leaves a room that is not encrypted or that has a third member, and waits for another chat. it also leaves the room when the key was wrong, when the time is over and after ctrl-c. after a kill, the next `setup` or `pair` does it, also for invites that were still open.
 
-you can pair again at any time, always with a new chat. the old pairing stays until the new one is complete, and then the bot leaves the old room. 
+you can pair again at any time, always with a new chat. the old pairing stays until the new one is complete, and then the bot leaves the old room.
 
 the program then shows your master key of the last pairing, and asks if you have reset your identity or lost a device since then. **type `no` only when neither has happened.** the bot then takes this key again. in any other case, copy your key from your client and paste it. the homeserver cannot answer this for you: it, or somebody who has your password and a stolen device, can show your old key again. when you typed `no` and the program says that the homeserver shows another key, stop there, unless you did reset your identity.
 

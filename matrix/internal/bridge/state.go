@@ -18,8 +18,9 @@ const stateFile = "state.json"
 // state is state.json, the record of the bridge.
 type state struct {
 	Pairing *pairing `json:"pairing"` // nil before the first one
-	// Leave has the rooms that the bot must leave. A room is in it before the bot
-	// joins it, and until the pairing is saved. So a kill leaves no room behind.
+	// Leave has the rooms that the bot must leave, and the invites that it must
+	// refuse. An invite is in it before the bot does anything with it, and until the
+	// pairing is saved. So a kill leaves no room and no invite behind.
 	Leave []string `json:"leave,omitempty"`
 }
 
