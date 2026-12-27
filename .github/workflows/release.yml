@@ -1,3 +1,5 @@
+# the release of kallisti/. deltachat/ has none.
+#
 # DISABLED. this workflow cannot publish anything as it is now:
 #   - no tag push starts it. the only trigger is a start by hand.
 #   - the job has `if: false`, so a start by hand skips it.
@@ -6,11 +8,11 @@
 # to enable it, change all three in one pull request:
 #   1. replace `workflow_dispatch:` with
 #        push:
-#          tags: ['v*']
+#          tags: ['kallisti-v*']
 #   2. remove the `if: false` line of the job.
 #   3. in the permissions of the job, change `contents: read` to `contents: write`.
-# then a pushed tag such as v0.1.0, on a commit of master, publishes a release.
-name: Release
+# then a pushed tag such as kallisti-v0.1.0, on a commit of master, publishes a release.
+name: Release of kallisti
 
 on:
   workflow_dispatch:
@@ -43,6 +45,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: make test
+        working-directory: kallisti
       - name: Build the bridge for macos and linux
         env:
           CGO_ENABLED: '0'
@@ -50,7 +53,7 @@ jobs:
           mkdir -p dist
           for os in darwin linux; do
             for arch in arm64 amd64; do
-              GOOS="$os" GOARCH="$arch" go build -trimpath -o "dist/kali-$os-$arch" ./cmd/kali
+              GOOS="$os" GOARCH="$arch" go build -trimpath -o "dist/kali-$os-$arch" ./kallisti/cmd/kali
             done
           done
           cd dist

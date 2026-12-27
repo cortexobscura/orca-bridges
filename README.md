@@ -21,7 +21,7 @@ go into the folder of a bridge and run:
 make check
 ```
 
-ci runs the same targets for both folders, see `.github/workflows/`. github does not run the workflows inside `kallisti/` and `deltachat/`: they are from the time when each bridge had its own repository.
+ci runs the same targets for each folder, see `.github/workflows/`.
 
 ## license
 
