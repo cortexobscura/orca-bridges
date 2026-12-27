@@ -92,6 +92,14 @@ func (c *Client) run(ctx context.Context, name, stdin string, args ...string) ([
 	cmd.WaitDelay = 5 * time.Second
 	// Ctrl-C in the operator's terminal must not reach a send in the middle.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// The program can have children, which would live on and hold its output.
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}

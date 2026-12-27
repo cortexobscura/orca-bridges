@@ -17,7 +17,15 @@ type Error struct {
 	Unsent bool
 }
 
-func (e *Error) Error() string { return "orca refused: " + e.Code }
+func (e *Error) Error() string {
+	code := strings.Map(func(r rune) rune {
+		if r < ' ' || r > '~' {
+			return -1
+		}
+		return r
+	}, e.Code)
+	return "orca refused: " + code[:min(len(code), 100)]
+}
 
 // NotSent reports whether a failed Send surely did not reach the bot. Any
 // failure that does not prove this counts as uncertain.
