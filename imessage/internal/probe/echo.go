@@ -55,15 +55,13 @@ func (b *Bot) Run(ctx context.Context) (err error) {
 		return err
 	}
 	defer free()
-	if b.state, err = load(b.Dir); err != nil {
+	if err = b.load(); err != nil {
 		return err
 	}
 	if b.state.Stopped != "" {
 		b.Log.Error("the bot does not start", "reason", b.state.Stopped)
 		return ErrStopped
 	}
-	b.open = watch{}
-	b.DB.File = b.state.File
 	b.Log.Info("the bot starts", "decided", b.state.After, "messages", len(b.state.Messages), "answers", len(b.state.Answers))
 	if err = b.ready(ctx); err != nil {
 		return err
@@ -102,6 +100,14 @@ func fatal(err error) bool { return Final(err) || errors.Is(err, errSave) }
 
 var errSave = errors.New("the state was not saved")
 
+// load takes what the last bot left. From then on, only the database of the
+// pairing counts.
+func (b *Bot) load() (err error) {
+	b.state, err = load(b.Dir)
+	b.open, b.DB.File = watch{}, b.state.File
+	return err
+}
+
 func (b *Bot) save() error {
 	if err := b.state.save(b.Dir); err != nil {
 		return errors.Join(errSave, err)
@@ -127,12 +133,9 @@ func (b *Bot) problem(text string) {
 func (b *Bot) ready(ctx context.Context) error {
 	for ; ctx.Err() == nil; pause(ctx, b.Retry) {
 		b.DB.Least = b.state.High
-		info, err := b.DB.Check(ctx)
+		_, err := b.DB.Check(ctx)
 		if fatal(err) {
 			return err
-		}
-		if err == nil && info.File != b.state.File {
-			return chatdb.ErrReplaced
 		}
 		if err == nil {
 			var accounts []messages.Account
@@ -213,6 +216,9 @@ func (b *Bot) read(rows []chatdb.Row, high int64) (changed bool) {
 	for _, d := range s.Decided {
 		seen[d.GUID] = d.Row
 	}
+	for _, m := range s.Messages {
+		seen[m.GUID] = m.Row
+	}
 	var answers []string
 	for i, a := range s.Answers {
 		if !a.Tried.IsZero() {
@@ -235,7 +241,7 @@ func (b *Bot) read(rows []chatdb.Row, high int64) (changed bool) {
 			b.Log.Warn("a row of this account first looked like a received one", "row", row.ID, "after", age)
 			changed = true
 		}
-		no := gate.Check(row, gate.Known{Pairing: s.Pairing, Same: same, Age: age, Seen: known, Answers: answers})
+		no := gate.Check(row, gate.Known{Pairing: s.Pairing, Same: same, Age: age, Seen: known, Answers: answers, Own: ownText(row.Text, answers)})
 		if no.Waits() {
 			open[row.ID] = b.open[row.ID]
 			after = min(after, row.ID-1)
@@ -263,6 +269,7 @@ func (b *Bot) read(rows []chatdb.Row, high int64) (changed bool) {
 	if after != s.After || high != s.High {
 		s.After, s.High, changed = after, high, true
 	}
+	s.forget()
 	return changed
 }
 
@@ -300,7 +307,7 @@ func (b *Bot) follow(rows []chatdb.Row) (changed bool) {
 			a.Changed = strings.TrimSpace(row.Text) != strings.TrimSpace(textOf(i+1))
 			b.Log.Info("the own row is there", "row", row.ID, "number", i+1, "after", a.Found.Sub(a.Tried).Round(time.Second))
 		}
-		if row.Chats != "1" || row.Chat != s.Pairing.Chat || row.Service != "iMessage" {
+		if row.Chats != "1" || row.Chat != s.Pairing.Chat || row.Service != "iMessage" || row.Downgraded() {
 			s.Stopped, changed = "an answer went to another chat, or not over iMessage", true
 			return changed
 		}

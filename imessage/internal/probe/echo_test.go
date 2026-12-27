@@ -1,6 +1,7 @@
 package probe
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -211,7 +212,7 @@ func TestRowWithAnError(t *testing.T) {
 
 func TestAnswerThatGoesAnotherWay(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"over sms", "to another chat"} {
+	for _, mode := range []string{"over sms", "to another chat", "downgraded"} {
 		w := newWorld(t, mode)
 		w.db.Add(t, msg{Text: "x"})
 		w.db.Add(t, msg{Text: "y"})
@@ -238,21 +239,122 @@ func TestOwnRowThatIsNotTheAnswer(t *testing.T) {
 
 func TestReplacedAndChangedDatabase(t *testing.T) {
 	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
 	w := newWorld(t, "sends")
 	other := chatdbtest.New(t)
 	if err := os.Rename(other.Path, w.db.Path); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.bot.Run(t.Context()); !errors.Is(err, chatdb.ErrReplaced) || !Final(err) {
+	// A new bot, which has the identity of the database only from the disk.
+	w.bot.DB, w.bot.state = w.db.Reader(), state{}
+	if err := w.bot.Run(ctx); !errors.Is(err, chatdb.ErrReplaced) || !Final(err) {
 		t.Errorf("replaced: got %v", err)
 	}
 	w = newWorld(t, "sends")
 	w.db.Add(t, msg{Text: "x"})
 	w.db.Do(t, "ALTER TABLE message RENAME COLUMN service TO service2;")
-	if err := w.bot.Run(t.Context()); !errors.Is(err, chatdb.ErrSchema) || !Final(err) {
+	if err := w.bot.Run(ctx); !errors.Is(err, chatdb.ErrSchema) || !Final(err) {
 		t.Errorf("a missing column: got %v", err)
 	}
 	w.want("nothing was decided", len(w.sent()) == 0)
+}
+
+// TestChangedCopies has rows of the bot that look received for good, with texts
+// that Messages changed. Only a sign of the bot in the text can still refuse them.
+func TestChangedCopies(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "looks received and is changed")
+	w.db.Add(t, msg{Text: "hello"})
+	w.rounds(12)
+	w.want("one message, one send", len(w.sent()) == 1 && len(w.bot.state.Messages) == 1 && len(w.bot.state.Refused) == 1)
+
+	w = newWorld(t, "sends")
+	for i := range 4 { // one answer with each end
+		w.db.Add(t, msg{Text: fmt.Sprint(i)})
+	}
+	w.rounds(8)
+	w.want("four answers", len(w.sent()) == 4)
+	copies := 0
+	for n := 1; n <= 4; n++ {
+		text := []rune(textOf(n))
+		for _, changed := range []string{
+			strings.ReplaceAll(textOf(n), "é", "e\u0301"), strings.ReplaceAll(textOf(n), "é", ""),
+			textOf(n) + "\uFE0F", strings.ReplaceAll(textOf(n), "\U0001F44B", "\U0001F44B\uFE0F"),
+			strings.ReplaceAll(textOf(n), "\U0001F44B\U0001F3FD", ""), alter(textOf(n)),
+			string(text[:len(text)-1]), string(text[:14]), string(text[:len(front)]), string(text[4:]), strings.ToUpper(textOf(n)),
+		} {
+			w.db.Add(t, msg{Text: changed})
+			copies++
+		}
+	}
+	w.db.Add(t, msg{Text: "straight\" 'single' and curly"})
+	w.db.Add(t, msg{Text: "line two\n\nline four"})
+	copies += 2
+	w.rounds(8)
+	w.want("no copy is accepted", len(w.sent()) == 4 && len(w.bot.state.Messages) == 4 && len(w.bot.state.Refused) == copies)
+	for _, r := range w.bot.state.Refused {
+		w.want("refused by its text", r.Why == string(gate.OwnText))
+	}
+	w.db.Add(t, msg{Text: "5"})
+	w.db.Add(t, msg{Text: "answer"})
+	w.rounds(5)
+	w.want("the owner can still write", len(w.bot.state.Messages) == 6 && len(w.sent()) == 6)
+}
+
+// TestLateDelivery has a delivery two hours after the send, when no message is
+// looked at any more.
+func TestLateDelivery(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "not delivered")
+	w.db.Add(t, msg{Text: "x"})
+	w.rounds(4)
+	w.want("not delivered yet", w.bot.state.Answers[0].Row == 3 && w.bot.state.Answers[0].Delivered.IsZero())
+	w.ahead += 2 * time.Hour
+	w.rounds(1)
+	w.db.Set(t, 3, "is_delivered = 1")
+	w.rounds(1)
+	w.want("delivered", !w.bot.state.Answers[0].Delivered.IsZero())
+}
+
+func TestFirstOwnRowCounts(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "not delivered")
+	w.db.Add(t, msg{Text: "x"})
+	w.rounds(3)
+	w.db.Add(t, msg{Text: textOf(1), Mine: true})
+	w.rounds(3)
+	w.want("the first one", w.bot.state.Answers[0].Row == 3)
+}
+
+// TestOldGUIDsStay has more decided rows than the state keeps, while a row with no
+// chat holds the place.
+func TestOldGUIDsStay(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "sends")
+	open := w.db.Add(t, msg{Text: "no chat", Chat: -1})
+	w.db.Add(t, msg{Text: "x"})
+	w.rounds(3)
+	s := &w.bot.state
+	w.want("one answer, and the place is held", len(w.sent()) == 1 && s.After == open-1)
+	for i := range maxDecided {
+		s.decide(open+1000+int64(i), fmt.Sprint("other ", i))
+	}
+	w.rounds(3)
+	w.want("no second answer", len(w.sent()) == 1 && len(s.Messages) == 1)
+	w.want("no guid of a row that comes again is lost", len(s.Decided) >= maxDecided+1)
+	s.After = open + 1000 + maxDecided
+	s.forget()
+	w.want("the old ones go", len(s.Decided) == maxDecided)
+}
+
+func TestRefusalsHaveALimit(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "sends")
+	w.bot.state.Refused = make([]refused, maxDecided)
+	w.db.Add(t, msg{Text: "x", Handle: 2, Chat: 2})
+	w.rounds(3)
+	w.want("no more", len(w.bot.state.Refused) == maxDecided && w.bot.state.After == w.bot.state.High)
 }
 
 func TestNotTooManyAnswers(t *testing.T) {
@@ -275,6 +377,11 @@ func TestNotTooManyAnswers(t *testing.T) {
 		t.Error("there is no limit for a day")
 	}
 	w.want("no more", len(w.sent()) == 1)
+	w.ahead += 25 * time.Hour
+	if err := w.round(); err != nil {
+		t.Error("the next day:", err)
+	}
+	w.want("the next day has its own", len(w.sent()) == 2)
 }
 
 func TestTexts(t *testing.T) {

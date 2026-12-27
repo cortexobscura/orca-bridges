@@ -88,9 +88,19 @@ const maxDecided = 10_000
 
 func (s *state) decide(row int64, guid string) {
 	s.Decided = append(s.Decided, decided{row, guid})
-	if n := len(s.Decided) - maxDecided; n > 0 {
-		s.Decided = slices.Delete(s.Decided, 0, n)
-	}
+}
+
+// forget drops the oldest guids when there are too many. The rows above After
+// come again in each look, so their guids must stay.
+func (s *state) forget() {
+	n := len(s.Decided) - maxDecided
+	s.Decided = slices.DeleteFunc(s.Decided, func(d decided) bool {
+		drop := n > 0 && d.Row <= s.After
+		if drop {
+			n--
+		}
+		return drop
+	})
 }
 
 func statePath(dir string) string { return filepath.Join(dir, "state.json") }
@@ -150,9 +160,35 @@ var ends = [...]string{
 	"\nline two\n\nline four",
 }
 
-const front = "imessage-probe answer "
+const (
+	name  = "imessage-probe"
+	front = name + " answer "
+)
 
 func textOf(n int) string { return front + strconv.Itoa(n) + ends[n%len(ends)] }
+
+// ownText reports whether the bot wrote a text, also when Messages changed it. All
+// but plain letters and digits is ignored, so no accent, emoji or quote matters.
+// Each text of the bot has the name of the program. When that was cut away, a part
+// of a text that the bot sent is enough. Less than 8 characters are too few to say.
+//
+// Only fixed texts allow this. A real bridge needs another way.
+func ownText(text string, answers []string) bool {
+	rest := plain(text)
+	if strings.Contains(rest, plain(name)) {
+		return true
+	}
+	return len(rest) >= 8 && slices.ContainsFunc(answers, func(a string) bool { return strings.Contains(plain(a), rest) })
+}
+
+func plain(text string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, strings.ToLower(text))
+}
 
 // numberOf returns the number in a text of the bot, also when Messages changed
 // the rest of it, or 0.

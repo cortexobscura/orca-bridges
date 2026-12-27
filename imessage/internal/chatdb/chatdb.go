@@ -88,6 +88,10 @@ func (r Row) Stable() Row {
 	return r
 }
 
+// Downgraded reports whether the message went out in another way than iMessage,
+// or whether that is not known.
+func (r Row) Downgraded() bool { return r.Plain[slices.Index(Plain[:], "was_downgraded")] != "0" }
+
 // Reader reads one database.
 type Reader struct {
 	Path string

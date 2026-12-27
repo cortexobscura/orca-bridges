@@ -72,6 +72,7 @@ func TestEachRule(t *testing.T) {
 		{"no guid", gate.Seen, func(r *chatdb.Row, _ *gate.Known) { r.GUID = "" }},
 		{"an answer of the bot", gate.OwnText, func(r *chatdb.Row, _ *gate.Known) { r.Text = "answer 1" }},
 		{"an answer with other quotes", gate.OwnText, func(r *chatdb.Row, _ *gate.Known) { r.Text = "\ufffd answer 2 “x”\n" }},
+		{"a text with another sign of the bot", gate.OwnText, func(_ *chatdb.Row, k *gate.Known) { k.Own = true }},
 		{"in no chat yet", gate.NoChat, func(r *chatdb.Row, _ *gate.Known) { r.Chats, r.Chat = "0", "" }},
 		{"in no chat for long", gate.OtherChat, func(r *chatdb.Row, k *gate.Known) { r.Chats, r.Chat, k.Age = "0", "", gate.JoinTime }},
 		{"in no chat, and no paired one", gate.OtherChat, func(r *chatdb.Row, k *gate.Known) { r.Chat, k.Pairing.Chat = "", "" }},

@@ -70,6 +70,12 @@ func osascript() int {
 		return 0
 	case "looks received":
 		m.Mine = false
+	case "looks received and is changed":
+		m.Mine, m.Text = false, alter(in.Text)
+	case "not delivered":
+		m.Set = "is_sent = 1"
+	case "downgraded":
+		m.Set = "is_sent = 1, is_delivered = 1, was_downgraded = 1"
 	case "over sms":
 		m.Set = "service = 'SMS'"
 	case "to another chat":
@@ -89,6 +95,13 @@ func osascript() int {
 		return 1
 	}
 	return 0
+}
+
+// alter changes a text in the ways that SameText does not know: another form of an
+// accent, a variation selector, a lost emoji.
+func alter(text string) string {
+	return strings.NewReplacer("é", "e\u0301", "\U0001F44B\U0001F3FD", "\U0001F44B\uFE0F", "\U0001F469\u200D\U0001F469\u200D\U0001F467", "",
+		"answer", "answer\uFE0F", "straight", "stra\u0131ght").Replace(text)
 }
 
 // fast is a clock that runs 20 times faster.
@@ -196,12 +209,10 @@ func (w *world) start() {
 	w.t.Helper()
 	w.bot = &Bot{Dir: w.dir, DB: w.db.Reader(), App: messages.App{Osascript: w.fake, Patience: 20 * time.Second},
 		Log: slog.New(slog.NewTextHandler(w.log, nil)), Poll: 10 * time.Millisecond, Retry: 10 * time.Millisecond,
-		Now: w.now, Step: func(string) {}, open: watch{}}
-	var err error
-	if w.bot.state, err = load(w.dir); err != nil {
+		Now: w.now, Step: func(string) {}}
+	if err := w.bot.load(); err != nil {
 		w.t.Fatal(err)
 	}
-	w.bot.DB.File = w.bot.state.File
 }
 
 // round does one round and waits for the send that it began.

@@ -39,8 +39,11 @@ type Known struct {
 	Same, Age time.Duration
 	// Seen is true when another row had the same guid.
 	Seen bool
-	// Answers are the recent texts of the bot.
+	// Answers are the recent texts of the bot. Own is true when the program knows
+	// by another sign that the bot wrote the text: Messages can change a text in
+	// more ways than a comparison forgives.
 	Answers []string
+	Own     bool
 }
 
 // Reason says why a row did not pass. It has no address and no text of a
@@ -112,7 +115,7 @@ func Check(row chatdb.Row, k Known) Refusal {
 		return no(Old)
 	case row.GUID == "" || k.Seen:
 		return no(Seen)
-	case isAnswer(row.Text, k.Answers):
+	case k.Own || isAnswer(row.Text, k.Answers):
 		return no(OwnText)
 	case row.Chats == "0" && k.Age < JoinTime:
 		return no(NoChat)
