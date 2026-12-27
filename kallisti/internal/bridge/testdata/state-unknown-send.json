@@ -1,0 +1,1 @@
+{"version":1,"server":"https://chat.example.org","channel_id":7,"started":true,"floor":0,"open":{"message_id":12,"user_id":1001,"text":"open","at":"2000-01-01T00:01:00.123456789Z","sent":"2000-01-01T00:01:00.123456789Z","mailbox":"term_a"}}
