@@ -14,11 +14,11 @@ Date: 2026-12-27. This is milestone 1 of the Matrix bridge: prove the way from t
 - **Not tested** means neither.
 - "The plan" is the plan of the bridge, which is not in this repository. Where the plan was wrong, this file counts.
 
-`make live` runs the proofs on Tuwunel. `make test` runs the same ones, except the restart of the server, on a small homeserver in the test process, and CI does that for each pull request.
+`make live` runs the proofs on Tuwunel. `make test` runs the same ones, except the restart of the server, on a small homeserver in the test process, and CI does that for each pull request. CI also runs `make live` for each pull request that touches this folder, `core/` or the modules, and the proofs against the newest image each day.
 
 ## The six proofs
 
-In the last run on Tuwunel each kill was done 10 times: 166 runs, 0 failed.
+In the last run on Tuwunel each kill was done 10 times: 167 runs, 0 failed.
 
 | # | What | Result |
 |---|---|---|
@@ -102,16 +102,18 @@ The proofs are "2 a device that the owner removed", "2 the old keys come back un
 What it costs:
 
 - **A device that is missing from one good answer stays refused**, also when the homeserver made a mistake. The owner must log it out and in anew, which gives it new keys. The refusal has a reason of its own, `Removed`, so that the bridge can tell the owner ("2 devices that are missing in one answer").
-- An answer that names **no** device of the owner would refuse all of them for good. The bot takes it for a fault: it changes nothing and saves no token. So when the owner has logged out everywhere, the bot stands still until there is a device again.
+- An answer that names **no** device of the owner would refuse all of them for good. The bot takes it for a fault: it changes nothing and saves no token. So when the owner has logged out everywhere, the bot stands still until there is a device again. In this time it also sends nothing: it remembers in the table `orca_no_device` that the last answer named none, also over a restart, and asks again at each sync ("4 no answer while the owner has no device").
+- A damaged entry of a device in one answer, for example one with no identity key or with another device ID in it, counts as a missing device: this device stays refused too. (Found in a review. There is no proof for it.)
 - An honest device that logs in again under its **old** name with new keys is refused for good, also when the owner signs it. The library never replaces the keys of a device that it knows. The reason is then `UnknownDevice`. Clients normally get a new name at each login. (Found in a review on Tuwunel. There is no proof for it.)
 - A message that was written before the removal and is read only after it is refused too.
 
 What it cannot stop:
 
 - **A removal that the bot never saw.** If the thief brings the old keys back under the old name before the bot asks, for example while the bot is off, the answer looks the same as before the removal. The phone is then still a signed device.
+- **A thief who comes back first after the owner logged out everywhere.** The bot saw that no device was left, but it cannot tell this from a fault of the homeserver, so it remembered no key. When the thief then logs in under the old name of the phone and brings its old keys, before the owner has a new device, the phone is trusted again: it can write, and it gets the next answer. The thief needs a login of the account for this, so a changed password stops it. When the owner comes back first, the phone is remembered and refused. (Found in a review on Tuwunel. There is no proof for it.)
 - **A homeserver that hides the removal.** The bot knows the devices of the owner only from the homeserver.
 
-In both cases only a new identity of the owner and a new pairing help. So after the loss of a phone, change the password first and then log the phone out: without the password, the thief gets no new login.
+In all three cases only a new identity of the owner and a new pairing help. So after the loss of a phone, change the password first and then log the phone out: without the password, the thief gets no new login.
 
 ## A device that is not known yet
 
