@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cortexobscura/kali/internal/orca"
+	"github.com/cortexobscura/orca-bridges/kallisti/internal/orca"
 )
 
 // offlineNow is what the fake server's "someone" gets in an outage.

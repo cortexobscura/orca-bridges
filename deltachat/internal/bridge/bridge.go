@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/cortexobscura/kali-delta/internal/deltachat"
-	"github.com/cortexobscura/kali-delta/internal/orca"
+	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
+	"github.com/cortexobscura/orca-bridges/deltachat/internal/orca"
 )
 
 const (

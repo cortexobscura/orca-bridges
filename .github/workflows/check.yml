@@ -31,7 +31,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
-          go-version-file: ${{ matrix.folder }}/go.mod
+          go-version-file: go.mod
           cache: false
       - name: Install gosec
         if: matrix.target == 'gosec'

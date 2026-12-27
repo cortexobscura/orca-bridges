@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/cortexobscura/kali-delta/internal/deltachat"
+	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
 )
 
 var (

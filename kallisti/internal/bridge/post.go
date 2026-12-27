@@ -16,7 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/cortexobscura/kali/internal/kallisti"
+	"github.com/cortexobscura/orca-bridges/kallisti/internal/kallisti"
 )
 
 // Limits of kali post, for all callers together.

@@ -14,7 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/cortexobscura/kali-delta/internal/orca"
+	"github.com/cortexobscura/orca-bridges/deltachat/internal/orca"
 )
 
 // Config is config.json. It holds no secret.

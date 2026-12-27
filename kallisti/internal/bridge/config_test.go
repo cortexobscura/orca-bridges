@@ -8,7 +8,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/cortexobscura/kali/internal/kallisti"
+	"github.com/cortexobscura/orca-bridges/kallisti/internal/kallisti"
 )
 
 func TestConfig(t *testing.T) {

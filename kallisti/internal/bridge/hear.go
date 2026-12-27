@@ -8,7 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/cortexobscura/kali/internal/kallisti"
+	"github.com/cortexobscura/orca-bridges/kallisti/internal/kallisti"
 )
 
 // hear takes an owner's message. It starts a question, or joins the one that

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cortexobscura/kali-delta/internal/bridge"
-	"github.com/cortexobscura/kali-delta/internal/deltachat"
+	"github.com/cortexobscura/orca-bridges/deltachat/internal/bridge"
+	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
 )
 
 // fakeCore has messages by id.

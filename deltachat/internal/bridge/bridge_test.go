@@ -17,7 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/cortexobscura/kali-delta/internal/deltachat"
+	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
 )
 
 // database is what a fake core keeps when its process ends.

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/cortexobscura/kali/internal/kallisti"
+	"github.com/cortexobscura/orca-bridges/kallisti/internal/kallisti"
 )
 
 const (

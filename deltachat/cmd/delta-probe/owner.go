@@ -5,8 +5,8 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/cortexobscura/kali-delta/internal/bridge"
-	"github.com/cortexobscura/kali-delta/internal/deltachat"
+	"github.com/cortexobscura/orca-bridges/deltachat/internal/bridge"
+	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
 )
 
 // reader is the part of the client that reading needs.

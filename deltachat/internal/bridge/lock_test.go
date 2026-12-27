@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cortexobscura/kali-delta/internal/deltachat"
+	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
 )
 
 const childDir, childShared = "KALI_DELTA_TEST_DIR", "KALI_DELTA_TEST_SHARED"

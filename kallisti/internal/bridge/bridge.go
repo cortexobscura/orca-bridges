@@ -14,8 +14,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/cortexobscura/kali/internal/kallisti"
-	"github.com/cortexobscura/kali/internal/orca"
+	"github.com/cortexobscura/orca-bridges/kallisti/internal/kallisti"
+	"github.com/cortexobscura/orca-bridges/kallisti/internal/orca"
 )
 
 // What the bridge itself says in the channel.
