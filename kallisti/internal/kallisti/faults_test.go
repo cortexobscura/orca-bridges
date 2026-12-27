@@ -13,6 +13,19 @@ import (
 
 // A 307 or 308 repeats a post with its body, so a redirect could also move an
 // answer to another host, and not only the token.
+// One odd file of any person must not hide a page or end the stream.
+func TestOddUploads(t *testing.T) {
+	const page = `{"messages":[{"id":5,"uploads":[{"url":"/files/a/b","size":"x","width":1.5,"height":1e99,"name":"n"},7,null,{"url":["x"]}]},{"id":6,"uploads":{}},{"id":7,"uploads":null},{"id":8,"text":"hi"}]}`
+	c := serve(t, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, page) })
+	got, _, err := c.History(t.Context(), 3, 0)
+	if err != nil || len(got) != 4 || got[3].Text != "hi" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if u := got[0].Uploads; len(u) != 4 || u[0] != (Upload{URL: "/files/a/b", Name: "n"}) || u[3] != (Upload{}) || len(got[1].Uploads) != 0 {
+		t.Errorf("got %+v", got)
+	}
+}
+
 func TestNoCallFollowsARedirect(t *testing.T) {
 	other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		t.Errorf("%s %s reached the other host", r.Method, r.URL)

@@ -150,7 +150,7 @@ a stop waits for a send to orca that has begun, for a minute at most.
 
 for a new version: `kali stop`, build to the same path, `kali start`. an older version cannot read a state file with the new mailbox fields or `own_messages`.
 
-to go back to a version from before `unaddressed_messages`, remove that field and the two `unaddressed_*` limits from the configuration. also remove `offline_message` and the two `offline_*` limits. the state file needs a change only when a question is in it, or `outage`: then remove `outage`, and remove `first_message_id`, `unaddressed`, `last`, `said`, `ended`, `missed`, `lost`, `catch_up` and `failed` from each entry in `queue`, `open` and `late`.
+to go back to a version from before `unaddressed_messages`, remove that field and the two `unaddressed_*` limits from the configuration. also remove `offline_message` and the two `offline_*` limits. the state file needs a change only when a question is in it, or `outage`: then remove `outage`, and remove `first_message_id`, `unaddressed`, `last`, `said`, `ended`, `missed`, `lost`, `catch_up`, `failed`, `files` and `files_left_out` from each entry in `queue`, `open` and `late`.
 
 the log is `~/Library/Logs/kali/kali.log`. at 1 mib it moves to `kali.log.1`, and three old files stay. the report of a program crash goes to `kali.log.crash`.
 
@@ -232,7 +232,7 @@ a message from an owner is clearly a question, and one from a member can be a co
 
 1. **mention:** it has `@kali`, not in a quote or in code.
 2. **name:** its first word is `kali`, and a space, a comma or a colon and more text follow. one greeting can come first: `hey`, `hi`, `hello`, `ok` or `okay`. quoted lines (`>`) at the start are skipped.
-3. **reply:** it is a reply to a message that this bridge posted, and it has text.
+3. **reply:** it is a reply to a message that this bridge posted, and it has text or, from an owner, a file.
 
 | message | clear address? |
 |---|---|
@@ -265,7 +265,9 @@ each other message of an owner goes to the bot too, marked as not clearly addres
 ### what the bot gets with a question
 
 - up to 10 earlier messages of the last hour, each cut at 300 characters: only those of owners and of `kali`. replies to members are left out. they are marked as information.
-- text only. **a message with only an image has no text:** with `@kali` it gets "write your question", and else it is dropped. an image next to a text is not passed on, and the bot is not told about it.
+- the files of the message: name, type, size, width and height if known, and the full url on your server. **the bridge downloads nothing**; the bot can do it. the url works for about a day. a message with a file and no text counts as one with text: the rules of address, role and rate are the same.
+- at most 10 files with a question, and 30 with all messages from the time when orca was closed. the bot hears how many are left out, also when the url of a file is not one of your server. of the files of an earlier message, the bot gets only the number.
+- the files of a member never reach the bot.
 
 ## what the user sees
 
@@ -349,7 +351,7 @@ when the mailbox terminal is gone:
 
 when a fixed `chat_id` closes, each new question is refused too. change `chat_id` to `new` or to an open chat, and start the bridge again. with `new` the bridge starts another chat by itself.
 
-logs have ids, sizes, times and error codes, and no message text. each decision has the user id, the role and `access=allow` or `access=refuse`. `-v` also logs dropped messages from the channel, such as those of users with no role. the state file has the text of waiting questions, also those that wait for orca, of questions that the bot has and that can need a second attempt (for one day at most), and of answers that are not posted yet.
+logs have ids, sizes, times and error codes, and no message text. each decision has the user id, the role and `access=allow` or `access=refuse`. `-v` also logs dropped messages from the channel, such as those of users with no role. the log never has the url of a file. the state file has the text and the files, with their urls, of waiting questions, also those that wait for orca, of questions that the bot has and that can need a second attempt (for one day at most), and of answers that are not posted yet.
 
 ## development
 

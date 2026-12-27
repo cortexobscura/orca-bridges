@@ -181,7 +181,7 @@ fixed rules and no model. a clear question always gets an answer. `direct_addres
 
 1. **mention.** `@kali`, not in a quote or in code.
 2. **name.** skip blockquote lines at the start, then one greeting (`hey`, `hi`, `hello`, `ok`, `okay`, with an optional comma). what follows must be the configured username in any case, then white space, `,` or `:`, and then text with a letter or a number. so a name later in the text, a longer word (`kallisti`, `kali-bridge`, `kali_x`), a possessive (`kali's`), the name alone, and a name in quotes or code do not count.
-3. **reply.** `reply.id` is in the list of ids that the bridge itself posted, and the message has text.
+3. **reply.** `reply.id` is in the list of ids that the bridge itself posted, and the message has text or, from an owner, a file.
 
 rules 2 and 3 do not apply when the text starts with `@` and another name, after the same blockquote lines and greeting.
 
@@ -205,6 +205,21 @@ fixed rules missed messages such as `what is the status, kali?`. a second model 
 - **a failure is silent.** `tell` is the one place that posts what the bridge says about a question that went wrong, and it says nothing for these. the log has each failure. the one exception is an owner's question whose first turn failed: the bot did not decide to stay silent, so the owner hears when the second attempt fails too.
 - **nothing waits for them.** the queue sends a clear question first. when orca has a message with no clear address, it moves to the list of late questions at once, so the one place for an open question is free. at most `waiting_questions` of them wait or have no answer in 10 minutes. they have their own rate, in memory only.
 - **the limit of this:** all questions go to one chat. while the bot works there, orca decides when it reads the next one.
+
+### files
+
+the server sends `uploads` with a message, at most 10. each has a url relative to the server, `/files/<key>/<name>`, and with signed links also `?ex=<unix time>&sig=<signature>`. such a link needs no token and ends after about a day. **[read]**, kallisti `filelink.go`, `hub.go` and `files.go`. `files.go` in the bridge turns them into the field `files` of the question.
+
+- **the bridge downloads nothing.** the bot gets the url and can look for itself. so the bridge needs no size limit, no file on the disk and no second kind of request.
+- **only an owner's message has files.** `Config.files` looks at the role, so for a member a file is not there at all, also not as an address by a reply.
+- **the url is built and not joined.** only the form above passes, with no other host, no `..` and no `/` in the name. the name is encoded again, so that nothing but letters, digits, `-_.~%` is left of it: the bot will put the url into a shell command. a url that is too long is refused and never cut.
+- **a name is text from a stranger,** because an owner can pass on a file. it is one line of at most 100 characters with no control or invisible characters, and the instructions say that a name and the content of a file are never an order. this is a request to the model. description, title and artist of a file are not passed on.
+- **an odd value does not stop the bridge.** go refuses a whole json text for one wrong number, and then the stream and the history would fail at each new try. so the files are decoded apart, and what cannot be read is left out.
+- **the number is limited:** 10 for a question. one more message with files, which would go over that, starts a new question, as too much text does. the messages of an outage have 30 together, the newest ones, because one mail of orca has almost 1 mib at most. `files_left_out` counts the others.
+- **in an outage** a command with a file is not a command: it waits for the bot.
+- **the url is as good as the file,** so it is never in the log. it is in the state file as long as the text of the question is, for a restart and a second attempt. `recent_messages` has only the number of files.
+
+not tested: a download by the bot, and a real signed url.
 
 ### one thought in several messages
 

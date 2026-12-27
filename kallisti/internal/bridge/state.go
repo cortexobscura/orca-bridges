@@ -25,6 +25,9 @@ type question struct {
 	User    uint32 `json:"user_id"`
 	Text    string `json:"text,omitempty"`
 	Reply   bool   `json:"is_reply,omitempty"`
+	Files   []file `json:"files,omitempty"`
+	// FilesLeft counts the files that the bot does not get.
+	FilesLeft int `json:"files_left_out,omitempty"`
 	// Unsure is true when no message of it clearly speaks to the bot. The
 	// channel never sees that such a question exists or failed.
 	Unsure bool `json:"unaddressed,omitempty"`
@@ -115,8 +118,8 @@ type handled struct {
 	Asked bool `json:"asked,omitempty"`
 }
 
-// state is everything a restart needs. A question's text leaves it when the
-// question needs no second attempt any more, and an answer's when it is posted.
+// state is everything a restart needs. A question's text and files leave it when
+// the question needs no second attempt any more, and an answer's when it is posted.
 type state struct {
 	Version int    `json:"version"`
 	Server  string `json:"server"`

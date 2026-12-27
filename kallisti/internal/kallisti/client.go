@@ -44,6 +44,28 @@ type Message struct {
 	Reply   *struct {
 		ID int64 `json:"id"`
 	} `json:"reply"`
+	Uploads Uploads `json:"uploads"`
+}
+
+// Upload is a file of a message. All of it is as untrusted as the text. URL is
+// relative to the server and can have a signature, so it must not be logged.
+type Upload struct {
+	URL    string `json:"url"`
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+	Size   int64  `json:"size"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+}
+
+// Uploads are the files of a message.
+type Uploads []Upload
+
+// UnmarshalJSON takes what it can read and never fails: one odd file must not
+// end the event stream or hide a page of the history.
+func (u *Uploads) UnmarshalJSON(b []byte) error {
+	_ = json.Unmarshal(b, (*[]Upload)(u))
+	return nil
 }
 
 // StatusError is an HTTP answer that is not a success. The server's text is

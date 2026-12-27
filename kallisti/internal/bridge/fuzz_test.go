@@ -43,8 +43,8 @@ func FuzzQuestionBody(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, text string) {
-		data, ok := strings.CutPrefix(questionBody(7, question{Message: 1, User: 2, Text: text}), instructions)
-		if !ok || strings.Count(data, "\n") != 1 || !strings.HasSuffix(data, "}\n") || strings.ContainsAny(data, "\r\u2028\u2029") {
+		data, ok := strings.CutPrefix(questionBody(7, question{Message: 1, User: 2, Text: text, Files: []file{{Name: text, Type: text, URL: text}}}), instructions+fileInstructions)
+		if !ok || strings.Count(data, "\n") != 1 || !strings.HasSuffix(data, "}\n") || strings.ContainsAny(data, "@\r\u2028\u2029") {
 			t.Fatalf("got %q", data)
 		}
 		var got struct {

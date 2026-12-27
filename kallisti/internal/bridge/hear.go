@@ -15,7 +15,8 @@ import (
 // this owner still writes.
 func (b *Bridge) hear(m kallisti.Message, text, by string, now time.Time) error {
 	s, l, user := b.store, b.cfg.Limits, *m.AuthorID
-	q := question{Message: m.ID, User: user, Text: text, Reply: m.Reply != nil, Unsure: by == byNone, At: now, Last: now, Said: m.At}
+	files, left := b.cfg.files(m)
+	q := question{Message: m.ID, User: user, Text: text, Reply: m.Reply != nil, Files: files, FilesLeft: left, Unsure: by == byNone, At: now, Last: now, Said: m.At}
 	var old question
 	at := -1
 	for i, o := range s.Queue {
@@ -24,14 +25,14 @@ func (b *Bridge) hear(m kallisti.Message, text, by string, now time.Time) error 
 		}
 	}
 	if at >= 0 {
-		if joined := join(s.Queue[at], q); utf8.RuneCountInString(joined.Text) <= l.QuestionChars {
+		if joined := join(s.Queue[at], q); utf8.RuneCountInString(joined.Text) <= l.QuestionChars && len(joined.Files) <= maxFiles {
 			old, q = s.Queue[at], joined
 		} else {
 			at = -1
 		}
 	}
-	// A question counts for the rate when it has text and is clearly for the
-	// bot. That can start with a later message of it.
+	// A question counts for the rate when it has text or a file and is clearly
+	// for the bot. That can start with a later message of it.
 	counts := q.asks() && !old.asks()
 	clearer := !q.Unsure && (at < 0 || old.Unsure)
 	b.heard = slices.DeleteFunc(b.heard, func(t time.Time) bool { return now.Sub(t) > time.Hour })
@@ -52,6 +53,9 @@ func (b *Bridge) hear(m kallisti.Message, text, by string, now time.Time) error 
 	s.remember(b.cfg, handled{Message: m.ID, User: user, At: now, Asked: counts && refusal == ""})
 	log := b.log.With("message", m.ID, "user", user, "role", roleOwner)
 	chars := utf8.RuneCountInString(text)
+	if left > 0 {
+		log.Warn("files of a message are left out", "files", len(files), "left_out", left)
+	}
 	if refusal != "" {
 		log.Info("question refused", "access", "refuse", "by", by, "chars", chars, "reason", refusal)
 		if at >= 0 {
@@ -73,7 +77,7 @@ func (b *Bridge) hear(m kallisti.Message, text, by string, now time.Time) error 
 	if err := s.save(); err != nil {
 		return err
 	}
-	log.Info("question accepted", "access", "allow", "by", by, "chars", chars, "joined", at >= 0, "waiting", len(s.Queue))
+	log.Info("question accepted", "access", "allow", "by", by, "chars", chars, "files", len(files), "joined", at >= 0, "waiting", len(s.Queue))
 	if !counts {
 		return nil
 	}
@@ -98,13 +102,17 @@ func (b *Bridge) refuse(message int64, now time.Time, say string) {
 	}
 }
 
-// asks reports whether a question is clearly for the bot and has text.
-func (q question) asks() bool { return q.Message != 0 && !q.Unsure && q.Text != "" }
+// asks reports whether a question is clearly for the bot and is not empty.
+func (q question) asks() bool { return q.Message != 0 && !q.Unsure && !q.empty() }
+
+// empty reports whether a question has no text and no file of its own.
+func (q question) empty() bool { return q.Text == "" && len(q.Files) == 0 }
 
 // join adds a later message to a question. One clear address counts for all.
 func join(old, q question) question {
 	old.First = cmp.Or(old.First, old.Message)
 	old.Text = strings.TrimSpace(old.Text + "\n" + q.Text)
+	old.Files, old.FilesLeft = slices.Concat(old.Files, q.Files), old.FilesLeft+q.FilesLeft
 	old.Reply = old.Reply || q.Reply
 	old.Unsure = old.Unsure && q.Unsure
 	old.Message, old.Last, old.Said = q.Message, q.Last, q.Said
@@ -176,7 +184,8 @@ func (b *Bridge) note(m kallisti.Message) {
 	case slices.Contains(b.store.Own, m.ID):
 		b.keep(said{id: m.ID, at: time.UnixMilli(m.At), From: "kali", Text: m.Text})
 	case refuse(b.cfg, m) == "" && b.cfg.role(*m.AuthorID) == roleOwner:
-		b.keep(said{id: m.ID, at: time.UnixMilli(m.At), From: "owner", User: *m.AuthorID, Text: m.Text})
+		files, _ := b.cfg.files(m)
+		b.keep(said{id: m.ID, at: time.UnixMilli(m.At), From: "owner", User: *m.AuthorID, Text: m.Text, Files: len(files)})
 	}
 }
 
@@ -187,7 +196,7 @@ func (b *Bridge) noteOwn(id int64, text string) {
 
 func (b *Bridge) keep(m said) {
 	m.Text = strings.TrimSpace(m.Text)
-	if m.Text == "" || slices.ContainsFunc(b.recent, func(o said) bool { return o.id == m.id }) {
+	if m.Text == "" && m.Files == 0 || slices.ContainsFunc(b.recent, func(o said) bool { return o.id == m.id }) {
 		return
 	}
 	if r := []rune(m.Text); len(r) > recentChars {

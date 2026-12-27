@@ -586,7 +586,7 @@ func (b *Bridge) barred(q question) string {
 		return "not an owner"
 	case q.Unsure && !b.cfg.Unaddressed:
 		return "not addressed"
-	case q.Text == "":
+	case q.empty():
 		return noText
 	}
 	return ""
@@ -712,7 +712,7 @@ func (b *Bridge) ask(ctx context.Context, q question) {
 			open := q
 			open.Sent, open.Mailbox, open.CatchUp = time.Now(), p.mailbox, len(q.Missed) > 0
 			if q.Failed != nil {
-				open.Text, open.Missed = "", nil // There is no third attempt.
+				open.Text, open.Files, open.Missed = "", nil, nil // There is no third attempt.
 			}
 			s.unqueue(q.Message)
 			s.Open = &open
@@ -1086,7 +1086,7 @@ func (b *Bridge) readChats(ctx context.Context) {
 // not finished, or an error of the model, so it is not posted.
 func (b *Bridge) failed(q question) error {
 	s := b.store
-	again := q.Failed == nil && (q.Text != "" || len(q.Missed) > 0)
+	again := q.Failed == nil && (!q.empty() || len(q.Missed) > 0)
 	b.log.Warn("the turn of the bot failed", "message", q.Message, "question", q.ID, "retry", again)
 	s.settle(q.ID)
 	if q.Failed == nil {
@@ -1106,7 +1106,7 @@ func (b *Bridge) failed(q question) error {
 func (b *Bridge) unanswered(q question, say string) error {
 	s := b.store
 	s.settle(q.key())
-	q.Ended, q.Text, q.Missed = true, "", nil
+	q.Ended, q.Text, q.Files, q.Missed = true, "", nil, nil
 	s.Late = append(s.Late, q)
 	b.log.Info("the bot ended with no answer", "message", q.Message, "question", q.key())
 	if say != "" {

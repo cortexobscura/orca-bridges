@@ -75,7 +75,7 @@ func (b *Bridge) hold(q question, now time.Time) error {
 		o.Told = true
 		s.enqueue(q.Message, now, b.cfg.offlineText(b.names[q.User]))
 	}
-	if do := commandOf(q.Text, b.cfg.Username); len(q.Missed) == 0 && !q.Unsure && do != cmdOther {
+	if do := commandOf(q.Text, b.cfg.Username); len(q.Missed) == 0 && len(q.Files) == 0 && !q.Unsure && do != cmdOther {
 		b.log.Info("command of an owner while orca is offline", "message", q.Message, "user", q.User)
 		b.ownerCommand(q.Message, do, now)
 		return s.save()
@@ -181,6 +181,7 @@ func (b *Bridge) fault(err error, now time.Time) {
 // bundle makes one question of the messages from an outage. The answer goes to
 // the newest one. It is clear when one of them is.
 func bundle(missed []question, lost int, at time.Time) question {
+	limitFiles(missed)
 	last := missed[len(missed)-1]
 	q := question{Message: last.Message, First: missed[0].Message, User: last.User, Unsure: true, At: at, Missed: missed, Lost: lost}
 	if first := missed[0].First; first != 0 {
