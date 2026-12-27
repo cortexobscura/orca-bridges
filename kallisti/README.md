@@ -146,9 +146,9 @@ this uses launchd, the service manager of macos, so it is not for [linux](#linux
 
 a stop waits for a send to orca that has begun, for a minute at most.
 
-`kali install` and `kali start` wait up to 10 seconds for a running bridge. if none comes, they say `no bridge runs, see kali status` and end with exit code 1. the automatic start stays on, so launchd still tries it each 30 seconds.
+`kali install` and `kali start` wait up to 10 seconds for a running bridge. if none comes, they say `no bridge runs, see kali status` and end with exit code 1. the automatic start stays on, so launchd still tries it each 30 seconds. they can also report success when the server refuses the token, because the bridge then runs and tries again for some minutes: look at `kali status` after a start.
 
-for a new version: `kali stop`, build to the same path, `kali start`. an older version cannot read a state file with the new mailbox fields or `own_messages`.
+for a new version, wait until `kali status` says that no question waits. then: `kali stop`, build to the same path, `kali start`. an older version cannot read a state file with the new mailbox fields or `own_messages`.
 
 to go back to a version from before `unaddressed_messages`, remove that field and the two `unaddressed_*` limits from the configuration. also remove `offline_message` and the two `offline_*` limits. the state file needs a change only when a question is in it, or `outage`: then remove `outage`, and remove `first_message_id`, `message_ids`, `unaddressed`, `last`, `said`, `ended`, `missed`, `lost`, `catch_up`, `failed`, `files` and `files_left_out` from each entry in `queue`, `open` and `late`.
 
