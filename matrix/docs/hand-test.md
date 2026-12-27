@@ -1,6 +1,6 @@
 # The test by hand with Sable v2
 
-The proofs in [facts.md](facts.md) have no real client. This test has one. It takes about half an hour. **It has not been done yet.** Write the result of each step into the table at the end.
+The proofs in [facts.md](facts.md) have no real client. This test has one. It takes about half an hour. **It was done on 2026-12-27, and all steps were right**, see [the result](#the-result). Do it again after an update of Sable, of the homeserver or of the library that touches one of these paths.
 
 Nothing here touches Orca, and no service is installed. The bot only repeats what you write.
 
@@ -90,18 +90,20 @@ On another homeserver, first log out the devices of the bot, or delete the three
 
 ## The result
 
-Version of Sable: ____  Version of the homeserver: ____  Date: ____
+Version of Sable: v2, the exact one was not written down. Version of the homeserver: Tuwunel 2.1.1. Date: 2026-12-27.
 
-| Step | Right? | What you saw |
+The tester said that all steps were right, and that Sable warned about the new key of the bot. More was not written down, so an empty field means "not known".
+
+| Step | Right? | What was seen |
 |---|---|---|
-| 2 the bot joins | | |
-| 3 `verified: true` in the source | | |
-| 4 a wrong key | | |
-| 5 the right key | | |
-| 6 the answer | | |
-| 7 key A in the answer, shield | | |
-| 8 an unverified device, then verified | | |
-| 9 a third person | | |
-| 10 three messages after a kill | | |
-| 11 the owner's key changes | | |
-| 12 the bot's key changes: the warning | | |
+| 2 the bot joins | yes | |
+| 3 `verified: true` in the source | yes | |
+| 4 a wrong key | yes | |
+| 5 the right key | yes | |
+| 6 the answer | yes | |
+| 7 key A in the answer, shield | yes | which shield: |
+| 8 an unverified device, then verified | yes | |
+| 9 a third person | yes | |
+| 10 three messages after a kill | yes | |
+| 11 the owner's key changes | yes | |
+| 12 the bot's key changes: the warning | yes | Sable warned. At which moment, and with which words: |

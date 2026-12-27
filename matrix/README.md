@@ -5,7 +5,7 @@ the first part of a bridge between one person on matrix and an orca bot, in encr
 | part | what it is |
 |---|---|
 | [docs/facts.md](docs/facts.md) | what was proved, what was wrong in the plan, and what is not tested |
-| [docs/hand-test.md](docs/hand-test.md) | the test by hand with a real client, not done yet |
+| [docs/hand-test.md](docs/hand-test.md) | the test by hand with a real client, and its result |
 | [internal/matrix](internal/matrix) | login, pairing, the gate, the sync loop, the send |
 | [cmd/matrix-probe](cmd/matrix-probe/main.go) | runs the proofs against tuwunel, and a small echo bot for the test by hand |
 

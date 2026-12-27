@@ -14,6 +14,8 @@ Date: 2026-12-27. This is milestone 1 of the Matrix bridge: prove the way from t
 - **Not tested** means neither.
 - "The plan" is the plan of the bridge, which is not in this repository. Where the plan was wrong, this file counts.
 
+A person also did the test with a real client, Sable v2 on Tuwunel 2.1.1, on 2026-12-27: all steps were right, see [hand-test.md](hand-test.md).
+
 `make live` runs the proofs on Tuwunel. `make test` runs the same ones, except the restart of the server, on a small homeserver in the test process, and CI does that for each pull request. CI also runs `make live` for each pull request that touches this folder, `core/` or the modules, and the proofs against the newest image each day.
 
 ## The six proofs
@@ -22,7 +24,7 @@ In the last run on Tuwunel each kill was done 10 times: 167 runs, 0 failed.
 
 | # | What | Result |
 |---|---|---|
-| 1 | The right master key pairs. A short key, a key with one other letter, the key of another user, a key that the server swaps in its first or its second answer, and an old key after a reset pair nothing. | Checked by program. **With a real Sable: not tested**, see [hand-test.md](hand-test.md) |
+| 1 | The right master key pairs. A short key, a key with one other letter, the key of another user, a key that the server swaps in its first or its second answer, and an old key after a reset pair nothing. | Checked by program, and by hand with Sable v2: the right key and one with another letter, see [hand-test.md](hand-test.md) |
 | 2 | A message of a signed device passes. These do not: an unsigned device, a forged sender, an event that is not encrypted, a forwarded key, a changed master key, a second event with the same place in the encryption, a device that the owner removed, also when its keys or its name come back, an edit, a notice, an emote, a sticker, a state event. | Checked |
 | 3 | Each device of the owner is trusted by the same chain of signatures, also after the owner resets the identity and pairs again. Nothing marks a device as "verified" by hand, and a device with such a mark is refused. A newly signed device passes, also when the homeserver does not tell of it. | Checked |
 | 4 | The bot's key goes to the signed devices of the owner. A third member and an unsigned device get nothing, also when they ask for the key. After a pairing and after each change of the devices, the next answer has a new key, so a removed device cannot read it. A device that comes back after its removal gets none. | Checked |
@@ -77,6 +79,8 @@ So the owner copies the master key from a client instead:
 4. The bot shows its own master key, and the owner compares it in the client.
 
 Step 4 matters: without it a hostile homeserver could stand in for the bot and read what the owner writes. It could still not give an order.
+
+Sable v2 warned when the key of the bot had changed (by hand, 2026-12-27). At which moment and with which words was not written down, so the owner still compares the key after each new setup.
 
 `SignUser` alone gives the trust state "cross-signed verified" for each device that the owner has signed ("3 one signature chain"). The library's verification is not needed for it.
 
@@ -204,7 +208,7 @@ As a second wall, the HTTP client refuses each request while the transaction is 
 
 ## Not tested
 
-- A real client. All owners in the proofs are the same library as the bot. A fault that both sides share would not show. [hand-test.md](hand-test.md) is the test for this.
+- More than the steps of [hand-test.md](hand-test.md) with a real client. All owners in the proofs are the same library as the bot. A fault that both sides share would not show there.
 - A server with federation, a proxy with TLS, or real delays.
 - Loss of power. A `kill -9` does not lose what the system has not yet written to the disk. The database syncs at each commit.
 - What to do with an edit, a delete, a reply, a reaction, a file or a room upgrade. An edit is refused, and a gap is reported. The rest belongs to later milestones.
