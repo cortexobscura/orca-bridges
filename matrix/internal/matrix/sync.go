@@ -88,6 +88,12 @@ func (c *Client) fetchOwner(ctx context.Context) error {
 	if _, found := got[c.owner]; !found {
 		return errors.New("ask for the keys of the owner: the homeserver did not answer for the owner")
 	}
+	// the library knows a signature by the key of the device, not by its name. so
+	// who has the keys of a removed device could bring them back as a new one.
+	if _, err = c.db.Exec(ctx, `DELETE FROM crypto_cross_signing_signatures WHERE signed_user_id=$1 AND signed_key IN
+		(SELECT signing_key FROM crypto_device WHERE user_id=$1 AND deleted=true)`, c.owner); err != nil {
+		return errors.Join(c.check(), err)
+	}
 	if c.pairing != nil {
 		// a device that was signed just now gets no key of an old session.
 		if err = c.store.RemoveOutboundGroupSession(ctx, id.RoomID(c.pairing.Room)); err != nil {

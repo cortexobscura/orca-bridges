@@ -111,7 +111,8 @@ func (c *Client) origin(ctx context.Context, clear *event.Event, session id.Sess
 	} else if !same {
 		return OwnerChanged, nil
 	}
-	if info.TrustSource == nil || info.TrustSource.UserID != c.owner {
+	// the library also finds a device that the owner has removed.
+	if info.TrustSource == nil || info.TrustSource.UserID != c.owner || info.TrustSource.Deleted {
 		return UnknownDevice, nil
 	}
 	// exactly this one. a device that is marked by hand is "verified", which is
