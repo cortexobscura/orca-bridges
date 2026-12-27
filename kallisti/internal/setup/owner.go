@@ -36,8 +36,18 @@ var attempt = regexp.MustCompile(`(?i)^kali-\S+$`)
 
 // newCode has the form that bridge.SetupCode knows.
 func newCode() string {
-	r := rand.Text() // 40 random bits of it, in A-Z and 2-7
-	return "kali-" + r[:4] + "-" + r[4:8]
+	return "kali-" + codePart() + "-" + codePart()
+}
+
+// codePart returns five random characters of A-Z and 2-7 with a digit in the
+// middle. To draw again until one is there makes each such part equally likely:
+// 6 * 32^4 of them, so a code has 45 random bits.
+func codePart() string {
+	for {
+		if r := rand.Text(); r[2] >= '2' && r[2] <= '7' {
+			return r[:5]
+		}
+	}
 }
 
 // bare keeps the letters and digits of a text, so that no mark hides a code.

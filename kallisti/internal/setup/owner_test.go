@@ -167,7 +167,7 @@ func TestReusedCode(t *testing.T) {
 func TestMessagesFromBeforeTheStart(t *testing.T) {
 	w := newWorld(t)
 	for range maxWrong {
-		w.post(stranger, "kali-AAAA-AAAA", nil)
+		w.post(stranger, "kali-AA2AA-AA2AA", nil)
 	}
 	if err := w.run(); err != nil {
 		t.Fatalf("%v\n%s", err, w.out.String())
@@ -286,7 +286,7 @@ func TestSecondCode(t *testing.T) {
 		w := newWorld(t)
 		w.onSecond = func(string) {
 			for i := range maxWrong {
-				w.post(stranger, fmt.Sprintf("kali-AAAA-AAA%d", i+2), nil)
+				w.post(stranger, fmt.Sprintf("kali-AA2AA-AA2A%d", i+2), nil)
 			}
 		}
 		w.refused("too many wrong codes")
@@ -308,7 +308,7 @@ func TestLeakedCode(t *testing.T) {
 		"with a word":      func(c string) string { return "@kali " + c },
 		"full stop":        func(c string) string { return c + "." },
 		"no start":         func(c string) string { return strings.ToLower(c[5:]) },
-		"marks in it":      func(c string) string { return "**kali**-" + c[5:9] + " \u200b" + c[10:] },
+		"marks in it":      func(c string) string { return "**kali**-" + c[5:10] + " \u200b" + c[11:] },
 		"typo, then edit":  nil,
 		"typo, talk, edit": nil,
 		"a file name":      func(string) string { return "" },
@@ -392,5 +392,37 @@ func TestEarlyYesDuringARequest(t *testing.T) {
 			w.answerTo("is this you", "s")
 			w.refused("used up")
 		})
+	}
+}
+
+// Each code has the form that the bridge drops, and no place of it is fixed or
+// left out: 32 characters at eight places, and 6 digits at two.
+func TestCodeForm(t *testing.T) {
+	var seen [16]map[byte]bool
+	codes := map[string]bool{}
+	for range 5000 {
+		code := newCode()
+		if len(code) != len(seen) || !bridge.SetupCode.MatchString(code) || codes[code] {
+			t.Fatalf("got %s", code)
+		}
+		codes[code] = true
+		for i := range code {
+			if seen[i] == nil {
+				seen[i] = map[byte]bool{}
+			}
+			seen[i][code[i]] = true
+		}
+	}
+	for i, chars := range seen {
+		want := 32
+		switch {
+		case i < 5 || i == 10:
+			want = 1 // kali- and the line in the middle
+		case i == 7 || i == 13:
+			want = 6
+		}
+		if len(chars) != want {
+			t.Errorf("place %d has %d characters, not %d", i, len(chars), want)
+		}
 	}
 }

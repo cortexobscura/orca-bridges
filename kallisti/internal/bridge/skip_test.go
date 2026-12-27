@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -53,12 +54,12 @@ func TestSetupMessagesNeverReachTheBot(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.server.say(message(11, owner, "before the new setup"))
-	w.server.say(message(12, owner, "kali-ABCD-EF23"))
+	w.server.say(message(12, owner, "kali-AB2CD-EF3GH"))
 	if err := SkipTo(w.cfg, 12, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	// A code after that point, such as one of a setup that failed.
-	w.server.say(message(13, owner, " KALI-abcd-ef27\n"))
+	w.server.say(message(13, owner, " KALI-ab2cd-ef7gh\n"))
 	w.begin(w.bridge(false))
 	w.eventually("the second start", func() bool { return w.server.open() == 1 })
 	m := message(20, owner, "kali, are you there?")
@@ -70,13 +71,32 @@ func TestSetupMessagesNeverReachTheBot(t *testing.T) {
 		t.Errorf("%d questions", n)
 	}
 	for _, r := range w.asked(1).Recent {
-		if SetupCode.MatchString(r.Text) || r.Text == " KALI-abcd-ef27\n" {
+		if SetupCode.MatchString(r.Text) || r.Text == " KALI-ab2cd-ef7gh\n" {
 			t.Errorf("the bot got %q", r.Text)
 		}
 	}
-	for text, code := range map[string]bool{"kali-ABCD-EF23": true, "kali-ABCD-EF2": false, "kali-ABCD-EF23 now": false, "kali, status": false} {
-		if SetupCode.MatchString(text) != code {
-			t.Errorf("%q", text)
+	// The owner can find out why nothing came, and the log does not have the code.
+	log := w.log.String()
+	if !strings.Contains(log, `level=INFO msg="message dropped" message=13 `) || !strings.Contains(log, aCode) {
+		t.Errorf("no word about the code in\n%s", log)
+	}
+	if strings.Contains(strings.ToLower(log), "ab2cd") {
+		t.Errorf("the log has the code\n%s", log)
+	}
+}
+
+// Only the form of a code is dropped, and no words of the owner.
+func TestOnlyCodesAreDropped(t *testing.T) {
+	c := defaults()
+	c.Username, c.Channel, c.Users = "kali", channel, []User{{owner, roleOwner}}
+	for text, code := range map[string]bool{
+		"kali-AB2CD-EF3GH": true, " kali-ab2cd-ef3gh\n": true, "kali-22222-33333": true,
+		"kali-stop-that": false, "kali-ship-this": false, "kali-ABCD-EF23": false, "kali-start-again": false,
+		"kali-24hrs-7days": false, "kali-part2-step3": false, "kali-AB2CD-EF3GH now": false, "kali-AB2CD": false, "kali, status": false,
+	} {
+		_, by, why := gate(c, nil, decoded(t, message(100, owner, text)))
+		if (why == aCode) != code || (by == "") != code {
+			t.Errorf("%q: got %q, %q", text, by, why)
 		}
 	}
 }

@@ -529,7 +529,12 @@ func (b *Bridge) accept(m kallisti.Message) error {
 			if m.AuthorID != nil {
 				user, role = *m.AuthorID, b.cfg.role(*m.AuthorID)
 			}
-			b.log.Debug("message dropped", "message", m.ID, "user", user, "role", role, "access", "refuse", "reason", why)
+			level := slog.LevelDebug
+			if why == aCode && m.ID > s.Floor {
+				// It is from a user with a role, who gets no answer.
+				level = slog.LevelInfo
+			}
+			b.log.Log(context.Background(), level, "message dropped", "message", m.ID, "user", user, "role", role, "access", "refuse", "reason", why)
 		}
 		return nil
 	}

@@ -158,7 +158,7 @@ func (s *screen) untilCode() string {
 	}
 	s.await(`post it\? .*: `)
 	s.typed("yes\n")
-	return s.await(`\n  (kali-\w{4}-\w{4})\r?\n`)
+	return s.await(`\n  (kali-\w{5}-\w{5})\r?\n`)
 }
 
 func (s *screen) end() error {
@@ -175,7 +175,7 @@ func (s *screen) end() error {
 	}
 }
 
-const secondCode = `second code(?s:.*)\n  (kali-\w{4}-\w{4})\r?\n`
+const secondCode = `second code(?s:.*)\n  (kali-\w{5}-\w{5})\r?\n`
 
 func TestSetupInATerminal(t *testing.T) {
 	t.Parallel()

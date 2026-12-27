@@ -79,7 +79,7 @@ type world struct {
 	onText func()
 }
 
-var shownCode = regexp.MustCompile(`\n  (kali-[A-Z2-7]{4}-[A-Z2-7]{4})\n`)
+var shownCode = regexp.MustCompile(`\n  (kali-[A-Z2-7]{5}-[A-Z2-7]{5})\n`)
 
 func newWorld(t *testing.T) *world {
 	t.Helper()

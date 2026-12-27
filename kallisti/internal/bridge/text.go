@@ -173,8 +173,12 @@ func unaddressed(c Config, own []int64, m kallisti.Message) (text, by, why strin
 	return text, byNone, ""
 }
 
-// SetupCode is the form of a code that kali setup shows.
-var SetupCode = regexp.MustCompile(`(?i)^kali-[a-z2-7]{4}-[a-z2-7]{4}$`)
+// SetupCode is the form of a code that kali setup shows. The digit inside each
+// part keeps it apart from words, such as kali-stop-that.
+var SetupCode = regexp.MustCompile(`(?i)^kali-[a-z2-7]{2}[2-7][a-z2-7]{2}-[a-z2-7]{2}[2-7][a-z2-7]{2}$`)
+
+// aCode is why refuse drops such a message.
+const aCode = "a code of kali setup"
 
 // refuse returns why nothing in a message can count, or "".
 func refuse(c Config, m kallisti.Message) string {
@@ -194,7 +198,7 @@ func refuse(c Config, m kallisti.Message) string {
 		return "edited"
 	case SetupCode.MatchString(strings.TrimSpace(m.Text)):
 		// It is no word to the bot, and no context for a later question.
-		return "a code of kali setup"
+		return aCode
 	}
 	return ""
 }
