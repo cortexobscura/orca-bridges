@@ -25,6 +25,8 @@ this runs the checks of `core/` and of both bridges. in one of these folders, it
 
 ci runs the same targets for each folder, see `.github/workflows/`.
 
+the web page is in `site/`. `make site` copies it to `dist/site`, and `make site-test` tests it in a browser. the test needs node, and `CHROMIUM` with the path of chrome or chromium.
+
 ## license
 
 this is free and unencumbered software, released into the public domain under the [unlicense](LICENSE).

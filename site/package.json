@@ -1,0 +1,10 @@
+{
+  "name": "orca-bridges-site",
+  "private": true,
+  "description": "the browser test of the page. nothing here goes into the page.",
+  "license": "Unlicense",
+  "devDependencies": {
+    "axe-core": "4.14.1",
+    "playwright-core": "1.66.1"
+  }
+}
