@@ -170,7 +170,7 @@ func (s *state) raise(pending uint32) {
 // filter for secrets is here too.
 func (s *state) enqueue(reply uint32, now time.Time, texts ...string) {
 	for _, t := range texts {
-		s.Outbox = append(s.Outbox, item{Key: rand.Text(), Text: redact(t), Reply: reply, At: now})
+		s.Outbox = append(s.Outbox, item{Key: rand.Text(), Text: secrets.Redact(t), Reply: reply, At: now})
 		reply = 0
 	}
 }

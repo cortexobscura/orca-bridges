@@ -135,7 +135,7 @@ func (b *Bridge) acceptPost(ctx context.Context, r postRequest) {
 		r.result <- PostResult{Error: "not posted: " + refusal}
 		return
 	}
-	if hasSecret(r.text) {
+	if secrets.In(r.text) {
 		b.log.Warn("a secret was removed from a local post")
 	}
 	d.taken = append(d.taken[max(0, len(d.taken)-postsPerHour):], now)
