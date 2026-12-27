@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/cortexobscura/orca-bridges/core/orca"
 	"github.com/cortexobscura/orca-bridges/kallisti/internal/bridge"
@@ -45,7 +46,7 @@ func TestSetup(t *testing.T) {
 	if got := w.files(); len(got) != 1 {
 		t.Errorf("files: %v", got)
 	}
-	for _, want := range []string{`  2  id 9, "two"`, "  2  id " + botID + `, "second"`, `the account of the bridge: id 500, name "kali"`, "as #1001, in the app"} {
+	for _, want := range []string{`  2  "two"  (id 9)`, "  2  \"second\"\n", `the account of the bridge: id 500, name "kali"`, "as #1001, in the app"} {
 		if !strings.Contains(w.out.String(), want) {
 			t.Errorf("no %s", want)
 		}
@@ -87,7 +88,6 @@ func TestInputs(t *testing.T) {
 			}
 		}, "refuses the access token"},
 		"no channel":              {func(w *world) { w.channels = `{"channels":[]}` }, "no text channel"},
-		"no yes for the post":     {func(w *world) { w.answerTo("post it?", "y") }, "no yes"},
 		"a token that only reads": {func(w *world) { w.postCode = 403 }, `"may post"`},
 		"slow mode":               {func(w *world) { w.postCode = 429 }, "slow mode"},
 		"no word on the account":  {func(w *world) { w.stored["authorId"] = nil }, "which registered account"},
@@ -124,15 +124,109 @@ func TestChooseAsksAgainAndTakesOne(t *testing.T) {
 	w := newWorld(t)
 	w.orca.bots = []orca.Bot{{ID: botID, Name: "only", Paused: true}}
 	w.orca.more = true
-	w.answerTo("number of the bot", "2")
-	w.answerTo("not one of the numbers.\nnumber of the bot", "")
-	w.answers = append(w.answers, answer{"not one of the numbers.\nnumber of the bot", "1"})
+	w.answerTo("bot, number or name", "2")
+	w.answers = append(w.answers, answer{"nothing in the list fits. only enter shows it again.\nbot, number or name", "1"})
+	w.answerTo("workspace, number or name", "all")
+	w.answers = append(w.answers, answer{"further worktree, which can go away)\nworkspace, number or name: ", "1"})
 	if err := w.run(); err != nil {
 		t.Fatalf("%v\n%s", err, w.out.String())
 	}
-	for _, want := range []string{"id " + botID + `, "only", paused`, "a further worktree", "more workspaces"} {
+	for _, want := range []string{`  1  "only", paused`, `or "all" for 1 more`, "a further worktree", "more workspaces"} {
 		if !strings.Contains(w.out.String(), want) {
 			t.Errorf("no %q in\n%s", want, w.out.String())
+		}
+	}
+}
+
+// Each answer is for the next question.
+func TestChoose(t *testing.T) {
+	names := []string{"general", "General chat", "ops", "ops", "2", "all"}
+	for name, c := range map[string]struct {
+		say   []string
+		extra int // how many entries at the end are extra
+		want  int // the number of the entry
+		shown string
+	}{
+		"number":                          {[]string{"3"}, 0, 3, ""},
+		"whole name":                      {[]string{"General"}, 0, 1, ""},
+		"name in quotation marks":         {[]string{`"general chat"`}, 0, 2, ""},
+		"part, then the number":           {[]string{"gener", "2"}, 0, 2, "\n  1  general\n  2  General chat\ntake one"},
+		"part of one entry is not enough": {[]string{"chat", "2"}, 0, 2, "\n  2  General chat\ntake one"},
+		"numbers stay the same":           {[]string{"chat", "3"}, 0, 3, ""},
+		"two with one name":               {[]string{"ops", "ops", "4"}, 0, 4, "\n  3  ops\n  4  ops\ntake one"},
+		"a number before a name":          {[]string{"2"}, 0, 2, ""},
+		"nothing fits":                    {[]string{"none", "0", "7", "-1", "5"}, 0, 5, "nothing in the list fits"},
+		"only enter":                      {[]string{"chat", "", "1"}, 0, 1, "take one by its number or whole name. only enter shows the whole list.\nchannel, number or name: \n  1  general\n"},
+		"all is a name without extras":    {[]string{"all"}, 0, 6, ""},
+		"extras are not listed":           {[]string{"4", "2"}, 3, 2, "nothing in the list fits"},
+		"all shows the extras":            {[]string{"ALL", "4"}, 3, 4, "\n  6  all\nchannel, number or name: "},
+		"only extras":                     {[]string{"5"}, 6, 5, "\n  6  all\nchannel, number or name: "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			var entries []entry
+			for i, n := range names {
+				entries = append(entries, entry{text: n, names: []string{n}, extra: i >= len(names)-c.extra})
+			}
+			w.answers = nil
+			for _, say := range c.say {
+				w.answers = append(w.answers, answer{"number or name", say})
+			}
+			w.s.in = readInput(w.s.In)
+			ctx, cancel := context.WithTimeout(w.ctx, 10*time.Second)
+			defer cancel()
+			got, err := w.s.choose(ctx, "channel", entries)
+			if err != nil || got+1 != c.want || len(w.answers) != 0 {
+				t.Errorf("got %d, %v, want %d, %d answers left\n%s", got+1, err, c.want, len(w.answers), w.out.String())
+			}
+			if !strings.Contains(w.out.String(), c.shown) {
+				t.Errorf("no %q in\n%s", c.shown, w.out.String())
+			}
+			if c.extra == 3 && c.say[0] != "ALL" && strings.Contains(w.out.String(), "\n  4  ") {
+				t.Errorf("an extra entry is listed\n%s", w.out.String())
+			}
+		})
+	}
+}
+
+func TestBotsWithOneNameShowTheirIDs(t *testing.T) {
+	w := newWorld(t)
+	w.orca.bots = append(w.orca.bots, orca.Bot{ID: "00000000-0000-4000-8000-000000000003", Name: "Second"})
+	if err := w.run(); err != nil {
+		t.Fatal(err)
+	}
+	out := w.out.String()
+	if !strings.Contains(out, `"second"  (id `+botID+")") || !strings.Contains(out, `"Second"  (id `) || strings.Contains(out, otherBot) {
+		t.Errorf("the terminal shows\n%s", out)
+	}
+}
+
+// Before the post, the whole choice is there to read. All but a yes goes back to
+// the channel, posts nothing, and the new choice counts.
+func TestNoGoesBackToTheChannel(t *testing.T) {
+	for _, say := range []string{"no", "y", ""} {
+		w := newWorld(t)
+		w.answers = []answer{
+			{"channel, number or name", "one"}, {"bot, number or name", "first"}, {"workspace, number or name", "main"}, {"post it?", say},
+			{"channel, number or name", "two"}, {"bot, number or name", "second"}, {"workspace, number or name", "/a/main"}, {"post it?", "yes"},
+			{"is this you", "yes"},
+		}
+		if err := w.run(); err != nil {
+			t.Fatalf("%v\n%s", err, w.out.String())
+		}
+		at := 0
+		for _, want := range []string{
+			"  channel    \"one\"  (id 3)\n  bot        \"first\"\n  workspace  /a/main\n", "nothing was posted",
+			"  channel    \"two\"  (id 9)\n  bot        \"second\"\n  workspace  /a/main\n", "post it?",
+		} {
+			i := strings.Index(w.out.String()[at:], want)
+			if i < 0 {
+				t.Fatalf("no %q in\n%s", want, w.out.String()[at:])
+			}
+			at += i
+		}
+		if c, err := bridge.LoadConfig(w.s.Config); err != nil || c.Channel != channel || c.Bot != botID || w.posts != 1 {
+			t.Errorf("got %+v, %v, %d posts", c, err, w.posts)
 		}
 	}
 }
@@ -282,8 +376,8 @@ func TestStopAtTheWrite(t *testing.T) {
 
 // Ctrl-C and the end of the terminal, at each question.
 func TestStopAtEachStep(t *testing.T) {
-	for _, at := range []string{"address of the server", "file with the access token", "number of the channel", "number of the bot",
-		"number of the workspace", "post it?", "the code works one time", "is this you"} {
+	for _, at := range []string{"address of the server", "file with the access token", "channel, number or name", "bot, number or name",
+		"workspace, number or name", "post it?", "the code works one time", "is this you"} {
 		for name, stop := range map[string]func(w *world){
 			"ctrl-c": func(w *world) { w.cancel() },
 			"end":    func(w *world) { _ = w.keys.Close() },
@@ -428,14 +522,17 @@ func TestWordAboutTheMessagesThatStay(t *testing.T) {
 		change func(w *world)
 		want   string
 	}{
-		"done":            {func(*world) {}, stay},
-		"no":              {func(w *world) { w.answerTo("is this you", "no") }, stay},
-		"ctrl-c":          {func(w *world) { w.cue, w.onText = "is this you", w.cancel }, stay},
-		"late":            {func(w *world) { w.onCode = func(string) { w.pass(codeTime) } }, stay},
-		"used up":         {func(w *world) { w.onCode = func(c string) { w.post(stranger, c+".", nil) } }, stay},
-		"no word on it":   {func(w *world) { w.postCode = 500 }, can},
-		"refused":         {func(w *world) { w.postCode = 403 }, ""},
-		"no before":       {func(w *world) { w.answerTo("post it?", "no") }, ""},
+		"done":          {func(*world) {}, stay},
+		"no":            {func(w *world) { w.answerTo("is this you", "no") }, stay},
+		"ctrl-c":        {func(w *world) { w.cue, w.onText = "is this you", w.cancel }, stay},
+		"late":          {func(w *world) { w.onCode = func(string) { w.pass(codeTime) } }, stay},
+		"used up":       {func(w *world) { w.onCode = func(c string) { w.post(stranger, c+".", nil) } }, stay},
+		"no word on it": {func(w *world) { w.postCode = 500 }, can},
+		"refused":       {func(w *world) { w.postCode = 403 }, ""},
+		"no before": {func(w *world) {
+			w.answerTo("post it?", "no")
+			w.cue, w.onText = "nothing was posted", w.cancel
+		}, ""},
 		"an earlier fail": {func(w *world) { w.orca.bots = nil }, ""},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -17,6 +17,8 @@ import (
 
 const (
 	codeTime = 10 * time.Minute
+	// remindTime is the time between two words that the setup still waits.
+	remindTime = time.Minute
 	// maxWrong ends the setup, so that nobody can try many codes.
 	maxWrong = 5
 	// maxPages bounds one look at the channel, with 100 messages for each page.
@@ -72,8 +74,8 @@ func leaks(m kallisti.Message, code string) bool {
 // id of the bridge's own account, proves that the token may post in the channel,
 // and is the point after which a code counts.
 func (s *Setup) introduce(ctx context.Context, server Server, channel kallisti.Channel) (kallisti.Message, error) {
-	s.say("\nthe bridge now posts one message in %s. from it, it learns its own name and id, and that it may post there:\n  %s", quote(channel.Name), hello)
-	if err := s.confirm(ctx, "post it?", "yes"); err != nil {
+	s.say("the bridge now posts one message in this channel, to learn its own name and id:\n  %s", hello)
+	if err := s.confirm(ctx, `post it? "no" goes back to the channel.`, "yes"); err != nil {
 		return kallisti.Message{}, err
 	}
 	m, err := server.Post(ctx, channel.ID, 0, hello, rand.Text())
@@ -99,7 +101,7 @@ func (s *Setup) introduce(ctx context.Context, server Server, channel kallisti.C
 // shown only when the first one was right, so an id that only repeats what it
 // read in the channel never gets far enough. The person then confirms the id.
 func (s *Setup) findOwner(ctx context.Context, server Server, channel kallisti.Channel, self kallisti.Message) (uint32, error) {
-	w := watch{server: server, self: self, after: self.ID}
+	w := watch{server: server, name: channel.Name, self: self, after: self.ID}
 	s.say("\npost this code in %s, as the account that will be the owner. post only the code, with nothing else in the message:", quote(channel.Name))
 	first, err := s.waitCode(ctx, &w)
 	if err != nil {
@@ -124,6 +126,8 @@ func (s *Setup) findOwner(ctx context.Context, server Server, channel kallisti.C
 // watch is a wait for one code.
 type watch struct {
 	server Server
+	// name is the one of the channel.
+	name string
 	// self is the post of the bridge. Each look goes back to it.
 	self kallisti.Message
 	// Only a message after this id can have the code.
@@ -143,6 +147,7 @@ func (s *Setup) waitCode(ctx context.Context, w *watch) (kallisti.Message, error
 	s.say("\n  %s\n", code)
 	s.say("the code works one time, until %s. if you post it in another channel, stop with ctrl-c and start again.", until.Format("15:04"))
 	wrong, failed := map[int64]string{}, false
+	remind := s.now().Add(remindTime)
 	tries := 0
 	for {
 		messages, err := since(ctx, w.server, w.self.Channel, w.self.ID)
@@ -175,6 +180,10 @@ func (s *Setup) waitCode(ctx context.Context, w *watch) (kallisti.Message, error
 				}
 				s.say("a message came that is not the right code (%d of %d).", tries, maxWrong)
 			}
+		}
+		if now := s.now(); !failed && !now.Before(remind) {
+			s.say("still waiting for the code in %s.", quote(w.name))
+			remind = now.Add(remindTime)
 		}
 		if err = s.pause(ctx); err != nil {
 			return kallisti.Message{}, err

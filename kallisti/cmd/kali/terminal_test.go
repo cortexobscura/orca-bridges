@@ -153,7 +153,7 @@ func (s *screen) await(pattern string) string {
 func (s *screen) untilCode() string {
 	s.t.Helper()
 	for _, what := range []string{"channel", "bot", "workspace"} {
-		s.await("number of the " + what + ", from 1 to 1: ")
+		s.await(what + ", number or name: ")
 		s.typed("1\n")
 	}
 	s.await(`post it\? .*: `)

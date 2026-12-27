@@ -98,7 +98,7 @@ func newWorld(t *testing.T) *world {
 			folders: []orca.Workspace{{Path: "/a/main", Main: true}, {Path: "/a/side"}},
 		},
 		answers: []answer{
-			{"number of the channel", "2"}, {"number of the bot", "2"}, {"number of the workspace", "1"},
+			{"channel, number or name", "2"}, {"bot, number or name", "2"}, {"workspace, number or name", "1"},
 			{"post it?", "yes"}, {"is this you", "yes"},
 		},
 	}

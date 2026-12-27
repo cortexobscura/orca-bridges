@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -144,22 +145,73 @@ func (s *Setup) confirm(ctx context.Context, question, word string) error {
 	return err
 }
 
-// choose returns the index of the entry that the person takes. A list with one
-// entry is asked about too.
-func (s *Setup) choose(ctx context.Context, what string, entries []string) (int, error) {
-	s.say("")
-	for i, e := range entries {
-		s.say("%3d  %s", i+1, e)
+// entry is one line of a list to choose from.
+type entry struct {
+	text string
+	// names are what the person can type for it, as the terminal shows them.
+	names []string
+	// extra entries are at the end, and are listed only after "all".
+	extra bool
+}
+
+// choose returns the index of the entry that the person takes, also when there
+// is only one. A number is always the one of the whole list. A whole name that
+// only one entry has counts too. A part of a name only makes the list shorter,
+// so that nobody takes an entry that the part did not mean.
+func (s *Setup) choose(ctx context.Context, what string, entries []entry) (int, error) {
+	listed := slices.IndexFunc(entries, func(e entry) bool { return e.extra })
+	if listed <= 0 {
+		listed = len(entries) // Nothing is extra, or there is nothing else.
 	}
+	show := func(indexes []int) {
+		s.say("")
+		for _, i := range indexes {
+			s.say("%3d  %s", i+1, entries[i].text)
+		}
+	}
+	find := func(fits func(name string) bool) (found []int) {
+		for i, e := range entries[:listed] {
+			if slices.ContainsFunc(e.names, fits) {
+				found = append(found, i)
+			}
+		}
+		return found
+	}
+	every := func(string) bool { return true }
+	show(find(every))
 	for {
-		answer, err := s.ask(ctx, fmt.Sprintf("number of the %s, from 1 to %d", what, len(entries)))
+		question := what + ", number or name"
+		if more := len(entries) - listed; more > 0 {
+			question += fmt.Sprintf(`, or "all" for %d more`, more)
+		}
+		answer, err := s.ask(ctx, question)
 		if err != nil {
 			return 0, err
 		}
-		if n, err := strconv.Atoi(answer); err == nil && n >= 1 && n <= len(entries) {
+		answer = strings.ToLower(strings.Trim(answer, `"`))
+		if n, err := strconv.Atoi(answer); err == nil && n >= 1 && n <= listed {
 			return n - 1, nil
 		}
-		s.say("that is not one of the numbers.")
+		if answer == "" || answer == "all" && listed < len(entries) {
+			if answer != "" {
+				listed = len(entries)
+			}
+			show(find(every))
+			continue
+		}
+		found := find(func(name string) bool { return strings.ToLower(name) == answer })
+		if len(found) == 1 {
+			return found[0], nil
+		}
+		if len(found) == 0 {
+			found = find(func(name string) bool { return strings.Contains(strings.ToLower(name), answer) })
+		}
+		if len(found) == 0 {
+			s.say("nothing in the list fits. only enter shows it again.")
+			continue
+		}
+		show(found)
+		s.say("take one by its number or whole name. only enter shows the whole list.")
 	}
 }
 

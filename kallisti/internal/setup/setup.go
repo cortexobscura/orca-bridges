@@ -122,18 +122,7 @@ func (s *Setup) configure(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	channel, err := s.chooseChannel(ctx, server)
-	if err != nil {
-		return err
-	}
-	c.Channel = channel.ID
-	if _, _, _, err = bridge.Work(bridge.Config{Server: c.Server, Channel: c.Channel, StateFile: c.StateFile}); err != nil {
-		return fmt.Errorf("%w. it is %s. move it away, or use another -config", err, c.StateFile)
-	}
-	if err = s.chooseInOrca(ctx, &c); err != nil {
-		return err
-	}
-	self, err := s.introduce(ctx, server, channel)
+	channel, self, err := s.chooseAndPost(ctx, server, &c)
 	if err != nil {
 		return err
 	}
@@ -263,75 +252,111 @@ func explain(err error) error {
 	return err
 }
 
+// chooseAndPost asks for the channel, the bot and the workspace, shows them
+// together, and posts after a yes. Any other answer starts the choice again.
+func (s *Setup) chooseAndPost(ctx context.Context, server Server, c *file) (channel kallisti.Channel, self kallisti.Message, err error) {
+	for {
+		if channel, err = s.chooseChannel(ctx, server); err != nil {
+			return channel, self, err
+		}
+		c.Channel = channel.ID
+		if _, _, _, err = bridge.Work(bridge.Config{Server: c.Server, Channel: c.Channel, StateFile: c.StateFile}); err != nil {
+			return channel, self, fmt.Errorf("%w. it is %s. move it away, or use another -config", err, c.StateFile)
+		}
+		bot, folder, err := s.chooseInOrca(ctx, c)
+		if err != nil {
+			return channel, self, err
+		}
+		s.say("\nyour choice:\n\n  channel    %s\n  bot        %s\n  workspace  %s\n", channelText(channel), bot, folder)
+		self, err = s.introduce(ctx, server, channel)
+		if !errors.Is(err, errNo) {
+			return channel, self, err
+		}
+		s.say("nothing was posted. choose again, or stop with ctrl-c.")
+	}
+}
+
+func channelText(c kallisti.Channel) string { return fmt.Sprintf("%s  (id %d)", quote(c.Name), c.ID) }
+
 func (s *Setup) chooseChannel(ctx context.Context, server Server) (kallisti.Channel, error) {
 	list, err := server.ChannelList(ctx)
 	if err != nil {
 		return kallisti.Channel{}, explain(err)
 	}
-	var names []string
+	var entries []entry
 	var valid []kallisti.Channel
 	for _, c := range list {
 		if c.ID > 0 {
 			valid = append(valid, c)
-			names = append(names, fmt.Sprintf("id %d, %s", c.ID, quote(c.Name)))
+			entries = append(entries, entry{text: channelText(c), names: []string{strings.Trim(quote(c.Name), `"`)}})
 		}
 	}
 	if len(valid) == 0 {
 		return kallisti.Channel{}, errors.New("the account of the token sees no text channel. let it into one first")
 	}
-	i, err := s.choose(ctx, "channel", names)
+	i, err := s.choose(ctx, "channel", entries)
 	if err != nil {
 		return kallisti.Channel{}, err
 	}
 	return valid[i], nil
 }
 
-func (s *Setup) chooseInOrca(ctx context.Context, c *file) error {
+// chooseInOrca also returns the texts of the bot and the workspace.
+func (s *Setup) chooseInOrca(ctx context.Context, c *file) (bot, folder string, _ error) {
 	bots, err := s.Orca.Bots(ctx)
 	if err != nil {
-		return explainOrca(err)
+		return "", "", explainOrca(err)
 	}
 	if len(bots) == 0 {
-		return errors.New("orca has no bot on this computer. make one in orca, then run kali setup again")
+		return "", "", errors.New("orca has no bot on this computer. make one in orca, then run kali setup again")
 	}
-	var names []string
+	same := map[string]int{}
 	for _, b := range bots {
-		name := "id " + b.ID + ", " + quote(b.Name)
-		if b.Paused {
-			name += ", paused"
+		same[strings.ToLower(quote(b.Name))]++
+	}
+	var entries []entry
+	for _, b := range bots {
+		e := entry{text: quote(b.Name), names: []string{strings.Trim(quote(b.Name), `"`)}}
+		if same[strings.ToLower(e.text)] > 1 {
+			e.text += "  (id " + b.ID + ")"
 		}
-		names = append(names, name)
+		if b.Paused {
+			e.text += ", paused"
+		}
+		entries = append(entries, e)
 	}
-	i, err := s.choose(ctx, "bot", names)
+	i, err := s.choose(ctx, "bot", entries)
 	if err != nil {
-		return err
+		return "", "", err
 	}
-	c.Bot = bots[i].ID
+	c.Bot, bot = bots[i].ID, entries[i].text
 
+	// The main ones come first.
 	folders, more, err := s.Orca.Workspaces(ctx)
 	if err != nil {
-		return explainOrca(err)
+		return "", "", explainOrca(err)
 	}
 	if len(folders) == 0 {
-		return errors.New("orca has no workspace on this computer. add a project or a folder in orca, then run kali setup again")
+		return "", "", errors.New("orca has no workspace on this computer. add a project or a folder in orca, then run kali setup again")
 	}
-	names = nil
+	entries = nil
 	for _, w := range folders {
-		name := clean(w.Path, pathChars)
-		if !w.Main {
-			name += "  (a further worktree, which can go away)"
+		path := clean(w.Path, pathChars)
+		e := entry{text: path, names: []string{path, filepath.Base(path)}, extra: !w.Main}
+		if e.extra {
+			e.text += "  (a further worktree, which can go away)"
 		}
-		names = append(names, name)
+		entries = append(entries, e)
 	}
-	s.say("\nthe bridge opens a terminal in a workspace of orca, for the answers of the bot. choose one that stays.")
+	s.say("\nthe bridge opens a terminal in a workspace. choose one that stays.")
 	if more {
 		s.say("orca has more workspaces than it lists here.")
 	}
-	if i, err = s.choose(ctx, "workspace", names); err != nil {
-		return err
+	if i, err = s.choose(ctx, "workspace", entries); err != nil {
+		return "", "", err
 	}
 	c.Workspace = folders[i].Path
-	return nil
+	return bot, entries[i].text, nil
 }
 
 func explainOrca(err error) error {

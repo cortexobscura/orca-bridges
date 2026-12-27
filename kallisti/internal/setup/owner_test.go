@@ -58,6 +58,28 @@ func TestCodeInAnotherChannel(t *testing.T) {
 	w.refused("in time")
 }
 
+// A person who posted in another channel gets a word each minute.
+func TestWordWhileNoCodeComes(t *testing.T) {
+	w := newWorld(t)
+	const word = `still waiting for the code in "two".`
+	w.onCode = func(code string) {
+		go func() {
+			for i, d := range []time.Duration{remindTime - time.Second, time.Second, remindTime} {
+				w.awaitReads(3 * (i + 1))
+				w.pass(d)
+			}
+			w.awaitReads(15)
+			w.post(person, code, nil)
+		}()
+	}
+	if err := w.run(); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(w.out.String(), word); n != 2 {
+		t.Errorf("%d times and not 2 in\n%s", n, w.out.String())
+	}
+}
+
 func (w *world) awaitReads(n int) {
 	for range 2000 {
 		w.mu.Lock()
