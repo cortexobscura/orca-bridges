@@ -91,11 +91,14 @@ func (b *Bridge) hold(q question, now time.Time) error {
 }
 
 // trim drops the messages that are too old, and then the oldest ones that are
-// too many. It reports whether it dropped one.
+// too many, and the oldest files that are too many, with the messages that had
+// nothing else. It reports whether it dropped a message.
 func (o *outage) trim(l Limits, now time.Time) bool {
 	n := len(o.Missed)
 	o.Missed = slices.DeleteFunc(o.Missed, func(q question) bool { return now.Sub(q.At) > l.offlineAge() })
 	o.Missed = o.Missed[max(0, len(o.Missed)-l.OfflineMessages):]
+	limitFiles(o.Missed)
+	o.Missed = slices.DeleteFunc(o.Missed, func(q question) bool { return q.empty() && q.FilesLeft > 0 })
 	o.Lost += n - len(o.Missed)
 	return len(o.Missed) != n
 }
@@ -181,7 +184,6 @@ func (b *Bridge) fault(err error, now time.Time) {
 // bundle makes one question of the messages from an outage. The answer goes to
 // the newest one. It is clear when one of them is.
 func bundle(missed []question, lost int, at time.Time) question {
-	limitFiles(missed)
 	last := missed[len(missed)-1]
 	q := question{Message: last.Message, First: missed[0].Message, User: last.User, Unsure: true, At: at, Missed: missed, Lost: lost}
 	if first := missed[0].First; first != 0 {

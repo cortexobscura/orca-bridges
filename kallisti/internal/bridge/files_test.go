@@ -362,8 +362,17 @@ func TestFilesOfTheLargestOutage(t *testing.T) {
 		}
 		missed = append(missed, q)
 	}
-	for range 2 { // It is made again before the send.
-		q := bundle(missed, 0, time.Now())
+	l := defaults().Limits
+	l.OfflineMessages = len(missed)
+	for i := range missed {
+		missed[i].At = time.Now()
+	}
+	o := outage{Missed: missed}
+	for range 2 { // Each new message trims them again.
+		if o.trim(l, time.Now()) || o.Lost != 0 {
+			t.Errorf("%d messages with text are lost", o.Lost)
+		}
+		q := bundle(o.Missed, o.Lost, time.Now())
 		files, left := 0, 0
 		for _, m := range q.Missed {
 			files, left = files+len(m.Files), left+m.FilesLeft
@@ -374,6 +383,49 @@ func TestFilesOfTheLargestOutage(t *testing.T) {
 		body := questionBody(channel, q)
 		if len(body) > 900<<10 || !strings.Contains(body, `"files_left_out":10`) {
 			t.Errorf("%d bytes", len(body))
+		}
+	}
+}
+
+// A message that had only files, and loses them all, is counted as lost.
+func TestPicturesOfAnOutage(t *testing.T) {
+	t.Parallel()
+	w := natural(t, "offline")
+	w.cfg.Limits.UnaddressedPerMinute = 10
+	w.begin(w.asService())
+	var many []map[string]any
+	for range maxFiles {
+		many = append(many, upload("p.png"))
+	}
+	for i := range 4 {
+		w.server.say(withFiles(message(int64(11+i), owner, ""), many...))
+		w.logs(i+1, "message waits for orca")
+	}
+	w.mode("answer")
+	got, _ := w.caughtUp(1)
+	if len(got.Late) != 3 || got.Lost != 1 || got.Late[0].Message != 12 || len(got.Late[0].Files) != maxFiles {
+		t.Errorf("the bot got %d messages, %d lost", len(got.Late), got.Lost)
+	}
+	w.logs(1, `msg="orca is back" missed=3 lost=1`)
+}
+
+func TestNoFilesAfterATurnWithNoAnswer(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "notice")
+	w.set(func(o *orcaWorld) { o.NoText = true })
+	w.begin(w.bridge(false))
+	w.server.say(withFiles(message(11, owner, "@kali look"), upload("a.png")))
+	w.expect(sayNothing)
+	if l := w.saved().Late; len(l) != 1 || !l[0].Ended || l[0].Text != "" || l[0].Files != nil {
+		t.Errorf("got %+v", l)
+	}
+}
+
+func TestRefusedFilesAreExplained(t *testing.T) {
+	q := question{Message: 1, User: owner, Text: "look", FilesLeft: 1}
+	for name, q := range map[string]question{"one": q, "late": bundle([]question{q}, 0, time.Now())} {
+		if body := questionBody(channel, q); !strings.Contains(body, fileInstructions) || !strings.Contains(body, `"files_left_out":1`) {
+			t.Errorf("%s: got %q", name, body)
 		}
 	}
 }

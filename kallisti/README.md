@@ -266,7 +266,7 @@ each other message of an owner goes to the bot too, marked as not clearly addres
 
 - up to 10 earlier messages of the last hour, each cut at 300 characters: only those of owners and of `kali`. replies to members are left out. they are marked as information.
 - the files of the message: name, type, size, width and height if known, and the full url on your server. **the bridge downloads nothing**; the bot can do it. the url works for about a day. a message with a file and no text counts as one with text: the rules of address, role and rate are the same.
-- at most 10 files with a question, and 30 with all messages from the time when orca was closed. the bot hears how many are left out, also when the url of a file is not one of your server. of the files of an earlier message, the bot gets only the number.
+- at most 10 files with a question, and 30 with all messages from the time when orca was closed. the bot hears how many are left out, also when the url of a file is not one of your server. a message from that time that had only files, and loses them all, counts as one that is gone. of the files of an earlier message, the bot gets only the number.
 - the files of a member never reach the bot.
 
 ## what the user sees
