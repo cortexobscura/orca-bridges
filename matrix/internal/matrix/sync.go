@@ -109,22 +109,14 @@ func (c *Client) fetchOwner(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("ask for the keys of the owner: %w", err)
 	}
-	if _, found := got[c.owner]; !found {
-		return errors.New("ask for the keys of the owner: the homeserver did not answer for the owner")
+	if err = c.check(); err != nil {
+		return err
 	}
-	// the library knows a signature by the key of the device, not by its name. so
-	// who has the keys of a removed device could bring them back as a new one.
-	if _, err = c.db.Exec(ctx, `DELETE FROM crypto_cross_signing_signatures WHERE signed_user_id=$1 AND signed_key IN
-		(SELECT signing_key FROM crypto_device WHERE user_id=$1 AND deleted=true)`, c.owner); err != nil {
-		return errors.Join(c.check(), err)
+	// the store saved nothing then, see PutDevices.
+	if len(got[c.owner]) == 0 {
+		return errors.New("ask for the keys of the owner: the homeserver named no device of the owner")
 	}
-	if c.pairing != nil {
-		// a device that was signed just now gets no key of an old session.
-		if err = c.store.RemoveOutboundGroupSession(ctx, id.RoomID(c.pairing.Room)); err != nil {
-			return errors.Join(c.check(), err)
-		}
-	}
-	return c.check()
+	return nil
 }
 
 // saveKeys lets the library work on the messages to this device, in one
@@ -197,6 +189,9 @@ func (c *Client) mendWedged(ctx context.Context) {
 		// for a key that it does not know, the library would ask the homeserver.
 		device, err := c.store.FindDeviceByKey(ctx, w.user, w.key)
 		if err != nil || device == nil || device.Deleted {
+			continue
+		}
+		if gone, err := c.store.removed(ctx, w.user, device.SigningKey); err != nil || gone {
 			continue
 		}
 		c.mach.UnwedgeDevice(ctx, w.user, w.key)

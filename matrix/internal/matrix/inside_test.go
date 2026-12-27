@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"maunium.net/go/mautrix/id"
@@ -91,7 +92,7 @@ func TestEachQueryCounts(t *testing.T) {
 	} {
 		t.Run(what, func(t *testing.T) {
 			c := openTest(t, "http://127.0.0.1:1")
-			if err := c.store.PutDevices(t.Context(), c.owner, map[id.DeviceID]*id.Device{}); err != nil {
+			if err := c.store.SQLCryptoStore.PutDevices(t.Context(), c.owner, nil); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := c.db.Exec(t.Context(), test.damage); err != nil {
@@ -160,5 +161,65 @@ func TestWatch(t *testing.T) {
 				t.Fatalf("the caller got %v, and noted is %v", err, noted)
 			}
 		})
+	}
+}
+
+// TestRemovedKeys brings the signature of a removed device back by hand.
+func TestRemovedKeys(t *testing.T) {
+	ctx, steps := t.Context(), 0
+	c := openTest(t, "http://127.0.0.1:1")
+	c.store.step = func(string) { steps++ }
+	device := func(name string, trust id.TrustState) *id.Device {
+		return &id.Device{UserID: c.owner, DeviceID: id.DeviceID(name), SigningKey: id.Ed25519(name), IdentityKey: id.Curve25519(name), Trust: trust}
+	}
+	put := func(devices ...*id.Device) error {
+		all := map[id.DeviceID]*id.Device{}
+		for _, d := range devices {
+			all[d.DeviceID] = d
+		}
+		return c.store.PutDevices(ctx, c.owner, all)
+	}
+	signed := func(want ...string) {
+		t.Helper()
+		for _, key := range []id.Ed25519{"one", "two", "three"} {
+			if err := c.store.PutSignature(ctx, c.owner, key, c.owner, "owner", "signature"); err != nil {
+				t.Fatal(err)
+			}
+			if is, err := c.store.IsKeySignedBy(ctx, c.owner, key, c.owner, "owner"); err != nil || is != slices.Contains(want, string(key)) {
+				t.Errorf("the signature of %s counts: %v %v", key, is, err)
+			}
+		}
+	}
+	one, two, three := device("one", 0), device("two", 0), device("three", 0)
+	if err := put(one, two, three); err != nil {
+		t.Fatal(err)
+	}
+	signed("one", "two", "three")
+	if err := put(); err == nil || c.check() != nil {
+		t.Fatal("an answer with no device:", err, c.check())
+	}
+	signed("one", "two", "three")
+	if err := put(one, device("two", id.TrustStateDeviceKeyMismatch)); err != nil {
+		t.Fatal(err)
+	}
+	if err := put(one, two, three); err != nil {
+		t.Fatal(err)
+	}
+	signed("one")
+	if gone, err := c.store.removed(ctx, "@other:example.org", "two"); err != nil || gone {
+		t.Error("the key of another user is gone too:", err)
+	}
+	if steps != 3 {
+		t.Errorf("%d saves of devices, not 3", steps)
+	}
+
+	// what cannot be remembered is not removed.
+	if _, err := c.db.Exec(ctx, "CREATE TRIGGER no BEFORE INSERT ON orca_removed_key BEGIN SELECT RAISE(ABORT, 'no'); END"); err != nil {
+		t.Fatal(err)
+	}
+	err := put(two)
+	devices, err2 := c.store.GetDevices(ctx, c.owner)
+	if err == nil || err2 != nil || len(devices) != 3 || !errors.Is(c.check(), ErrStore) {
+		t.Fatal("the memory failed:", err, err2, len(devices), c.check())
 	}
 }

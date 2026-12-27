@@ -130,7 +130,7 @@ func (e Env) removed(ctx context.Context) error {
 	if err = b.quiet(ctx); err != nil {
 		return err
 	}
-	login, err := e.login(ctx, owner)
+	login, err := e.login(ctx, owner, "")
 	if err != nil {
 		return err
 	}
@@ -140,13 +140,13 @@ func (e Env) removed(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err = named("an old session of the removed device", b.expect(ctx, old, string(matrix.UnknownDevice))); err != nil {
+	if err = named("an old session of the removed device", b.expect(ctx, old, string(matrix.Removed))); err != nil {
 		return err
 	}
 	if event, err = phone.tell(ctx, b.room, b.user, "three"); err != nil {
 		return err
 	}
-	if err = named("a new session of the removed device", b.expect(ctx, event, string(matrix.UnknownDevice))); err != nil {
+	if err = named("a new session of the removed device", b.expect(ctx, event, string(matrix.Removed))); err != nil {
 		return err
 	}
 	after, err := b.key(ctx, owner, "after")
@@ -170,12 +170,8 @@ func (e Env) removed(ctx context.Context) error {
 	if event, err = phone.tell(ctx, b.room, b.user, "four"); err != nil {
 		return err
 	}
-	got, err := b.fates(ctx, event)
-	if err != nil {
+	if err = named("the keys of the phone under a new name", b.expect(ctx, event, string(matrix.Removed))); err != nil {
 		return err
-	}
-	if got[event] != string(matrix.UnknownDevice) && got[event] != string(matrix.NotSigned) {
-		return fmt.Errorf("the keys of the phone under a new name: %q", got[event])
 	}
 	if _, err = b.key(ctx, owner, "last"); err != nil {
 		return err
@@ -617,20 +613,8 @@ func (e Env) mended(ctx context.Context) error {
 	}
 	// a key that no device has starts no work, or each message would.
 	asked := len(p.calls("/keys/query"))
-	devices, err := owner.mach.FetchKeys(ctx, []id.UserID{b.user}, true)
-	if err != nil {
+	if err = owner.garbage(ctx, b.user, owner.mach.OwnIdentity().IdentityKey[:42]+"0"); err != nil {
 		return err
-	}
-	for name, d := range devices[b.user] {
-		_, err = owner.SendToDevice(ctx, event.ToDeviceEncrypted, &mautrix.ReqSendToDevice{
-			Messages: map[id.UserID]map[id.DeviceID]*event.Content{b.user: {name: {Parsed: &event.EncryptedEventContent{
-				Algorithm: id.AlgorithmOlmV1, SenderKey: owner.mach.OwnIdentity().IdentityKey[:42] + "0",
-				OlmCiphertext: event.OlmCiphertexts{d.IdentityKey: {Type: id.OlmMsgTypeMsg, Body: "AwoAEAAiAA"}},
-			}}}},
-		})
-		if err != nil {
-			return err
-		}
 	}
 	if sent, err = owner.say(ctx, b.room, "four"); err != nil {
 		return err
@@ -640,6 +624,27 @@ func (e Env) mended(ctx context.Context) error {
 	}
 	if n := len(p.calls("/keys/query")) - asked; n != 0 {
 		return fmt.Errorf("a message with an unknown key started %d questions", n)
+	}
+	return nil
+}
+
+// garbage sends the bot a message that it cannot read, and that names this key
+// as the one of the sender.
+func (p *party) garbage(ctx context.Context, to id.UserID, key id.IdentityKey) error {
+	devices, err := p.mach.FetchKeys(ctx, []id.UserID{to}, true)
+	if err != nil {
+		return err
+	}
+	for name, d := range devices[to] {
+		_, err = p.SendToDevice(ctx, event.ToDeviceEncrypted, &mautrix.ReqSendToDevice{
+			Messages: map[id.UserID]map[id.DeviceID]*event.Content{to: {name: {Parsed: &event.EncryptedEventContent{
+				Algorithm: id.AlgorithmOlmV1, SenderKey: key,
+				OlmCiphertext: event.OlmCiphertexts{d.IdentityKey: {Type: id.OlmMsgTypeMsg, Body: "AwoAEAAiAA"}},
+			}}}},
+		})
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }

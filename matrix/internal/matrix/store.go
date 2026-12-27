@@ -94,6 +94,56 @@ func (s *store) UpdateOutboundGroupSession(ctx context.Context, g *crypto.Outbou
 	return s.saved("ratchet", s.SQLCryptoStore.UpdateOutboundGroupSession(ctx, g))
 }
 
+// The library keeps the signature of a device that is gone, and takes it back
+// from whoever uploads the keys of the device again. So the store remembers the
+// signing key of each device that was removed, or that came with other keys. No
+// signature of such a key counts again. Nothing takes a key out of this table.
+const (
+	removedTable = `CREATE TABLE IF NOT EXISTS orca_removed_key (
+		user_id TEXT NOT NULL, signing_key TEXT NOT NULL, PRIMARY KEY (user_id, signing_key)) WITHOUT ROWID`
+	rememberRemoved = `INSERT INTO orca_removed_key SELECT DISTINCT user_id, signing_key FROM crypto_device
+		WHERE user_id=$1 AND (deleted=true OR trust=$2) ON CONFLICT DO NOTHING`
+)
+
+// PutDevices saves the devices of an answer. All ways of the library to ask for
+// devices end here. In the same transaction it remembers the keys that are gone,
+// and forgets the key of the answers, which these devices may have.
+//
+// An answer with no device would take the trust from all of them for good. It is
+// taken for a fault, and changes nothing.
+func (s *store) PutDevices(ctx context.Context, user id.UserID, devices map[id.DeviceID]*id.Device) error {
+	if len(devices) == 0 {
+		return errors.New("the homeserver named no device")
+	}
+	err := s.DB.DoTxn(ctx, nil, func(ctx context.Context) error {
+		if err := s.SQLCryptoStore.PutDevices(ctx, user, devices); err != nil {
+			return err
+		}
+		if _, err := s.DB.Exec(ctx, rememberRemoved, user, id.TrustStateDeviceKeyMismatch); err != nil {
+			return err
+		}
+		_, err := s.DB.Exec(ctx, "DELETE FROM crypto_megolm_outbound_session")
+		return err
+	})
+	return s.saved("devices", err)
+}
+
+// removed reports whether a signing key belongs to a device that was removed.
+func (s *store) removed(ctx context.Context, user id.UserID, key id.Ed25519) (is bool, err error) {
+	err = s.DB.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM orca_removed_key WHERE user_id=$1 AND signing_key=$2)",
+		user, key).Scan(&is)
+	return is, err
+}
+
+// IsKeySignedBy is what the library asks before it trusts a device, for the gate
+// and for each device that would get a key.
+func (s *store) IsKeySignedBy(ctx context.Context, user id.UserID, key id.Ed25519, by id.UserID, byKey id.Ed25519) (bool, error) {
+	if gone, err := s.removed(ctx, user, key); err != nil || gone {
+		return false, err
+	}
+	return s.SQLCryptoStore.IsKeySignedBy(ctx, user, key, by, byKey)
+}
+
 func refuseKeyShare(context.Context, *id.Device, event.RequestedKeyInfo) *crypto.KeyShareRejection {
 	return &crypto.KeyShareRejectNoResponse
 }

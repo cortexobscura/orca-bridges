@@ -127,6 +127,8 @@ func startServer(ctx context.Context) (*server, error) {
 		"ALLOW_REGISTRATION=true", "REGISTRATION_TOKEN=" + testToken, "ALLOW_FEDERATION=false", "TRUSTED_SERVERS=[]",
 		// a sync with no wait takes 5 seconds without this.
 		"CLIENT_SYNC_TIMEOUT_MIN=0",
+		// all people of the proofs log in from one address.
+		"RATE_LIMITING__LOGIN__ADDRESS__BURST_COUNT=1000",
 	} {
 		args = append(args, "--env", "TUWUNEL_"+v)
 	}

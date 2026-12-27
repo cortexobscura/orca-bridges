@@ -36,6 +36,7 @@ const (
 	NotDirect     Reason = "its key did not come from the device that wrote it"
 	OwnerChanged  Reason = "the master key of the owner is not the paired one"
 	UnknownDevice Reason = "it is from a device that the owner does not have"
+	Removed       Reason = "it is from a device that was removed. to use the device again, log it out and in anew"
 	NotSigned     Reason = "it is from a device that the paired owner did not sign"
 	NotText       Reason = "it is not a new text message"
 )
@@ -111,7 +112,12 @@ func (c *Client) origin(ctx context.Context, clear *event.Event, session id.Sess
 	} else if !same {
 		return OwnerChanged, nil
 	}
-	// the library also finds a device that the owner has removed.
+	if gone, err := c.store.removed(ctx, c.owner, how.SigningKey); err != nil {
+		return "", errors.Join(c.check(), err)
+	} else if gone {
+		return Removed, nil
+	}
+	// the library also finds a device with the mark that it is gone.
 	if info.TrustSource == nil || info.TrustSource.UserID != c.owner || info.TrustSource.Deleted {
 		return UnknownDevice, nil
 	}

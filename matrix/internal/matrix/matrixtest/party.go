@@ -103,15 +103,16 @@ func (p *party) master() string {
 
 // another logs in a second device of the same person, which nobody signed.
 func (e Env) another(ctx context.Context, p *party) (*party, error) {
-	other, err := e.login(ctx, p)
+	other, err := e.login(ctx, p, "")
 	if err != nil {
 		return nil, err
 	}
 	return other, other.begin(ctx)
 }
 
-// login is a new login of the same person, with no keys yet.
-func (e Env) login(ctx context.Context, p *party) (*party, error) {
+// login is a new login of the same person, with no keys yet. It can ask for the
+// name of a device that is gone.
+func (e Env) login(ctx context.Context, p *party, name id.DeviceID) (*party, error) {
 	c, err := mautrix.NewClient(e.URL, "", "")
 	if err != nil {
 		return nil, err
@@ -119,7 +120,7 @@ func (e Env) login(ctx context.Context, p *party) (*party, error) {
 	_, err = c.Login(ctx, &mautrix.ReqLogin{
 		Type:       mautrix.AuthTypePassword,
 		Identifier: mautrix.UserIdentifier{Type: mautrix.IdentifierTypeUser, User: p.UserID.String()},
-		Password:   p.password, StoreCredentials: true,
+		Password:   p.password, StoreCredentials: true, DeviceID: name,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("log in: %w", err)

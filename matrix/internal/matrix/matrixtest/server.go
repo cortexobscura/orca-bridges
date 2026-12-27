@@ -143,7 +143,10 @@ func (s *server) enter(how string, body obj) any {
 	} else if how == "register" || u == nil || u.password != str(body, "password") {
 		return nil
 	}
-	token, id := s.id("token"), s.id("DEVICE")
+	token, id := s.id("token"), str(body, "device_id")
+	if id == "" {
+		id = s.id("DEVICE")
+	}
 	s.devices[token] = &device{user: full, id: id, once: map[string]obj{}}
 	return obj{"user_id": full, "device_id": id, "access_token": token}
 }
