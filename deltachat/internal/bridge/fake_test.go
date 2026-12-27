@@ -307,6 +307,12 @@ func (l *safeLog) Write(p []byte) (int, error) {
 	return l.Buffer.Write(p)
 }
 
+func (l *safeLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.Buffer.String()
+}
+
 // paired is a fixture with an account and the owner 11. The code message has the
 // id 20.
 func paired(t *testing.T) *fixture {

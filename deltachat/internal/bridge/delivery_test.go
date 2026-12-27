@@ -494,8 +494,6 @@ func TestMessageThatCoreGaveUp(t *testing.T) {
 // relayLines counts the warnings about the relay, the lines that it takes
 // messages again, and the lines that nothing waits any more.
 func (x *fixture) relayLines() (n [3]int) {
-	x.log.mu.Lock()
-	defer x.log.mu.Unlock()
 	for i, line := range []string{"the relay does not take it", "the relay takes messages again", "no message waits in core any more"} {
 		n[i] = strings.Count(x.log.String(), line)
 	}
