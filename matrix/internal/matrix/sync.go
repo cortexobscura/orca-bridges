@@ -49,12 +49,17 @@ type Invite struct{ Room, From string }
 //
 // So the same batch can come again, and take must know a message that it has
 // seen. After an error, no token is saved. After ErrStore, the Client is done.
+//
+// The first one after Open does not wait, because Send needs it.
 func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) error) error {
 	if err := c.check(); err != nil {
 		return err
 	}
 	if c.mach.GetAccount() == nil || !c.mach.GetAccount().Shared {
 		return errors.New("the bot has no keys yet: run setup")
+	}
+	if !c.synced {
+		wait = 0
 	}
 	resp, err := c.http.SyncRequest(ctx, int(wait.Milliseconds()), c.store.SyncToken, "", false, "")
 	if err != nil {
@@ -97,7 +102,10 @@ func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) 
 	}
 	c.step("token")
 	c.mach.MarkOlmHashSavePoint(ctx)
-	return c.check()
+	if err = c.check(); err == nil {
+		c.synced = true
+	}
+	return err
 }
 
 // dropEmpty takes out the rooms that are null.
@@ -116,6 +124,7 @@ func (c *Client) fetchOwner(ctx context.Context) error {
 	if err = c.check(); err != nil {
 		return err
 	}
+	c.step("asked")
 	// the store saved no devices then, see PutDevices.
 	none := len(got[c.owner]) == 0
 	if err = c.store.setNoDevice(ctx, c.owner, none); err != nil {

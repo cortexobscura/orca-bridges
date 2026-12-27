@@ -256,7 +256,7 @@ func echoRound(ctx context.Context, c *matrix.Client, dir string, s *saved, out 
 		say("the room is not only for the owner and the bot, so the bot is quiet")
 	}
 	for !quiet && len(s.Outbox) > 0 {
-		if _, err := c.Send(ctx, s.Outbox[0].Transaction, s.Outbox[0].Text); errors.Is(err, matrix.ErrNoneNamed) || errors.Is(err, matrix.ErrNoDevice) {
+		if _, err := c.Send(ctx, s.Outbox[0].Transaction, s.Outbox[0].Text); errors.Is(err, matrix.ErrNoSync) || errors.Is(err, matrix.ErrNoneNamed) || errors.Is(err, matrix.ErrNoDevice) {
 			say("the answer waits: %v", err)
 			break // only Next can hear of a device, or of its signature
 		} else if err != nil {

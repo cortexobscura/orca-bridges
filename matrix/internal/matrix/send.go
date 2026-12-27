@@ -14,6 +14,7 @@ import (
 var (
 	ErrOwnerChanged = errors.New("the master key of the owner is not the paired one: pair again")
 	ErrNoDevice     = errors.New("the paired owner has no signed device")
+	ErrNoSync       = errors.New("the bot has not heard from the homeserver since its start")
 	ErrNoneNamed    = errors.New("the homeserver named no device of the owner")
 )
 
@@ -22,7 +23,11 @@ var (
 // bridge saves it before, and sends again with the same one after a crash. The
 // homeserver then gives the same event back.
 //
-// After ErrNoneNamed or ErrNoDevice, only Next can make a later Send work: it
+// The first Send after Open needs a Next with a good end before it. The owner can
+// have logged out a device while the bot was off, and the key of the answer must
+// not go there.
+//
+// After ErrNoSync, ErrNoneNamed or ErrNoDevice, only Next can make a later Send work: it
 // hears of a new device and of its signature. So a caller whose answer waits
 // must go on to Next, and not try the same Send again.
 func (c *Client) Send(ctx context.Context, transaction, text string) (string, error) {
@@ -50,6 +55,9 @@ func (c *Client) Send(ctx context.Context, transaction, text string) (string, er
 		return "", err
 	} else if n == 0 {
 		return "", ErrNoDevice
+	}
+	if !c.synced {
+		return "", ErrNoSync
 	}
 	room := id.RoomID(c.pairing.Room)
 	// the owner alone, whoever the homeserver says is in the room.

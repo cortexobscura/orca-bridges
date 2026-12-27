@@ -79,6 +79,7 @@ type Client struct {
 	asked   time.Time                  // the last good answer that askGap counts from
 	denied  map[id.SenderKey]time.Time // see askAgain
 	saving  atomic.Bool                // the transaction of saveKeys is open
+	synced  bool                       // Next has had a good end since Open
 
 	wedgedLock sync.Mutex
 	wedged     []wedged

@@ -111,6 +111,9 @@ func child(ctx context.Context, dir string) error {
 		}
 	}
 	if r.Answer != "" && r.Sent == "" {
+		if err = c.Next(ctx, 0, func(matrix.Batch) error { return nil }); err != nil {
+			return err
+		}
 		if r.Sent, err = c.Send(ctx, r.Transaction, r.Answer); err != nil {
 			return err
 		}

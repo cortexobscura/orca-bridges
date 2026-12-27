@@ -257,6 +257,9 @@ func (e Env) newKey(ctx context.Context) error {
 	if err = b.open(ctx, owner); err != nil {
 		return err
 	}
+	if err = b.quiet(ctx); err != nil {
+		return err
+	}
 	if err = b.trust(ctx, pair.MasterKey); err != nil {
 		return err
 	}

@@ -119,12 +119,7 @@ What it cannot stop:
 
 In all three cases only a new identity of the owner and a new pairing help. So after the loss of a phone, change the password first and then log the phone out: without the password, the thief gets no new login.
 
-**The first send after a start has a window.** `Send` looks only at what the bot has saved, and an answer that waits can go out before the first sync. So it goes out although the owner is logged out everywhere, in two cases:
-
-- the owner logged out while the bot was off
-- the process ended after the homeserver had named no device, and before the bot had saved that
-
-The key of the answer then goes to the devices that the bot still knows. If one of them is a lost phone, a thief can read the answer after a new login under its name. The next sync closes the window. (By reading. There is no proof for it.)
+**The first send after a start had a window, which is closed.** `Send` looks only at what the bot has saved. The owner can have logged out everywhere while the bot was off, or the process ended before it saved that the homeserver had named no device. The key of an answer would then go to the devices that the bot still knows, and one of them can be a lost phone. So `Send` refuses with `ErrNoSync` until one `Next` had a good end since `Open`. The first `Next` of a run does not wait for news, so an answer is not held up. The proof is "4 no answer before the first sync of a run". It has both cases, and a first sync that fails.
 
 ## A device that is not known yet
 

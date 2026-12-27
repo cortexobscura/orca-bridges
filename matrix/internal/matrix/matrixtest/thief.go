@@ -198,7 +198,13 @@ func (e Env) killedRemoving(ctx context.Context) error {
 	if err = b.open(ctx, owner); err != nil {
 		return err
 	}
-	// an answer comes before the next sync.
+	// the key of the answers went in the same save as the phone.
+	if n, err := b.count(ctx, "crypto_megolm_outbound_session"); err != nil || n != 0 {
+		return fmt.Errorf("%d keys of the answers are left: %w", n, orNil(err))
+	}
+	if err = b.quiet(ctx); err != nil {
+		return err
+	}
 	after, err := b.key(ctx, owner, "after")
 	if err != nil {
 		return err
@@ -382,6 +388,90 @@ func (e Env) loggedOut(ctx context.Context) error {
 	}
 	_, err = b.key(ctx, fresh, "again")
 	return named("with a new device", err)
+}
+
+// firstSync is an owner who logs out everywhere while the bot is off, or whose
+// logout the bot has heard of and not saved. What the bot knows from the disk
+// would let an answer go to a lost phone.
+func (e Env) firstSync(ctx context.Context) error {
+	for _, heard := range []bool{false, true} {
+		if err := named(fmt.Sprintf("the bot has heard of it: %v", heard), e.sendFirst(ctx, heard)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e Env) sendFirst(ctx context.Context, heard bool) error {
+	p := newProxy(e.URL)
+	defer p.Close()
+	owner, b, err := e.couple(ctx, p.URL)
+	if err != nil {
+		return err
+	}
+	defer b.end()
+	if err = b.quiet(ctx); err != nil {
+		return err
+	}
+	b.Close()
+	if err = b.open(ctx, owner); err != nil {
+		return err
+	}
+	refuses := func(what string, want error) error {
+		before := len(p.calls("/send"))
+		if _, err := b.Send(ctx, "first-"+random(), "secret"); !errors.Is(err, want) {
+			return fmt.Errorf("%s: %w", what, orNil(err))
+		}
+		if n := len(p.calls("/send")) - before; n != 0 {
+			return fmt.Errorf("%s, %d requests to send", what, n)
+		}
+		return nil
+	}
+	// nothing has changed, and the bot cannot know that.
+	if err = refuses("the first send of a run", matrix.ErrNoSync); err != nil {
+		return err
+	}
+	p.cut("/sync", func([]byte) []byte { return nil })
+	if err = b.quiet(ctx); err == nil {
+		return errors.New("a sync with no answer is good")
+	}
+	if err = refuses("after a failed sync", matrix.ErrNoSync); err != nil {
+		return err
+	}
+	p.cut("/sync", func(out []byte) []byte { return out })
+	// an answer can wait for this one, so it must not wait itself.
+	if err = b.Next(ctx, time.Second, func(matrix.Batch) error { return nil }); err != nil {
+		return err
+	}
+	if asked := p.query("/sync", "timeout"); asked[len(asked)-1] != "0" && asked[len(asked)-1] != "" {
+		return errors.New("the first sync of a run waits for news")
+	}
+	if _, err = b.key(ctx, owner, "good"); err != nil {
+		return named("after a good sync", err)
+	}
+	b.Close()
+
+	if _, err = owner.Logout(ctx); err != nil {
+		return err
+	}
+	if heard {
+		if err = (record{Pairing: b.pair, Want: 1}).save(b.dir); err != nil {
+			return err
+		}
+		if killed, err := spawn(ctx, b.dir, "asked", 1); err != nil || !killed {
+			return fmt.Errorf("the child was not killed: %w", orNil(err))
+		}
+	}
+	if err = b.open(ctx, owner); err != nil {
+		return err
+	}
+	if err = refuses("after the logout", matrix.ErrNoSync); err != nil {
+		return err
+	}
+	if err = b.quiet(ctx); !errors.Is(err, matrix.ErrNoneNamed) {
+		return fmt.Errorf("the first sync after the logout: %w", orNil(err))
+	}
+	return refuses("after that sync", matrix.ErrNoneNamed)
 }
 
 // silent checks that Send refuses, and that nothing goes to the homeserver.
