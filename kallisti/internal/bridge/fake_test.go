@@ -73,6 +73,8 @@ type orcaWorld struct {
 	Made        []string `json:"made"`
 	Dead        []string `json:"dead"`
 	NoWorkspace bool     `json:"no_workspace"`
+	// Truncated says that the list of workspaces is not complete.
+	Truncated bool `json:"truncated"`
 	// State is what a chat says about its newest turn.
 	State string `json:"state"`
 	// NoText leaves the text of the bot out of the chat.
@@ -165,6 +167,12 @@ func fakeOrca(dir string, args []string) int {
 			}
 			w.Made = append(w.Made, madeTerminal(len(w.Made)+1))
 			out = map[string]any{"terminal": map[string]any{"handle": w.Made[len(w.Made)-1]}}
+		case "worktree list":
+			folders := []map[string]any{{"path": "/a/other"}}
+			if !w.NoWorkspace {
+				folders = append(folders, map[string]any{"path": "/a/workspace", "isMainWorktree": true})
+			}
+			out = map[string]any{"worktrees": folders, "truncated": w.Truncated}
 		case "bot chats":
 			chats := []map[string]any{{"id": homeID, "home": true}}
 			for _, c := range w.Chats {

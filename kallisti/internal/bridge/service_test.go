@@ -3,10 +3,14 @@ package bridge
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cortexobscura/orca-bridges/core/orca"
 )
 
 // asService is a bridge as launchd runs it, which can make its own mailbox.
@@ -157,19 +161,64 @@ func TestNoNewMailboxWithoutNeed(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, "answer")
 	w.set(func(o *orcaWorld) { o.Dead = []string{terminal} })
+	if err := w.bridge(true).Run(t.Context()); !orca.Gone(err) {
+		t.Errorf("a dry run with a closed mailbox and no workspace: got %v", err)
+	}
 	w.cfg.Workspace = "/a/workspace"
-	if err := w.bridge(true).Run(t.Context()); err == nil {
-		t.Error("a dry run accepts a closed mailbox")
-	}
-	if made := w.made(); len(made) != 0 {
-		t.Error("a dry run made a terminal")
-	}
 	w.set(func(o *orcaWorld) { o.Dead, o.Mode = nil, "offline" })
 	if err := w.bridge(false).Run(t.Context()); err == nil {
 		t.Error("a start by hand accepts an orca that does not run")
 	}
 	if made := w.made(); len(made) != 0 {
 		t.Error("an orca that does not run got a new terminal")
+	}
+}
+
+// A dry run before the first start has no terminal yet. It looks at the
+// workspace, and makes nothing.
+func TestDryRunBeforeTheTerminalIsMade(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		change func(w *world)
+		want   string // the error, or "" when the dry run goes on
+	}{
+		"no terminal yet":    {func(w *world) { w.cfg.Terminal = "" }, ""},
+		"a closed terminal":  {func(w *world) { w.set(func(o *orcaWorld) { o.Dead = []string{terminal} }) }, ""},
+		"a slash at the end": {func(w *world) { w.cfg.Terminal, w.cfg.Workspace = "", "/a/workspace/" }, ""},
+		"no such workspace":  {func(w *world) { w.cfg.Terminal = ""; w.set(func(o *orcaWorld) { o.NoWorkspace = true }) }, "no workspace at the path"},
+		"a list that was cut": {func(w *world) {
+			w.cfg.Terminal = ""
+			w.set(func(o *orcaWorld) { o.NoWorkspace, o.Truncated = true, true })
+		}, "did not list all"},
+		"no orca": {func(w *world) { w.cfg.Terminal = ""; w.set(func(o *orcaWorld) { o.Mode = "offline" }) }, "runtime_unavailable"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, "answer")
+			w.cfg.Workspace = "/a/workspace"
+			c.change(w)
+			if c.want == "" {
+				stop := w.begin(w.bridge(true))
+				w.server.say(message(11, owner, "@kali hello"))
+				w.eventually("the message in the log", func() bool { return strings.Contains(w.log.String(), "message=11") })
+				stop()
+				if !strings.Contains(w.log.String(), "a start without -dry-run makes one") {
+					t.Errorf("no word on the terminal in\n%s", w.log)
+				}
+			} else {
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+				defer cancel()
+				if err := w.bridge(true).Run(ctx); err == nil || !strings.Contains(err.Error(), c.want) {
+					t.Errorf("got %v, want %q", err, c.want)
+				}
+			}
+			if made := w.made(); len(made) != 0 || len(w.questions()) != 0 || len(w.server.texts()) != 0 || len(w.server.reacts()) != 0 {
+				t.Error("a dry run acted")
+			}
+			if _, err := os.Stat(w.cfg.StateFile); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a dry run wrote state: %v", err)
+			}
+		})
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -246,6 +247,9 @@ func (b *Bridge) check(ctx context.Context) error {
 	find := b.target(ctx)
 	p, err := find()
 	b.moved(p)
+	if p.toMake {
+		b.log.Info("there is no mailbox terminal now; a start without -dry-run makes one", "workspace", b.cfg.Workspace)
+	}
 	if err != nil && b.Service {
 		// Each question looks again, and the user is told until it works.
 		b.log.Warn(notReady(err), "error", err)
@@ -269,6 +273,8 @@ type place struct {
 	// what Orca said.
 	tried   bool
 	makeErr error
+	// toMake is true in a dry run when a real start makes the mailbox.
+	toMake bool
 }
 
 // target prepares a check of the mailbox and the choice of the chat for the
@@ -294,6 +300,9 @@ func (b *Bridge) target(ctx context.Context) func() (place, error) {
 				p.mailbox = made
 			}
 			p.makeErr = err
+		} else if orca.Gone(err) && b.dry && b.cfg.Workspace != "" {
+			err = b.checkWorkspace(ctx)
+			p.toMake = err == nil
 		} else if orca.Gone(err) && makeErr != nil {
 			err = makeErr // The last try says more than a mailbox that is not there.
 		}
@@ -315,6 +324,23 @@ func (b *Bridge) target(ctx context.Context) func() (place, error) {
 		}
 		return p, nil
 	}
+}
+
+// checkWorkspace reports whether Orca has the workspace for a new mailbox. It
+// makes nothing.
+func (b *Bridge) checkWorkspace(ctx context.Context) error {
+	list, more, err := b.orca.Workspaces(ctx)
+	if err != nil {
+		return err
+	}
+	want := filepath.Clean(b.cfg.Workspace)
+	if slices.ContainsFunc(list, func(w orca.Workspace) bool { return filepath.Clean(w.Path) == want }) {
+		return nil
+	}
+	if more {
+		return errors.New("orca did not list all its workspaces, and mailbox_workspace is not in the part that it listed")
+	}
+	return errors.New("orca has no workspace at the path of mailbox_workspace, so a start cannot make the mailbox terminal")
 }
 
 // moved notes a new mailbox. The caller saves the state.
