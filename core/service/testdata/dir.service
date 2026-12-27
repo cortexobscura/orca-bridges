@@ -1,0 +1,20 @@
+[Unit]
+Description=kali-delta, a bridge between Delta Chat and an Orca bot
+# Try again for as long as it takes.
+StartLimitIntervalSec=0
+
+[Service]
+# The colon turns variables off.
+ExecStart=:"/opt/a & b/<x>" service -dir "/d %%h/\"c\".json" -log "/l\\x.log"
+# Start again after a crash or an error, but not after a clean end.
+Restart=on-failure
+RestartSec=30
+# A send to Orca can take a minute, and a stop waits for it. The programs that
+# the bridge started must not get the signal: a send would end in the middle.
+TimeoutStopSec=90
+KillMode=mixed
+# Only the owner can read what it writes.
+UMask=0077
+
+[Install]
+WantedBy=default.target

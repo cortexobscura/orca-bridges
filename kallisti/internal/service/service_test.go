@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cortexobscura/orca-bridges/core/logfile"
+	"github.com/cortexobscura/orca-bridges/core/service"
 )
 
 // The stand-in for launchctl keeps one agent. A real one is never called.
@@ -89,11 +90,11 @@ func agent(t *testing.T) (*Agent, *bytes.Buffer, string) {
 	write(t, in("config.json"), string(config), 0o600)
 	out := &bytes.Buffer{}
 	bridgeOfLaunchd(t, dir)
-	return &Agent{
-		Label: "test.kali", Bin: "/opt/kali & co/<kali>", Config: in("config.json"), Log: in("logs/kali.log"),
-		Plist: in("LaunchAgents/test.kali.plist"), Launchctl: in("launchctl"), Out: out,
+	return &Agent{Config: in("config.json"), Service: service.Service{
+		Program: program, Label: "test.kali", Bin: "/opt/kali & co/<kali>", Log: in("logs/kali.log"),
+		File: in("LaunchAgents/test.kali.plist"), Control: in("launchctl"), Out: out,
 		Patience: 5 * time.Second, StartWait: 5 * time.Second, Poll: 10 * time.Millisecond,
-	}, out, dir
+	}}, out, dir
 }
 
 func calls(t *testing.T, dir string) string {
@@ -156,8 +157,8 @@ func TestInstallStopStartUninstall(t *testing.T) {
 		if err := do(); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if exists(loaded) != wantLoaded || exists(a.Plist) != wantFile {
-			t.Fatalf("%s: loaded %v, file %v", name, exists(loaded), exists(a.Plist))
+		if exists(loaded) != wantLoaded || exists(a.File) != wantFile {
+			t.Fatalf("%s: loaded %v, file %v", name, exists(loaded), exists(a.File))
 		}
 	}
 	if err := a.Start(); err == nil {
@@ -193,7 +194,7 @@ func TestInstallStopStartUninstall(t *testing.T) {
 
 func TestNoLaunchd(t *testing.T) {
 	a, out, dir := agent(t)
-	a.Launchctl, a.Plist, a.Log = "", "", ""
+	a.Control, a.File, a.Log = "", "", ""
 	render := func() error { _, err := a.Render(); return err }
 	for name, do := range map[string]func() error{"install": a.Install, "uninstall": a.Uninstall, "start": a.Start, "plist": render} {
 		if err := do(); err == nil || !strings.Contains(err.Error(), "in the foreground") || !strings.Contains(err.Error(), "service manager") {
@@ -223,7 +224,7 @@ func TestInstallRefuses(t *testing.T) {
 			if err := a.Install(); err == nil {
 				t.Fatal("installed")
 			}
-			if exists(a.Plist) || exists(filepath.Join(dir, "calls")) {
+			if exists(a.File) || exists(filepath.Join(dir, "calls")) {
 				t.Error("something changed")
 			}
 		})
@@ -260,7 +261,7 @@ func TestAnotherBridgeRuns(t *testing.T) {
 	if err := a.Install(); err == nil || !strings.Contains(err.Error(), "stop it first") {
 		t.Errorf("install: %v", err)
 	}
-	if exists(a.Plist) {
+	if exists(a.File) {
 		t.Error("install wrote its file")
 	}
 	// An older version wrote no process id, so nothing can be guessed.

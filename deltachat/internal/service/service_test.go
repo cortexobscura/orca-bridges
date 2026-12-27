@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/cortexobscura/orca-bridges/core/logfile"
+	"github.com/cortexobscura/orca-bridges/core/service"
 	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
 )
 
@@ -170,17 +171,17 @@ func each(t *testing.T, test func(t *testing.T, s *Service, out *bytes.Buffer, d
 			write(t, core, "", 0o600)
 			supervise(t, dir, data)
 			out := &bytes.Buffer{}
-			test(t, &Service{
-				Label: "test.kali-delta", Bin: "/opt/a & b/<kali>", Dir: data, Log: in("logs/x.log"),
+			test(t, &Service{Dir: data, Service: service.Service{
+				Program: program, Label: "test.kali-delta", Bin: "/opt/a & b/<kali>", Log: in("logs/x.log"),
 				File: in("agents/test"), Control: in("control"), Systemd: systemd, Out: out,
 				Patience: 10 * time.Second, StartWait: 10 * time.Second, Poll: 10 * time.Millisecond,
-			}, out, dir)
+			}}, out, dir)
 		})
 	}
 }
 
 func TestRenderForLaunchd(t *testing.T) {
-	s := &Service{Label: "test.kali-delta", Bin: "/opt/a & b/<kali>", Dir: "/d %h", Log: "/l", Control: "x"}
+	s := &Service{Dir: "/d %h", Service: service.Service{Program: program, Label: "test.kali-delta", Bin: "/opt/a & b/<kali>", Log: "/l", Control: "x"}}
 	b, err := s.Render()
 	if err != nil {
 		t.Fatal(err)
@@ -221,7 +222,7 @@ func TestRenderForLaunchd(t *testing.T) {
 }
 
 func TestRenderForSystemd(t *testing.T) {
-	s := &Service{Bin: `/opt/a b/"kali"`, Dir: `/d %h $HOME`, Log: `/l\x`, Control: "x", Systemd: true}
+	s := &Service{Dir: `/d %h $HOME`, Service: service.Service{Program: program, Bin: `/opt/a b/"kali"`, Log: `/l\x`, Control: "x", Systemd: true}}
 	b, err := s.Render()
 	want := `ExecStart=:"/opt/a b/\"kali\"" service -dir "/d %%h $HOME" -log "/l\\x"` + "\n"
 	if err != nil || !strings.Contains(string(b), want) {
@@ -329,7 +330,7 @@ func TestAnotherBridgeRuns(t *testing.T) {
 			}
 		}
 		pid, ended := startBridge(t, s.Dir, "run ")
-		if err := s.until(s.Patience, "no bridge", func() (bool, error) { ok, err := s.Status(); return ok, err }); err != nil {
+		if err := s.Until(s.Patience, "no bridge", func() (bool, error) { ok, err := s.Status(); return ok, err }); err != nil {
 			t.Fatal(err)
 		}
 		refuses("install", s.Install)
@@ -490,7 +491,7 @@ func TestNoControl(t *testing.T) {
 			}
 		}
 		_, ended := startBridge(t, s.Dir, "run ")
-		if err := s.until(s.Patience, "no bridge", s.Status); err != nil {
+		if err := s.Until(s.Patience, "no bridge", s.Status); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.Stop(); err != nil {
@@ -524,7 +525,7 @@ func TestStatusShowsALogThatCannotBeOpened(t *testing.T) {
 			}
 			out := &bytes.Buffer{}
 			dir := t.TempDir()
-			s := &Service{Dir: dir, Log: filepath.Join(dir, "logs", "x.log"), Out: out}
+			s := &Service{Dir: dir, Service: service.Service{Log: filepath.Join(dir, "logs", "x.log"), Out: out}}
 			c.prepare(t, s.Log)
 			before := exists(s.Log)
 			if _, err := s.Status(); err != nil || strings.Contains(out.String(), "cannot be opened") != c.bad {

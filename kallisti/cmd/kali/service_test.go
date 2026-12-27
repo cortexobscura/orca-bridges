@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	core "github.com/cortexobscura/orca-bridges/core/service"
 	"github.com/cortexobscura/orca-bridges/kallisti/internal/bridge"
 	"github.com/cortexobscura/orca-bridges/kallisti/internal/service"
 )
@@ -96,10 +97,10 @@ func (c *child) running(t *testing.T) int {
 
 // manager is an agent that launchd does not know. It never calls launchctl.
 func (c *child) manager(out io.Writer) *service.Agent {
-	return &service.Agent{
-		Label: "test.kali", Config: c.config, Log: c.log, Plist: filepath.Join(c.dir, "no.plist"),
-		Launchctl: "/usr/bin/false", Out: out, Patience: 20 * time.Second, Poll: 20 * time.Millisecond,
-	}
+	return &service.Agent{Config: c.config, Service: core.Service{
+		Label: "test.kali", Log: c.log, File: filepath.Join(c.dir, "no.plist"),
+		Control: "/usr/bin/false", Out: out, Patience: 20 * time.Second, Poll: 20 * time.Millisecond,
+	}}
 }
 
 func TestStopAndStatusOfARealProcess(t *testing.T) {

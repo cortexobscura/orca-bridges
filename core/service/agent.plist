@@ -8,8 +8,8 @@
 	<array>
 		<string>{{xml .Bin}}</string>
 		<string>service</string>
-		<string>-config</string>
-		<string>{{xml .Config}}</string>
+		<string>{{xml .Option}}</string>
+		<string>{{xml .Data}}</string>
 		<string>-log</string>
 		<string>{{xml .Log}}</string>
 	</array>

@@ -1,11 +1,11 @@
 [Unit]
-Description=kali-delta, a bridge between Delta Chat and an Orca bot
+Description={{.Description}}
 # Try again for as long as it takes.
 StartLimitIntervalSec=0
 
 [Service]
 # The colon turns variables off.
-ExecStart=:{{unit .Bin}} service -dir {{unit .Dir}} -log {{unit .Log}}
+ExecStart=:{{unit .Bin}} service {{.Option}} {{unit .Data}} -log {{unit .Log}}
 # Start again after a crash or an error, but not after a clean end.
 Restart=on-failure
 RestartSec=30

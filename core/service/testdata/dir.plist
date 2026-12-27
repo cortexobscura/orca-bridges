@@ -3,15 +3,15 @@
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>{{xml .Label}}</string>
+	<string>test.x</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>{{xml .Bin}}</string>
+		<string>/opt/a &amp; b/&lt;x&gt;</string>
 		<string>service</string>
 		<string>-dir</string>
-		<string>{{xml .Dir}}</string>
+		<string>/d %h/&#34;c&#34;.json</string>
 		<string>-log</string>
-		<string>{{xml .Log}}</string>
+		<string>/l\x.log</string>
 	</array>
 	<!-- Start at login. -->
 	<key>RunAtLoad</key>
