@@ -91,8 +91,8 @@ bin/kali-delta run
 now write to the bot. it works until you press ctrl-c. nothing gets lost while it does not run: the relay keeps your messages, and kali-delta its answers.
 
 - 👀 on your message means that kali-delta has it. what you write within some seconds, or while the bot works, goes to the bot as one question.
-- the bot gets text only. a picture, a file or a voice message is left out, and the bot is told so.
-- a text that you forward goes to the bot as information, not as an order. your reactions too: the bot sees them with your next message, and they start nothing.
+- the bot gets text only. a picture, a file or a voice message is left out, and the bot is told so. for a call you get "I can read text only".
+- a text that you forward goes to the bot as information, not as an order. your reactions too: the bot sees them with your next message, and they start nothing. one that you take back before is forgotten.
 - after 10 minutes with no answer you get a note. the answer still comes when the bot has it within a day.
 - when orca does not run, you are told one time, and your messages wait. a message that waited for more than a day is not used, and you are told to send it again.
 - you can order all work from the chat. the bot is told to ask for your confirmation in orca before it deletes something, or changes credentials or access. this is a rule in words: kali-delta cannot enforce it.

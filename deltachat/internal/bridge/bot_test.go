@@ -150,19 +150,46 @@ func TestQuestionBody(t *testing.T) {
 func TestReactionsOfTheOwner(t *testing.T) {
 	t.Parallel()
 	talk(t, func(t *testing.T, x *fixture) {
+		// As core does it: IncomingReaction comes only for a new reaction on a
+		// message of the bot.
+		send := func(contact, chat, id uint32, emoji string) {
+			x.current().events <- deltachat.Event{Kind: deltachat.ReactionsChanged, ContactID: contact, ChatID: chat, MsgID: id}
+			if emoji != "" {
+				x.current().events <- deltachat.Event{Kind: deltachat.IncomingReaction, ContactID: contact, ChatID: chat, MsgID: id, Reaction: emoji}
+			}
+		}
 		react := func(contact, chat, id uint32, emoji string) {
-			x.current().events <- deltachat.Event{Kind: deltachat.IncomingReaction, ContactID: contact, ChatID: chat, MsgID: id, Reaction: emoji}
+			send(contact, chat, id, emoji)
 			nap(time.Second)
 		}
 		x.ok(t, func() {
-			own := x.says("hello")
+			x.says("hello")
 			nap(10 * time.Second)
-			var answer uint32
-			x.change(func(d *database) { answer = d.last })
+			var answer, second uint32
+			x.change(func(d *database) {
+				answer = d.last
+				second = d.add(deltachat.Message{ChatID: 111, FromID: deltachat.SelfID, Text: "second", State: deltachat.StateDelivered})
+			})
 			react(11, 111, answer, "👎")
 			react(11, 111, answer, "👍") // it replaces the first
-			react(11, 111, own, "🔥")
-			react(11, 111, own, "") // it is taken back
+			react(11, 111, second, "🔥")
+			equal(t, "the reactions", len(x.saved(t).Reactions), 2)
+			react(12, 111, second, "") // the one of somebody else
+			equal(t, "the reactions", len(x.saved(t).Reactions), 2)
+			react(11, 111, second, "") // it is taken back
+			equal(t, "the reactions", len(x.saved(t).Reactions), 1)
+			// All at one time, as after an outage.
+			send(11, 111, second, "🔥")
+			send(11, 111, second, "")
+			nap(time.Second)
+			equal(t, "the reactions", len(x.saved(t).Reactions), 1)
+			react(11, 111, answer, "🔥")
+			// The new one cannot be read, so the old one must not stay.
+			x.change(func(d *database) { d.broken[answer] = rpc("disk I/O error") })
+			react(11, 111, answer, "👎")
+			equal(t, "the reactions", len(x.saved(t).Reactions), 0)
+			x.change(func(d *database) { clear(d.broken) })
+			react(11, 111, answer, "👍")
 			react(12, 111, answer, "❌")
 			react(11, 50, answer, "❌")
 			nap(time.Hour)

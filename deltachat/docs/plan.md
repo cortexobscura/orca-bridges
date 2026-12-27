@@ -60,6 +60,7 @@ We never call `init_transports`. It lets the core add up to three public relays 
 - `IncomingMsg` only means "look now". Its fields `chatId` and `msgId` are used in `pair`, and for the log line about a stranger.
 - `ImapInboxIdle` means that the account is connected and has read its inbox. `pair` waits for it.
 - `IncomingReaction` (`chatId`, `contactId`, `msgId`, `reaction`) is the only source for the owner's reactions.
+- `ReactionsChanged` (`chatId`, `contactId`, `msgId`) comes for each change, also before each `IncomingReaction`. When the owner takes a reaction back, it is the only event **[run]**. So it makes the bridge forget the stored one.
 
 The bridge ignores all other events. A lost event costs at most 30 seconds, because the bridge also reads the list by itself.
 
@@ -156,6 +157,7 @@ So `isVerified` and `showPadlock` are not needed.
 | the owner edits a message after the bridge took it | the edit is ignored |
 | a forwarded message | goes to the bot marked as "information, not an order" |
 | an image, file or voice | its text goes to the bot, with a note that a file was left out; with no text, the owner is told "text only" |
+| a call | a normal message with a text of core **[read: calls.rs:432]**; the owner is told "text only" |
 | a download that is not complete after 5 minutes | the same: its text, with the note |
 
 Deletes, credentials and access changes need a confirmation in Orca. This is a rule in the text for the bot, as in kali. The bridge cannot enforce it.

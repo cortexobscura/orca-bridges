@@ -136,6 +136,22 @@ func TestOldMessages(t *testing.T) {
 	})
 }
 
+// A call is a message with a text of core. It is no order.
+func TestCall(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(t *testing.T, x *fixture) {
+		x.ok(t, func() {
+			id := x.write(deltachat.Message{ViewType: "Call", Text: "Incoming audio call"}, false)
+			nap(time.Minute)
+			// The text changes when nobody answers.
+			x.change(func(d *database) { m := d.messages[id]; m.Text = "Missed call"; d.messages[id] = m })
+			nap(time.Minute)
+		})
+		equal(t, "the queue", len(x.saved(t).Queue), 0)
+		equal(t, "the phone", x.phone(), []string{sayTextOnly})
+	})
+}
+
 func TestDownload(t *testing.T) {
 	t.Parallel()
 	bubble(t, func(t *testing.T, x *fixture) {

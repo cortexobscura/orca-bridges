@@ -17,6 +17,8 @@ const (
 	StateDelivered = 26 // the relay has it. 28 is read by the other person
 
 	DownloadDone = "Done"
+
+	ViewCall = "Call" // the view type of a call. Its text is one of core
 )
 
 // Message has only the fields that the bridge uses.
@@ -44,7 +46,7 @@ type Event struct {
 	Kind      string `json:"kind"`
 	ChatID    uint32 `json:"chatId"`
 	MsgID     uint32 `json:"msgId"`
-	ContactID uint32 `json:"contactId"` // IncomingReaction only
+	ContactID uint32 `json:"contactId"` // of a reaction only
 	Reaction  string `json:"reaction"`  // IncomingReaction only
 }
 
@@ -52,6 +54,10 @@ type Event struct {
 const (
 	IncomingMsg      = "IncomingMsg"
 	IncomingReaction = "IncomingReaction"
+	// ReactionsChanged comes for each change of a reaction, before the
+	// IncomingReaction of a new one. When a reaction is taken back, it is the
+	// only event.
+	ReactionsChanged = "ReactionsChanged"
 	// ImapInboxIdle comes when core has read the inbox and waits for more. Before
 	// the first one, a new account loses the mail that arrives: at its first
 	// connection core starts at the end of the inbox. So a new account must not
@@ -62,6 +68,7 @@ const (
 var eventFields = map[string][]string{
 	IncomingMsg:      {"chatId", "msgId"},
 	IncomingReaction: {"chatId", "msgId", "contactId", "reaction"},
+	ReactionsChanged: {"chatId", "msgId", "contactId"},
 	ImapInboxIdle:    {},
 }
 

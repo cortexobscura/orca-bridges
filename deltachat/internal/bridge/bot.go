@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cortexobscura/kali-delta/internal/deltachat"
 	"github.com/cortexobscura/kali-delta/internal/orca"
 )
 
@@ -88,6 +89,9 @@ type bot struct {
 	// unread has the questions with a lost mailbox that their chat, which does
 	// not work, no longer shows, by their Orca id. The time is of the first look.
 	unread map[string]time.Time
+	// reacted counts the events for the reaction on a message, by its id. Only
+	// the last one counts, and an earlier one can still read the message.
+	reacted map[uint32]int
 }
 
 // isOffline reports whether err is Orca's own word that it does not run.
@@ -684,16 +688,29 @@ func (b *Bridge) begin() error {
 }
 
 // reacted keeps a reaction of the owner for the next message to the bot. It
-// starts nothing.
+// starts nothing. With no emoji it forgets the one before: the owner took it
+// back, or the event for the new one follows.
 func (b *Bridge) reacted(ctx context.Context, id uint32, emoji string) {
 	c, account, owner := b.core, b.account, *b.state.Owner
+	b.bot.reacted[id]++
+	n := b.bot.reacted[id]
 	b.start(func() func() error {
-		m, err := c.Message(ctx, account, id)
+		var m deltachat.Message
+		var err error
+		if emoji != "" {
+			m, err = c.Message(ctx, account, id)
+		}
 		return func() error {
-			if err != nil || m.ChatID != owner.Chat {
+			s := &b.state
+			if b.bot.reacted[id] != n {
 				return nil
 			}
-			s := &b.state
+			if err != nil || m.ChatID != owner.Chat {
+				emoji = ""
+			}
+			if emoji == "" && !slices.ContainsFunc(s.Reactions, func(r ownerEmotion) bool { return r.ID == id }) {
+				return nil
+			}
 			s.Reactions = slices.DeleteFunc(s.Reactions, func(r ownerEmotion) bool { return r.ID == id })
 			if emoji != "" {
 				s.Reactions = append(s.Reactions, ownerEmotion{id, begin(emoji, 40), begin(m.Text, 200), m.FromID != owner.Contact})

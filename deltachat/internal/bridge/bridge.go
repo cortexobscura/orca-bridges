@@ -137,7 +137,7 @@ func newBridge(f *Folder, log *slog.Logger) (*Bridge, error) {
 		now:     func() time.Time { return time.Now().Round(0) },
 		results: make(chan func() error),
 		orca:    orca.New(f.config.OrcaBin),
-		bot:     bot{recheck: true, noticed: map[string]*look{}, unread: map[string]time.Time{}},
+		bot:     bot{recheck: true, noticed: map[string]*look{}, unread: map[string]time.Time{}, reacted: map[uint32]int{}},
 		inbox:   inbox{fails: map[uint32]int{}, since: map[uint32]time.Time{}},
 	}, nil
 }
@@ -370,7 +370,7 @@ func (b *Bridge) clock(ctx context.Context) {
 
 // event uses the event of a message only as a sign to look now.
 func (b *Bridge) event(ctx context.Context, e deltachat.Event) {
-	if e.Kind == deltachat.IncomingReaction && b.core != nil &&
+	if (e.Kind == deltachat.IncomingReaction || e.Kind == deltachat.ReactionsChanged) && b.core != nil &&
 		e.ContactID == b.state.Owner.Contact && e.ChatID == b.state.Owner.Chat {
 		b.reacted(ctx, e.MsgID, e.Reaction)
 	}

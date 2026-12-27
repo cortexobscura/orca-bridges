@@ -283,9 +283,10 @@ func TestEvents(t *testing.T) {
 		`{"contextId":2,"event":{"kind":"IncomingMsg","chatId":1,"msgId":1}},` +
 		`{"contextId":1,"event":{"kind":"IncomingMsg","chatId":10,"msgId":12}},` +
 		`{"contextId":1,"event":{"kind":"IncomingReaction","chatId":10,"contactId":11,"msgId":12,"reaction":"x"}},` +
+		`{"contextId":1,"event":{"kind":"ReactionsChanged","chatId":10,"contactId":11,"msgId":12}},` +
 		`{"contextId":1,"event":{"kind":"ImapInboxIdle"}}]`
 	events, err := startFake(t, "answers "+batch).Events(t.Context(), 1)
-	want := []Event{{Kind: IncomingMsg, ChatID: 10, MsgID: 12}, {IncomingReaction, 10, 12, 11, "x"}, {Kind: ImapInboxIdle}}
+	want := []Event{{Kind: IncomingMsg, ChatID: 10, MsgID: 12}, {IncomingReaction, 10, 12, 11, "x"}, {ReactionsChanged, 10, 12, 11, ""}, {Kind: ImapInboxIdle}}
 	if err != nil || !slices.Equal(events, want) {
 		t.Errorf("got %+v, %v", events, err)
 	}

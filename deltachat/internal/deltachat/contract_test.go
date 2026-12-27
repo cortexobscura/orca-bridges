@@ -392,7 +392,7 @@ func TestContractFitsClient(t *testing.T) {
 	if got := goFields(Event{}); len(eventFields) != len(want.Events) || !maps.Equal(got, inEvents) {
 		t.Errorf("the client has the event fields %v, the contract has %v", got, inEvents)
 	}
-	if !slices.Equal(want.Enums["DownloadState"], []string{DownloadDone}) || len(want.Enums) != 1 {
+	if !slices.Equal(want.Enums["DownloadState"], []string{DownloadDone}) || !slices.Equal(want.Enums["Viewtype"], []string{ViewCall}) || len(want.Enums) != 2 {
 		t.Errorf("the contract has the enum values %v", want.Enums)
 	}
 

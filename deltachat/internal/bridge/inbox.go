@@ -195,7 +195,7 @@ func (b *Bridge) looked(f found, own []uint32) error {
 		switch text := strings.TrimSpace(m.Text); {
 		case now.Sub(time.Unix(m.Timestamp, 0)) > messageAge:
 			old = append(old, m.id)
-		case text == "":
+		case text == "" || m.ViewType == deltachat.ViewCall:
 			s.enqueue(m.id, now, sayTextOnly)
 		case utf8.RuneCountInString(text) > maxChars:
 			s.enqueue(m.id, now, sayLong)
