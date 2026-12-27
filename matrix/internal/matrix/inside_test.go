@@ -379,3 +379,48 @@ func TestReadKeysFromTheWal(t *testing.T) {
 		t.Fatal("the last save is not there:", err)
 	}
 }
+
+// TestProvedIsForOneOwner changes the owner in the settings. The key that one
+// person proved must never be offered for another one.
+func TestProvedIsForOneOwner(t *testing.T) {
+	c := openTest(t, "http://127.0.0.1:1")
+	if err := c.store.setProved(t.Context(), c.owner, "one"); err != nil {
+		t.Fatal(err)
+	}
+	if key, err := c.Proved(t.Context()); err != nil || key != "one" {
+		t.Fatalf("the key of the owner: %q %v", key, err)
+	}
+	c.owner = "@other:example.org"
+	if key, err := c.Proved(t.Context()); err != nil || key != "" {
+		t.Fatalf("another owner has the key: %q %v", key, err)
+	}
+	if err := c.store.setProved(t.Context(), c.owner, "two"); err != nil {
+		t.Fatal(err)
+	}
+	c.owner = "@owner:example.org"
+	if key, err := c.Proved(t.Context()); err != nil || key != "one" {
+		t.Fatalf("the key of the first owner is not the same any more: %q %v", key, err)
+	}
+}
+
+// TestOldStoreIsRemoved plans a login over a lost store. The -wal of the old
+// store must not stay beside a new one.
+func TestOldStoreIsRemoved(t *testing.T) {
+	for _, keep := range []bool{true, false} {
+		dir := t.TempDir()
+		names := []string{cryptoFile, cryptoFile + "-wal", cryptoFile + "-shm"}
+		for _, name := range names {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("old"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := (&Login{Homeserver: "h", User: "u", Device: "d"}).plan(dir, keep); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range names {
+			if _, err := os.Stat(filepath.Join(dir, name)); (err == nil) != keep {
+				t.Errorf("the store is right %v, and %s is there: %v", keep, name, err == nil)
+			}
+		}
+	}
+}

@@ -47,7 +47,7 @@ func (e Env) bridgeProofs() []Proof {
 		{Name: "8 the status sees what the homeserver says", Run: e.badAnswers},
 		{Name: "8 another bot, homeserver or owner in config.json", Run: e.otherConfig},
 	}
-	for _, what := range []string{"crypto.db", "an empty crypto.db", "login.json", "both"} {
+	for _, what := range []string{"crypto.db", "an empty crypto.db", "the crypto.db of another device", "login.json", "both"} {
 		list = append(list, Proof{Name: "7 a lost store: " + what, Run: func(ctx context.Context) error { return e.lostStore(ctx, what, "") }})
 	}
 	for _, step := range []string{"planned", "login", "signed", "old"} {
@@ -627,6 +627,11 @@ func (e Env) lostStore(ctx context.Context, what, step string) error {
 			return err
 		}
 	}
+	if what == "the crypto.db of another device" {
+		if err = x.takeStoreOf(ctx, e); err != nil {
+			return err
+		}
+	}
 	password := x.bot.password
 	if step != "" {
 		if killed, err := x.child(ctx, "setup", password, step); err != nil || !killed {
@@ -670,6 +675,22 @@ func (e Env) lostStore(ctx context.Context, what, step string) error {
 	return x.works(ctx, room)
 }
 
+// takeStoreOf puts the whole key store of another bot into this folder.
+func (x *place) takeStoreOf(ctx context.Context, e Env) error {
+	other, err := e.ready(ctx)
+	if other != nil {
+		defer other.end()
+	}
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(filepath.Join(other.dir, "crypto.db"))
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(x.dir, "crypto.db"), b, 0o600)
+}
+
 func (e Env) lostInPair(ctx context.Context) error {
 	x, err := e.place(ctx)
 	if x != nil {
@@ -709,7 +730,13 @@ func (e Env) lostInPair(ctx context.Context) error {
 	if err = os.WriteFile(filepath.Join(x.dir, "crypto.db"), nil, 0o600); err != nil {
 		return err
 	}
-	return named("with an empty store", fails(matrix.ErrLostStore.Error()))
+	if err = named("with an empty store", fails(matrix.ErrLostStore.Error())); err != nil {
+		return err
+	}
+	if err = x.takeStoreOf(ctx, e); err != nil {
+		return err
+	}
+	return named("with the store of another device", fails(matrix.ErrLostStore.Error()))
 }
 
 func (e Env) endedLogin(ctx context.Context) error {
@@ -1469,19 +1496,15 @@ func (e Env) badStore(ctx context.Context) error {
 	if err = x.status(ctx, true, "the ones of this login"); err != nil {
 		return err
 	}
-	other, err := e.ready(ctx)
-	if other != nil {
-		defer other.end()
-	}
-	if err != nil {
-		return err
-	}
 	path := filepath.Join(x.dir, "crypto.db")
 	good, err := os.ReadFile(path) // #nosec G304 -- a file of this proof
 	if err != nil {
 		return err
 	}
-	foreign, err := os.ReadFile(filepath.Join(other.dir, "crypto.db"))
+	if err = x.takeStoreOf(ctx, e); err != nil {
+		return err
+	}
+	foreign, err := os.ReadFile(path) // #nosec G304 -- a file of this proof
 	if err != nil {
 		return err
 	}
