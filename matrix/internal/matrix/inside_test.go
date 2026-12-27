@@ -3,6 +3,7 @@ package matrix
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -185,6 +186,43 @@ func TestWatch(t *testing.T) {
 			db := sql.OpenDB(c)
 			defer func() { _ = db.Close() }()
 			if err = use(t.Context(), db); err == nil || noted == nil || err.Error() != noted.Error() {
+				t.Fatalf("the caller got %v, and noted is %v", err, noted)
+			}
+		})
+	}
+}
+
+// failing is a list of rows whose every step fails. The real driver never fails
+// at the end of a list that it has read.
+type failing struct {
+	driver.RowsColumnScanner
+	err error
+}
+
+func (f failing) Close() error   { return f.err }
+func (f failing) NextRow() error { return f.err }
+
+func TestWatchNotesTheRest(t *testing.T) {
+	bad := errors.New("forced")
+	for what, use := range map[string]func(func(error)) error{
+		"the next row": func(note func(error)) error {
+			return watchedRows{failing{err: bad}, watched{note: note}}.NextRow()
+		},
+		"the end of the rows": func(note func(error)) error {
+			return watchedRows{failing{err: bad}, watched{note: note}}.Close()
+		},
+		"a connect": func(note func(error)) error {
+			c, err := watch("file:"+filepath.Join(t.TempDir(), "no folder", "one.db"), note)
+			if err != nil {
+				return errors.New("no connector")
+			}
+			_, err = c.Connect(t.Context())
+			return err
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			var noted error
+			if err := use(func(err error) { noted = err }); err == nil || !errors.Is(noted, err) {
 				t.Fatalf("the caller got %v, and noted is %v", err, noted)
 			}
 		})
