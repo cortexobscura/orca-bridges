@@ -252,6 +252,51 @@ func (c *Client) Chat(ctx context.Context, account, contact uint32) (uint32, err
 	return get[uint32](ctx, c, "create_chat_by_contact_id", account, contact)
 }
 
+// Accept takes a chat that somebody else began. An account that is no bot cannot
+// write in it before.
+func (c *Client) Accept(ctx context.Context, account, chat uint32) error {
+	return c.do(ctx, "accept_chat", account, chat)
+}
+
+// CreateGroup makes an encrypted group that has only the account itself.
+func (c *Client) CreateGroup(ctx context.Context, account uint32, name string) (uint32, error) {
+	return get[uint32](ctx, c, "create_group_chat", account, name, false)
+}
+
+// Members lists the contacts of a group. SelfID is one of them while the account
+// is in the group.
+func (c *Client) Members(ctx context.Context, account, chat uint32) ([]uint32, error) {
+	return get[[]uint32](ctx, c, "get_chat_contacts", account, chat)
+}
+
+// AddMember adds a contact to a group. Each member can do that.
+func (c *Client) AddMember(ctx context.Context, account, chat, contact uint32) error {
+	return c.do(ctx, "add_contact_to_chat", account, chat, contact)
+}
+
+// RemoveMember removes a contact from a group. Each member can do that.
+func (c *Client) RemoveMember(ctx context.Context, account, chat, contact uint32) error {
+	return c.do(ctx, "remove_contact_from_chat", account, chat, contact)
+}
+
+type contactInfo struct {
+	IsBot bool `json:"isBot"`
+}
+
+// IsBot tells if the last message of a contact was marked as one of a bot.
+func (c *Client) IsBot(ctx context.Context, account, contact uint32) (bool, error) {
+	const method = "get_contact"
+	raw, err := c.call(ctx, c.callDeadline, method, account, contact)
+	if err != nil {
+		return false, err
+	}
+	var info contactInfo
+	if err := decode(raw, &info, "isBot"); err != nil {
+		return false, fmt.Errorf("%s: %w", method, err)
+	}
+	return info.IsBot, nil
+}
+
 // InviteLink makes a link that lets anyone who has it write to the account,
 // until WithdrawInvites. It is a secret.
 func (c *Client) InviteLink(ctx context.Context, account uint32) (string, error) {

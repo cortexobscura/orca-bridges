@@ -289,6 +289,12 @@ var calls = map[string]func(context.Context, *Client) error{
 	"Resend":          func(x context.Context, c *Client) error { return c.Resend(x, 1, 2) },
 	"React":           func(x context.Context, c *Client) error { return c.React(x, 1, 2, "x") },
 	"Chat":            func(x context.Context, c *Client) error { _, err := c.Chat(x, 1, 2); return err },
+	"Accept":          func(x context.Context, c *Client) error { return c.Accept(x, 1, 2) },
+	"CreateGroup":     func(x context.Context, c *Client) error { _, err := c.CreateGroup(x, 1, "x"); return err },
+	"Members":         func(x context.Context, c *Client) error { _, err := c.Members(x, 1, 2); return err },
+	"AddMember":       func(x context.Context, c *Client) error { return c.AddMember(x, 1, 2, 3) },
+	"RemoveMember":    func(x context.Context, c *Client) error { return c.RemoveMember(x, 1, 2, 3) },
+	"IsBot":           func(x context.Context, c *Client) error { _, err := c.IsBot(x, 1, 2); return err },
 	"InviteLink":      func(x context.Context, c *Client) error { _, err := c.InviteLink(x, 1); return err },
 	"WithdrawInvites": func(x context.Context, c *Client) error { return c.WithdrawInvites(x, 1) },
 	"Join":            func(x context.Context, c *Client) error { _, err := c.Join(x, 1, "x"); return err },
@@ -379,7 +385,7 @@ func TestContractFitsClient(t *testing.T) {
 	}
 
 	// The Go types have the same fields as the contract.
-	for name, v := range map[string]any{"Message": Message{}, "MessageQuote": Quote{}, "MessageInfo": messageInfo{}} {
+	for name, v := range map[string]any{"Message": Message{}, "MessageQuote": Quote{}, "MessageInfo": messageInfo{}, "Contact": contactInfo{}} {
 		if got := goFields(v); !maps.Equal(got, goTypes(want.Read[name])) {
 			t.Errorf("%s: the client has %v, the contract has %v", name, got, want.Read[name])
 		}

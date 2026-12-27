@@ -1,10 +1,15 @@
 {
   "methods": {
+    "accept_chat": {"params": ["accountId uint32", "chatId uint32"], "result": "null"},
     "add_account": {"params": [], "result": "uint32"},
+    "add_contact_to_chat": {"params": ["accountId uint32", "chatId uint32", "contactId uint32"], "result": "null"},
     "add_transport_from_qr": {"params": ["accountId uint32", "qr string"], "result": "null"},
     "create_chat_by_contact_id": {"params": ["accountId uint32", "contactId uint32"], "result": "uint32"},
+    "create_group_chat": {"params": ["accountId uint32", "name string", "protect boolean"], "result": "uint32"},
     "get_all_account_ids": {"params": [], "result": "[]uint32"},
+    "get_chat_contacts": {"params": ["accountId uint32", "chatId uint32"], "result": "[]uint32"},
     "get_chat_securejoin_qr_code": {"params": ["accountId uint32", "chatId uint32?"], "result": "string"},
+    "get_contact": {"params": ["accountId uint32", "contactId uint32"], "result": "Contact"},
     "get_contact_encryption_info": {"params": ["accountId uint32", "contactId uint32"], "result": "string"},
     "get_message": {"params": ["accountId uint32", "msgId uint32"], "result": "Message"},
     "get_message_info_object": {"params": ["accountId uint32", "messageId uint32"], "result": "MessageInfo"},
@@ -14,6 +19,7 @@
     "is_configured": {"params": ["accountId uint32"], "result": "boolean"},
     "marknoticed_chat": {"params": ["accountId uint32", "chatId uint32"], "result": "null"},
     "maybe_network": {"params": [], "result": "null"},
+    "remove_contact_from_chat": {"params": ["accountId uint32", "chatId uint32", "contactId uint32"], "result": "null"},
     "resend_messages": {"params": ["accountId uint32", "messageIds []uint32"], "result": "null"},
     "secure_join": {"params": ["accountId uint32", "qr string"], "result": "uint32"},
     "send_msg": {"params": ["accountId uint32", "chatId uint32", "data MessageData"], "result": "uint32"},
@@ -23,6 +29,7 @@
     "start_io": {"params": ["accountId uint32"], "result": "null"}
   },
   "read": {
+    "Contact": {"isBot": "boolean"},
     "Event": {"contextId": "uint32", "event": "EventType"},
     "Message": {
       "chatId": "uint32",
