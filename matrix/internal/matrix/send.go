@@ -62,6 +62,9 @@ func (c *Client) Send(ctx context.Context, transaction, text string) (string, er
 	if err != nil {
 		return "", fmt.Errorf("send: %w", err)
 	}
+	if sent == nil || sent.EventID == "" {
+		return "", errors.New("send: the homeserver did not name the event")
+	}
 	c.step("sent")
 	return sent.EventID.String(), nil
 }

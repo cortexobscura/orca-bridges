@@ -110,7 +110,7 @@ func LogIn(ctx context.Context, dir, homeserver, user, password string) error {
 	if err != nil {
 		return fmt.Errorf("log in: %w", err)
 	}
-	if got.UserID.String() != user {
+	if got == nil || got.UserID.String() != user {
 		return errors.New("log in: the homeserver answered for another user")
 	}
 	return SaveLogin(dir, Login{Homeserver: homeserver, User: user, Device: got.DeviceID.String(), Token: got.AccessToken})
@@ -399,6 +399,9 @@ func (c *Client) query(ctx context.Context, user id.UserID) (*mautrix.RespQueryK
 	})
 	if err != nil {
 		return nil, fmt.Errorf("ask for keys: %w", err)
+	}
+	if got == nil {
+		return nil, errors.New("ask for keys: the homeserver sent nothing")
 	}
 	return got, nil
 }

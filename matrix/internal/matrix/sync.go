@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -48,6 +49,10 @@ func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) 
 	if err != nil {
 		return fmt.Errorf("sync: %w", err)
 	}
+	if resp == nil || resp.NextBatch == "" {
+		return errors.New("sync: the homeserver sent no token")
+	}
+	dropEmpty(resp)
 	if slices.Contains(resp.DeviceLists.Changed, c.owner) {
 		if err = c.fetchOwner(ctx); err != nil {
 			return err
@@ -76,6 +81,12 @@ func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) 
 	c.step("token")
 	c.mach.MarkOlmHashSavePoint(ctx)
 	return c.check()
+}
+
+// dropEmpty takes out the rooms that are null.
+func dropEmpty(resp *mautrix.RespSync) {
+	maps.DeleteFunc(resp.Rooms.Join, func(_ id.RoomID, r *mautrix.SyncJoinedRoom) bool { return r == nil })
+	maps.DeleteFunc(resp.Rooms.Invite, func(_ id.RoomID, r *mautrix.SyncInvitedRoom) bool { return r == nil })
 }
 
 // fetchOwner asks for the devices and the cross-signing keys of the owner. The
@@ -237,7 +248,7 @@ func (c *Client) Read(ctx context.Context, event string) (Message, Reason, error
 	if err != nil {
 		return Message{}, "", fmt.Errorf("ask for an event: %w", err)
 	}
-	if evt.ID.String() != event {
+	if evt == nil || evt.ID.String() != event {
 		return Message{}, "", errors.New("ask for an event: the homeserver sent another one")
 	}
 	evt.RoomID = id.RoomID(c.pairing.Room) // the encryption has the room too
