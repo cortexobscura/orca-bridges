@@ -5,19 +5,17 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/cortexobscura/orca-bridges/core/statefile"
 	"github.com/cortexobscura/orca-bridges/core/strict"
 )
 
@@ -253,8 +251,8 @@ func (f *Folder) statePath() string { return filepath.Join(f.dir, "state.json") 
 
 func (f *Folder) loadState() (state, error) {
 	var s state
-	b, err := readLimited(f.statePath(), 16<<20)
-	if errors.Is(err, fs.ErrNotExist) {
+	b, found, err := statefile.Read(f.statePath(), "state.json")
+	if err == nil && !found {
 		return s, nil
 	}
 	if err == nil {
@@ -272,37 +270,8 @@ func (f *Folder) loadState() (state, error) {
 	return s, nil
 }
 
-// saveState writes a new file and gives it the name of the old one, so that a
-// crash leaves one of the two and never a part.
 func (f *Folder) saveState(s state) error {
-	b, err := json.Marshal(s)
-	if err != nil {
-		return err
-	}
-	// CreateTemp makes the file with mode 0600.
-	file, err := os.CreateTemp(f.dir, ".state-*")
-	if err != nil {
-		return fmt.Errorf("save state: %w", err)
-	}
-	defer func() { _ = os.Remove(file.Name()) }()
-	_, err = file.Write(b)
-	if err == nil {
-		err = f.sync(file)
-	}
-	if err = errors.Join(err, file.Close()); err == nil {
-		err = os.Rename(file.Name(), f.statePath())
-	}
-	if err != nil {
-		return fmt.Errorf("save state: %w", err)
-	}
-	d, err := os.Open(f.dir)
-	if err != nil {
-		return fmt.Errorf("save state: %w", err)
-	}
-	if err = errors.Join(f.sync(d), d.Close()); err != nil {
-		return fmt.Errorf("save state: %w", err)
-	}
-	return nil
+	return statefile.Writer{Sync: f.sync, AllErrors: true}.Save(f.statePath(), s)
 }
 
 var (
@@ -311,12 +280,7 @@ var (
 	errTwin    = errors.New("a copy of this folder runs on this computer now. two copies must never run at the same time: stop the other one, and delete the one that is old")
 )
 
-const (
-	lockOfRun = "run"
-	// A look holds the lock for a moment, and that must stop no bridge.
-	lockTries = 4
-	lockPause = 20 * time.Millisecond
-)
+const lockOfRun = "run"
 
 func lockPath(dir string) string { return filepath.Join(dir, "lock") }
 
@@ -372,32 +336,17 @@ func take(path, what string) (unlock func(), other Holder, err error) {
 	if err != nil {
 		return nil, Holder{}, err
 	}
-	for try := 1; ; try++ {
-		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) // #nosec G115 -- a small number
-		if !errors.Is(err, syscall.EWOULDBLOCK) || try == lockTries {
-			break
-		}
-		time.Sleep(lockPause)
-	}
-	if errors.Is(err, syscall.EWOULDBLOCK) {
+	err = statefile.Lock(file, statefile.IsHeld)
+	if statefile.IsHeld(err) {
 		other, err = readHolder(file)
 	} else if err == nil {
-		if err = file.Truncate(0); err == nil {
-			_, err = file.WriteAt(fmt.Appendf(nil, "%s %d", what, os.Getpid()), 0)
-		}
+		err = statefile.Sign(file, fmt.Sprintf("%s %d", what, os.Getpid()))
 	}
 	if err != nil || other.Held {
 		_ = file.Close()
 		return nil, other, err
 	}
-	return func() { release(file) }, other, nil
-}
-
-// release ends a lock. To close the file is not enough: a child that starts at
-// this moment has a copy of it until it runs its program.
-func release(file *os.File) {
-	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN) // #nosec G115 -- a small number
-	_ = file.Close()
+	return func() { statefile.Release(file) }, other, nil
 }
 
 // Holder is the kali-delta that works in a folder.
@@ -413,12 +362,11 @@ type Holder struct {
 
 func readHolder(file *os.File) (Holder, error) {
 	h := Holder{Held: true}
-	b := make([]byte, 32)
-	n, err := file.ReadAt(b, 0)
-	if err != nil && !errors.Is(err, io.EOF) {
+	text, err := statefile.Holder(file)
+	if err != nil {
 		return h, err
 	}
-	what, pid, _ := strings.Cut(string(b[:n]), " ")
+	what, pid, _ := strings.Cut(text, " ")
 	h.Bridge = what == lockOfRun
 	if id, err := strconv.Atoi(pid); err == nil && id > 1 {
 		h.PID = id
@@ -439,9 +387,9 @@ func holderOf(path string) (Holder, error) {
 	if err != nil {
 		return Holder{}, err
 	}
-	defer release(file)
-	err = syscall.Flock(int(file.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) // #nosec G115 -- a small number
-	if errors.Is(err, syscall.EWOULDBLOCK) {
+	defer statefile.Release(file)
+	held, err := statefile.Look(file)
+	if held {
 		return readHolder(file)
 	}
 	return Holder{}, err

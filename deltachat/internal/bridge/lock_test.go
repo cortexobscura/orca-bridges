@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cortexobscura/orca-bridges/core/statefile"
 	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
 )
 
@@ -187,7 +188,7 @@ func TestUnlockWithACopyOfTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer syscall.Close(fd)
-	release(file)
+	statefile.Release(file)
 	if h, err := Running(x.dir); err != nil || h.Held {
 		t.Errorf("%+v, %v", h, err)
 	}

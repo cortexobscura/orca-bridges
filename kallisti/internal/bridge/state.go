@@ -2,10 +2,8 @@ package bridge
 
 import (
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cortexobscura/orca-bridges/core/statefile"
 	"github.com/cortexobscura/orca-bridges/core/strict"
 )
 
@@ -190,12 +189,12 @@ const maxOwn = 1000
 
 func loadState(c Config) (state, error) {
 	s := state{Version: stateVersion, Server: c.Server, Channel: c.Channel}
-	b, err := readLimited(c.StateFile, 16<<20)
-	if errors.Is(err, fs.ErrNotExist) {
-		return s, nil
-	}
+	b, found, err := statefile.Read(c.StateFile, c.StateFile)
 	if err != nil {
 		return s, fmt.Errorf("state file: %w", err)
+	}
+	if !found {
+		return s, nil
 	}
 	var old state
 	if strict.Decode(b, &old) != nil || old.Version != stateVersion {
@@ -225,16 +224,9 @@ func openStore(c Config) (*store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("state file: %w", err)
 	}
-	for try := 0; ; try++ {
-		if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
-			break
-		}
-		if try == 3 {
-			_ = lock.Close()
-			return nil, errors.New("state file: another bridge uses it")
-		}
-		// Running looks at the lock for a moment.
-		time.Sleep(20 * time.Millisecond)
+	if statefile.Lock(lock, func(error) bool { return true }) != nil {
+		_ = lock.Close()
+		return nil, errors.New("state file: another bridge uses it")
 	}
 	// A save replaces the file, so a link would end, and two names of one file
 	// would have two locks.
@@ -245,10 +237,7 @@ func openStore(c Config) (*store, error) {
 	// It has message text. A save makes a file with this mode, but the first one
 	// can be far away. A wrong mode does not stop the start.
 	_ = os.Chmod(c.StateFile, 0o600)
-	if err = lock.Truncate(0); err == nil {
-		_, err = lock.WriteAt([]byte(strconv.Itoa(os.Getpid())), 0)
-	}
-	if err != nil {
+	if err = statefile.Sign(lock, strconv.Itoa(os.Getpid())); err != nil {
 		_ = lock.Close()
 		return nil, fmt.Errorf("state file: %w", err)
 	}
@@ -272,17 +261,18 @@ func Running(stateFile string) (pid int, running bool, err error) {
 		return 0, false, err
 	}
 	defer lock.Close()
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err == nil {
-		return 0, false, syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-	}
-	if !errors.Is(err, syscall.EWOULDBLOCK) {
+	held, err := statefile.Look(lock)
+	if err != nil {
 		return 0, false, err
 	}
-	b, err := io.ReadAll(io.LimitReader(lock, 32))
+	if !held {
+		return 0, false, statefile.Unlock(lock)
+	}
+	text, err := statefile.Holder(lock)
 	if err != nil {
 		return 0, true, err
 	}
-	pid, err = strconv.Atoi(string(b))
+	pid, err = strconv.Atoi(text)
 	if err != nil || pid < 2 {
 		pid = 0
 	}
@@ -306,10 +296,7 @@ func Work(c Config) (waiting, open, unposted int, err error) {
 
 func (s *store) close() {
 	if s.lock != nil {
-		// Close alone is not enough: a child that is being started can still
-		// hold a copy of the descriptor.
-		_ = syscall.Flock(int(s.lock.Fd()), syscall.LOCK_UN)
-		_ = s.lock.Close()
+		statefile.Release(s.lock)
 	}
 }
 
@@ -321,40 +308,7 @@ func (s *store) save() error {
 }
 
 func (s *store) write() error {
-	b, err := json.Marshal(s.state)
-	if err != nil {
-		return err
-	}
-	dir := filepath.Dir(s.path)
-	// CreateTemp makes the file with mode 0600.
-	f, err := os.CreateTemp(dir, ".state-*")
-	if err != nil {
-		return fmt.Errorf("save state: %w", err)
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(b)
-	if err == nil {
-		err = f.Sync()
-	}
-	if e := f.Close(); err == nil {
-		err = e
-	}
-	if err == nil {
-		err = os.Rename(f.Name(), s.path)
-	}
-	if err != nil {
-		return fmt.Errorf("save state: %w", err)
-	}
-	// #nosec G304 -- the folder of the state file is operator configuration.
-	d, err := os.Open(dir)
-	if err != nil {
-		return fmt.Errorf("save state: %w", err)
-	}
-	defer d.Close()
-	if err = d.Sync(); err != nil {
-		return fmt.Errorf("save state: %w", err)
-	}
-	return nil
+	return statefile.Writer{Sync: (*os.File).Sync}.Save(s.path, s.state)
 }
 
 func (s *state) isHandled(id int64) bool {
