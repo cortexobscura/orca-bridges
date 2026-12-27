@@ -70,8 +70,10 @@ type world struct {
 	unread  string
 	answers []answer
 	keys    *io.PipeWriter
-	// onCode runs one time, with the code that the terminal shows.
-	onCode func(code string)
+	// onCode runs with the first code that the terminal shows, and onSecond with
+	// the second one. Nil posts nothing.
+	onCode, onSecond func(code string)
+	codes            int
 	// onText runs one time when the terminal shows cue.
 	cue    string
 	onText func()
@@ -110,7 +112,7 @@ func newWorld(t *testing.T) *world {
 	start := time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)
 	w.s = &Setup{
 		Config: in("config.json"), Server: w.server.URL, TokenFile: in("token"), OrcaBin: in("orca"),
-		In: keyboard, Out: w, Orca: w.orca, poll: 2 * time.Millisecond,
+		In: keyboard, Out: w, Orca: w.orca, poll: 2 * time.Millisecond, settle: 3 * time.Millisecond,
 		Dial: func(server, token string) (Server, error) { return kallisti.New(server, token) },
 		now: func() time.Time {
 			w.mu.Lock()
@@ -119,6 +121,7 @@ func newWorld(t *testing.T) *world {
 		},
 	}
 	w.onCode = func(code string) { w.post(person, code, nil) }
+	w.onSecond = w.onCode
 	return w
 }
 
@@ -126,10 +129,16 @@ func newWorld(t *testing.T) *world {
 func (w *world) Write(p []byte) (int, error) {
 	w.out.Write(p)
 	w.unread += string(p)
-	if m := shownCode.FindStringSubmatch(w.unread); m != nil && w.onCode != nil {
+	if at := shownCode.FindStringSubmatchIndex(w.unread); at != nil {
+		code := w.unread[at[2]:at[3]]
+		w.unread = w.unread[:at[0]] + w.unread[at[1]:]
 		do := w.onCode
-		w.onCode = nil
-		do(m[1])
+		if w.codes++; w.codes == 2 {
+			do = w.onSecond
+		}
+		if do != nil {
+			do(code)
+		}
 	}
 	if w.cue != "" && strings.Contains(w.unread, w.cue) {
 		w.cue = ""
@@ -265,7 +274,8 @@ func (w *world) files() []string {
 	}
 	var names []string
 	for _, e := range entries {
-		if e.Name() != "token" && e.Name() != "orca" {
+		// A lock file says nothing about a configuration.
+		if e.Name() != "token" && e.Name() != "orca" && !strings.HasSuffix(e.Name(), ".lock") {
 			names = append(names, e.Name())
 		}
 	}

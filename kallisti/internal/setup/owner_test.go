@@ -1,12 +1,16 @@
 package setup
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/cortexobscura/orca-bridges/kallisti/internal/bridge"
+	"github.com/cortexobscura/orca-bridges/kallisti/internal/kallisti"
 )
 
 func TestCodeThatMakesNoOwner(t *testing.T) {
@@ -59,7 +63,7 @@ func (w *world) awaitReads(n int) {
 		w.mu.Lock()
 		done := w.reads >= n
 		w.mu.Unlock()
-		if done {
+		if done || w.ctx.Err() != nil {
 			return
 		}
 		time.Sleep(time.Millisecond)
@@ -100,9 +104,9 @@ func TestWrongCodes(t *testing.T) {
 				for i := range c.wrong {
 					w.post(stranger, fmt.Sprintf("KALI-AAAA-AAA%d", i+2), nil)
 				}
-				// Only a whole message is a code, and other talk is no attempt.
+				// Other talk is no attempt.
 				for range maxWrong {
-					w.post(stranger, "i think it is "+code, nil)
+					w.post(stranger, "i think it is soon", nil)
 				}
 				w.post(person, " "+strings.ToLower(code)+"\n", nil)
 			}
@@ -137,7 +141,7 @@ func TestReusedCode(t *testing.T) {
 			} else if err := w.run(); err != nil {
 				t.Fatal(err)
 			}
-			if n := strings.Count(w.out.String(), "the code came from"); n != 1 || strings.Contains(w.out.String(), "id 1002") {
+			if n := strings.Count(w.out.String(), "both codes came from"); n != 1 || strings.Contains(w.out.String(), "id 1002") {
 				t.Errorf("%d accounts were shown\n%s", n, w.out.String())
 			}
 			if c, err := bridge.LoadConfig(w.s.Config); say == "yes" && (err != nil || len(c.Users) != 1 || c.Users[0].ID != person) {
@@ -159,22 +163,22 @@ func TestReusedCode(t *testing.T) {
 	}
 }
 
-// A message from before the start does not count, whatever it says.
+// Wrong codes from before the start are no attempts.
 func TestMessagesFromBeforeTheStart(t *testing.T) {
 	w := newWorld(t)
 	for range maxWrong {
 		w.post(stranger, "kali-AAAA-AAAA", nil)
 	}
+	if err := w.run(); err != nil {
+		t.Fatalf("%v\n%s", err, w.out.String())
+	}
+	// Only an edit can bring the code into such a message.
+	w = newWorld(t)
 	w.onCode = func(code string) {
 		w.post(stranger, code, map[string]any{"id": int64(50)})
 		w.post(person, code, nil)
 	}
-	if err := w.run(); err != nil {
-		t.Fatalf("%v\n%s", err, w.out.String())
-	}
-	if c, err := bridge.LoadConfig(w.s.Config); err != nil || c.Users[0].ID != person {
-		t.Errorf("got %+v, %v", c.Users, err)
-	}
+	w.refused("in an old message")
 }
 
 func TestBusyChannel(t *testing.T) {
@@ -230,9 +234,163 @@ func TestServerFaultsDuringTheWait(t *testing.T) {
 func TestEarlyYes(t *testing.T) {
 	w := newWorld(t)
 	w.answerTo("is this you", "no")
-	w.onCode = func(code string) {
+	w.onSecond = func(code string) {
 		w.key("yes")
-		w.cue, w.onText = "and not here", func() { w.post(stranger, code, nil) }
+		w.cue, w.onText = "and not here", func() { w.post(person, code, nil) }
 	}
 	w.refused("used up")
+}
+
+// The second code counts by the same rules, and only from the id of the first.
+func TestSecondCode(t *testing.T) {
+	for name, c := range map[string]struct {
+		author int
+		text   func(code string) string
+		change map[string]any
+		want   string
+	}{
+		"another id":     {stranger, nil, nil, "from id 1002 and not from id 1001"},
+		"not verified":   {person, nil, map[string]any{"verified": false}, "not registered"},
+		"a program":      {person, nil, map[string]any{"bot": true}, "from a program"},
+		"edited":         {person, nil, map[string]any{"edited": 5}, "edited"},
+		"with more text": {person, func(c string) string { return c + " ok" }, nil, "something else"},
+		"an old message": {person, nil, map[string]any{"id": int64(50)}, "in an old message"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.onSecond = func(code string) {
+				text := code
+				if c.text != nil {
+					text = c.text(code)
+				}
+				w.post(c.author, text, c.change)
+				w.post(person, code, nil)
+			}
+			w.refused(c.want)
+		})
+	}
+	t.Run("the first code again", func(t *testing.T) {
+		w := newWorld(t)
+		first := ""
+		w.onCode = func(code string) { first = code; w.post(person, code, nil) }
+		w.onSecond = func(code string) {
+			if code == first {
+				t.Error("the same code two times")
+			}
+			w.post(person, first, nil)
+			w.cue, w.onText = "(1 of 5)", func() { w.pass(codeTime) }
+		}
+		w.refused("in time")
+	})
+	t.Run("too many wrong ones", func(t *testing.T) {
+		w := newWorld(t)
+		w.onSecond = func(string) {
+			for i := range maxWrong {
+				w.post(stranger, fmt.Sprintf("kali-AAAA-AAA%d", i+2), nil)
+			}
+		}
+		w.refused("too many wrong codes")
+	})
+}
+
+// A person who can delete messages takes the place of the first one, but does
+// not have the second code before the owner posts it.
+func TestDeleteAndPostAgain(t *testing.T) {
+	w := newWorld(t)
+	w.onCode = func(code string) { w.post(stranger, code, nil) }
+	w.refused("from id 1001 and not from id 1002")
+}
+
+// A code that others can read is used up, in whatever form it is there.
+func TestLeakedCode(t *testing.T) {
+	for name, form := range map[string]func(c string) string{
+		"backticks":        func(c string) string { return "`" + c + "`" },
+		"with a word":      func(c string) string { return "@kali " + c },
+		"full stop":        func(c string) string { return c + "." },
+		"no start":         func(c string) string { return strings.ToLower(c[5:]) },
+		"marks in it":      func(c string) string { return "**kali**-" + c[5:9] + " \u200b" + c[10:] },
+		"typo, then edit":  nil,
+		"typo, talk, edit": nil,
+		"a file name":      func(string) string { return "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.onCode = func(code string) {
+				switch name {
+				case "typo, then edit", "typo, talk, edit":
+					w.post(person, code[:len(code)-1], nil)
+					w.mu.Lock()
+					m := w.messages[len(w.messages)-1]
+					w.mu.Unlock()
+					if name == "typo, talk, edit" {
+						for range 150 { // more than a page
+							w.post(stranger, "talk", nil)
+						}
+					}
+					go func() {
+						w.awaitReads(3)
+						w.mu.Lock()
+						defer w.mu.Unlock()
+						m["text"], m["edited"] = code, 5
+					}()
+				case "a file name":
+					w.post(person, "", map[string]any{"uploads": []map[string]any{{"name": code + ".png"}}})
+				default:
+					w.post(person, form(code), nil)
+				}
+				go func() {
+					w.awaitReads(10)
+					w.post(stranger, code, nil)
+				}()
+			}
+			w.refused("used up")
+			if w.codes != 1 {
+				t.Error("the setup went on to the second code")
+			}
+		})
+	}
+}
+
+// slowServer holds one look at the channel.
+type slowServer struct {
+	Server
+	at      int32
+	n       atomic.Int32
+	in, out chan struct{}
+}
+
+func (s *slowServer) History(ctx context.Context, c, b int64) ([]kallisti.Message, bool, error) {
+	if s.n.Add(1) == s.at {
+		close(s.in)
+		<-s.out
+	}
+	return s.Server.History(ctx, c, b)
+}
+
+// The same while a request runs, when nothing asks for input.
+func TestEarlyYesDuringARequest(t *testing.T) {
+	for _, typed := range []string{"yes", "yes\nyes\nyes", "ye"} {
+		t.Run(typed, func(t *testing.T) {
+			w := newWorld(t)
+			slow := &slowServer{at: 5, in: make(chan struct{}), out: make(chan struct{})}
+			dial := w.s.Dial
+			w.s.Dial = func(a, b string) (Server, error) { s, err := dial(a, b); slow.Server = s; return slow, err }
+			w.onCode = nil
+			var code string
+			w.onCode = func(c string) { code = c }
+			go func() {
+				<-slow.in
+				w.post(person, code, nil)
+				w.onSecond = func(c string) { w.post(person, c, nil) }
+				_, _ = io.WriteString(w.keys, typed) // returns when it was read
+				if typed != "ye" {
+					_, _ = io.WriteString(w.keys, "\n")
+				}
+				close(slow.out)
+			}()
+			// The end of an old word must not complete it either.
+			w.answerTo("is this you", "s")
+			w.refused("used up")
+		})
+	}
 }

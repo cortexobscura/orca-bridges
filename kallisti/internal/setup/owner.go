@@ -23,18 +23,39 @@ const (
 	maxPages = 10
 )
 
+const again = "run kali setup again for a new one"
+
 var (
-	errLate    = errors.New("nobody posted the code in time. run kali setup again for a new one")
-	errWrong   = errors.New("too many wrong codes in the channel. run kali setup again for a new one")
-	errRefused = errors.New("nothing was written, and the code is used up. run kali setup again for a new one")
+	errLate    = errors.New("nobody posted the code in time. " + again)
+	errWrong   = errors.New("too many wrong codes in the channel. " + again)
+	errRefused = errors.New("nothing was written, and the codes are used up. " + again)
 )
 
-// attempt is a message that tries to be a code. No other message counts.
+// attempt is a message that tries to be a code.
 var attempt = regexp.MustCompile(`(?i)^kali-\S+$`)
 
+// newCode has the form that bridge.SetupCode knows.
 func newCode() string {
 	r := rand.Text() // 40 random bits of it, in A-Z and 2-7
 	return "kali-" + r[:4] + "-" + r[4:8]
+}
+
+// bare keeps the letters and digits of a text, so that no mark hides a code.
+func bare(text string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, strings.ToLower(text))
+}
+
+// leaks reports whether a message has the random part of the code anywhere, also
+// with other marks in it or without the start of the code.
+func leaks(m kallisti.Message, code string) bool {
+	secret := strings.TrimPrefix(bare(code), "kali")
+	return strings.Contains(bare(m.Text), secret) ||
+		slices.ContainsFunc(m.Uploads, func(u kallisti.Upload) bool { return strings.Contains(bare(u.Name), secret) })
 }
 
 // introduce posts one message, after a yes. Its stored form has the name and the
@@ -42,47 +63,77 @@ func newCode() string {
 // and is the point after which a code counts.
 func (s *Setup) introduce(ctx context.Context, server Server, channel kallisti.Channel) (kallisti.Message, error) {
 	s.say("\nthe bridge now posts one message in %s. from it, it learns its own name and id, and that it may post there:\n  %s", quote(channel.Name), hello)
-	if err := s.confirm(ctx, "post it?"); err != nil {
+	if err := s.confirm(ctx, "post it?", "yes"); err != nil {
 		return kallisti.Message{}, err
 	}
 	m, err := server.Post(ctx, channel.ID, 0, hello, rand.Text())
 	if err != nil {
+		// Only a clear refusal proves that nothing is there.
+		if code := kallisti.Status(err); code < 400 || code >= 500 {
+			s.left = "the message of the setup can be in the channel. look there, and delete it if you want."
+		}
 		return m, fmt.Errorf("the bridge cannot post in the channel: %w", explain(err))
 	}
+	s.left = "the messages of this setup stay in the channel: the one of the bridge, and the codes. you can delete them there."
 	if m.Channel != channel.ID || !m.Verified || m.AuthorID == nil || *m.AuthorID == 0 {
 		return m, errors.New("the server did not say which registered account the token belongs to")
 	}
 	if !bridge.ValidUsername(m.Author) {
 		return m, errors.New("the name of the bridge's account must have only letters, numbers, _ and -, and at most 64 of them")
 	}
-	s.say("the bridge is %s, id %d.", quote(m.Author), *m.AuthorID)
+	s.say("the account of the bridge: id %d, name %s.", *m.AuthorID, quote(m.Author))
 	return m, nil
 }
 
-// findOwner shows a code, waits for the registered id that posts it, and asks
-// the person in the terminal about it.
+// findOwner takes the registered id that posts two codes. The second one is
+// shown only when the first one was right, so an id that only repeats what it
+// read in the channel never gets far enough. The person then confirms the id.
 func (s *Setup) findOwner(ctx context.Context, server Server, channel kallisti.Channel, self kallisti.Message) (uint32, error) {
-	code, until := newCode(), s.now().Add(codeTime)
-	s.say("\npost this code in %s, as the account that will be the owner. post nothing else with it:\n\n  %s\n", quote(channel.Name), code)
-	s.say("the code works one time, until %s. if you post it in another channel, stop with ctrl-c and start again.", until.Format("15:04"))
-	m, err := s.waitCode(ctx, server, self, code, until)
+	w := watch{server: server, self: self, after: self.ID}
+	s.say("\npost this code in %s, as the account that will be the owner. post only the code, with nothing else in the message:", quote(channel.Name))
+	first, err := s.waitCode(ctx, &w)
 	if err != nil {
 		return 0, err
 	}
-	s.say("\nthe code came from %s, registered id %d.", quote(m.Author), *m.AuthorID)
+	w.after, w.only = first.ID, *first.AuthorID
+	s.say("\nthe first code was right. now post this second code, as the same account and in the same way:")
+	if _, err = s.waitCode(ctx, &w); err != nil {
+		return 0, err
+	}
+	s.last = w.last
+	s.say("\nboth codes came from this registered account:\n\n  id %d\n  name %s\n", w.only, quote(first.Author))
 	s.say("the owner can order all work of the bot, which acts as you on this computer. a name proves nothing, the id counts.")
-	if err = s.confirm(ctx, "is this you, and is it the owner?"); errors.Is(err, errNo) {
+	if err = s.confirm(ctx, "is this you, and is it the owner?", "yes"); errors.Is(err, errNo) {
 		return 0, errRefused
 	}
-	return *m.AuthorID, err
+	return w.only, err
 }
 
-// waitCode returns the first message with the code. The code is used up by it,
-// also when its author cannot be the owner: others can read it then.
-func (s *Setup) waitCode(ctx context.Context, server Server, self kallisti.Message, code string, until time.Time) (kallisti.Message, error) {
-	seen, wrong, failed := self.ID, 0, false
+// watch is a wait for one code.
+type watch struct {
+	server Server
+	// self is the post of the bridge. Each look goes back to it.
+	self kallisti.Message
+	// Only a message after this id can have the code.
+	after int64
+	// only is the id that must post it, or 0 for each registered one.
+	only uint32
+	// last is the newest message that was seen.
+	last int64
+}
+
+// waitCode shows a new code and returns the first message that has it. The code
+// is used up by that message, also when it is not good: others can read the code
+// then. Each look has all messages since the start, because an edit can bring
+// the code into an old one.
+func (s *Setup) waitCode(ctx context.Context, w *watch) (kallisti.Message, error) {
+	code, until := newCode(), s.now().Add(codeTime)
+	s.say("\n  %s\n", code)
+	s.say("the code works one time, until %s. if you post it in another channel, stop with ctrl-c and start again.", until.Format("15:04"))
+	wrong, failed := map[int64]string{}, false
+	tries := 0
 	for {
-		messages, err := newer(ctx, server, self.Channel, seen)
+		messages, err := since(ctx, w.server, w.self.Channel, w.self.ID)
 		if ctx.Err() != nil {
 			return kallisti.Message{}, ctx.Err()
 		}
@@ -97,19 +148,20 @@ func (s *Setup) waitCode(ctx context.Context, server Server, self kallisti.Messa
 		}
 		failed = err != nil
 		for _, m := range messages {
-			seen = max(seen, m.ID)
+			w.last = max(w.last, m.ID)
 			text := strings.TrimSpace(m.Text)
 			switch {
-			case strings.EqualFold(text, code):
-				if why := refuse(m, self); why != "" {
-					return kallisti.Message{}, fmt.Errorf("the code came %s, so it is used up. run kali setup again for a new one", why)
+			case leaks(m, code):
+				if why := w.refuse(m, code); why != "" {
+					return kallisti.Message{}, fmt.Errorf("the code came %s, so it is used up. %s", why, again)
 				}
 				return m, nil
-			case attempt.MatchString(text):
-				if wrong++; wrong >= maxWrong {
+			case m.ID > w.after && attempt.MatchString(text) && wrong[m.ID] != text:
+				wrong[m.ID] = text
+				if tries++; tries >= maxWrong {
 					return kallisti.Message{}, errWrong
 				}
-				s.say("a message came that is not the right code (%d of %d).", wrong, maxWrong)
+				s.say("a message came that is not the right code (%d of %d).", tries, maxWrong)
 			}
 		}
 		if err = s.pause(ctx); err != nil {
@@ -118,28 +170,35 @@ func (s *Setup) waitCode(ctx context.Context, server Server, self kallisti.Messa
 	}
 }
 
-// refuse says why the author of a message with the code cannot be the owner, or
-// "". Only what the server says about the account counts, and not the name.
-func refuse(m, self kallisti.Message) string {
+// refuse says why a message with the code does not count, or "". Only what the
+// server says about the account counts, and not the name.
+func (w *watch) refuse(m kallisti.Message, code string) string {
 	switch {
-	case m.Channel != self.Channel:
+	case m.Channel != w.self.Channel:
 		return "in another channel"
 	case m.Bot || m.Webhook != 0:
 		return "from a program"
 	case !m.Verified || m.AuthorID == nil || *m.AuthorID == 0:
 		return "from an account that is not registered"
-	case *m.AuthorID == *self.AuthorID:
+	case *m.AuthorID == *w.self.AuthorID:
 		return "from the account of the bridge itself"
 	case m.Edited != 0:
 		return "in an edited message"
+	case m.ID <= w.after:
+		return "in an old message"
+	case !strings.EqualFold(strings.TrimSpace(m.Text), code):
+		return "with something else in the same message"
+	case w.only != 0 && *m.AuthorID != w.only:
+		return fmt.Sprintf("from id %d and not from id %d, which posted the first one", *m.AuthorID, w.only)
 	}
 	return ""
 }
 
-var errFlood = errors.New("too many messages at one time")
+var errFlood = errors.New("too many messages since the start of the setup")
 
-// newer returns the messages after an id, oldest first.
-func newer(ctx context.Context, server Server, channel, after int64) ([]kallisti.Message, error) {
+// since returns the messages after an id, oldest first, and those from before it
+// that come on the same page.
+func since(ctx context.Context, server Server, channel, after int64) ([]kallisti.Message, error) {
 	var found []kallisti.Message
 	before := int64(0)
 	for range maxPages {
@@ -147,11 +206,9 @@ func newer(ctx context.Context, server Server, channel, after int64) ([]kallisti
 		if err != nil {
 			return nil, err
 		}
+		found = append(found, page...)
 		oldest := before
 		for _, m := range page {
-			if m.ID > after {
-				found = append(found, m)
-			}
 			if oldest == 0 || m.ID < oldest {
 				oldest = m.ID
 			}

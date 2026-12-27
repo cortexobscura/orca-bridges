@@ -47,16 +47,25 @@ type Setup struct {
 	OrcaBin string
 	In      io.Reader
 	Out     io.Writer
-	Dial    func(server, token string) (Server, error)
-	Orca    Orca
+	// Flush drops the input that the terminal holds and that nobody read yet. It
+	// is nil for an In that holds none.
+	Flush func() error
+	Dial  func(server, token string) (Server, error)
+	Orca  Orca
 	// Install starts the bridge now and at each login. It is nil on a system
 	// where the bridge cannot do that. Installed says that it did so before.
 	Install   func() error
 	Installed bool
 
-	poll  time.Duration
-	now   func() time.Time
-	lines <-chan string
+	poll, settle time.Duration
+	now          func() time.Time
+	in           *input
+	// states are the state files of the bridges that must not run.
+	states []string
+	// last is the newest message that the setup saw in the channel.
+	last int64
+	// left says at the end what is still in the channel.
+	left string
 }
 
 // file is the configuration that the setup writes. All else has a default.
@@ -80,13 +89,19 @@ func (s *Setup) Run(ctx context.Context) error {
 	if s.poll == 0 {
 		s.poll = 2 * time.Second
 	}
+	if s.settle == 0 {
+		s.settle = 50 * time.Millisecond
+	}
 	if s.now == nil {
 		// The wall clock, because the other one can stand still while a machine sleeps.
 		s.now = func() time.Time { return time.Now().Round(0) }
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	s.lines = readLines(ctx, s.In)
+	s.in = readInput(s.In)
+	defer func() {
+		if s.left != "" {
+			s.say("\n%s", s.left)
+		}
+	}()
 	err := s.configure(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -128,7 +143,7 @@ func (s *Setup) configure(ctx context.Context) error {
 		return err
 	}
 	c.Users = []bridge.User{{ID: owner, Role: "owner"}}
-	if err = write(ctx, s.Config, c, replace); err != nil {
+	if err = s.write(ctx, c, replace); err != nil {
 		return err
 	}
 	s.say("\nthe configuration is written and checked: %s", clean(s.Config, pathChars))
@@ -147,7 +162,7 @@ func statePath(config string) string {
 // checkOld asks before a configuration is replaced, and refuses while its bridge
 // runs: that bridge would take the code for a question.
 func (s *Setup) checkOld(ctx context.Context, stateFile string) (replace bool, err error) {
-	states := []string{stateFile}
+	s.states = []string{stateFile}
 	info, err := os.Lstat(s.Config)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -159,21 +174,30 @@ func (s *Setup) checkOld(ctx context.Context, stateFile string) (replace bool, e
 		replace = true
 		// One with an error can still name its state file.
 		if old, _ := bridge.LoadConfig(s.Config); old.StateFile != "" {
-			states = append(states, old.StateFile)
+			s.states = append(s.states, old.StateFile)
 		}
 	}
-	for _, f := range states {
-		if _, running, err := bridge.Running(f); err != nil {
-			return false, err
-		} else if running {
-			return false, errors.New("a bridge runs with this configuration. use kali stop first")
-		}
+	if err = s.checkRunning(); err != nil {
+		return false, err
 	}
 	if !replace {
 		return false, nil
 	}
 	s.say("there is a configuration already: %s", clean(s.Config, pathChars))
-	return true, s.confirm(ctx, "replace it at the end? all that is in it is lost, also members and limits")
+	return true, s.confirm(ctx, "replace it at the end? all that is in it is lost, also members and limits", "yes")
+}
+
+var errRuns = errors.New("a bridge runs with this configuration. use kali stop, then run kali setup again")
+
+func (s *Setup) checkRunning() error {
+	for _, f := range s.states {
+		if _, running, err := bridge.Running(f); err != nil {
+			return err
+		} else if running {
+			return errRuns
+		}
+	}
+	return nil
 }
 
 // connect asks for the server and the token file, and makes the client.
@@ -249,7 +273,7 @@ func (s *Setup) chooseChannel(ctx context.Context, server Server) (kallisti.Chan
 	for _, c := range list {
 		if c.ID > 0 {
 			valid = append(valid, c)
-			names = append(names, fmt.Sprintf("%s, id %d", quote(c.Name), c.ID))
+			names = append(names, fmt.Sprintf("id %d, %s", c.ID, quote(c.Name)))
 		}
 	}
 	if len(valid) == 0 {
@@ -272,7 +296,7 @@ func (s *Setup) chooseInOrca(ctx context.Context, c *file) error {
 	}
 	var names []string
 	for _, b := range bots {
-		name := quote(b.Name) + ", id " + b.ID
+		name := "id " + b.ID + ", " + quote(b.Name)
 		if b.Paused {
 			name += ", paused"
 		}
@@ -321,8 +345,9 @@ func explainOrca(err error) error {
 }
 
 // write puts the configuration in place in one step, after the same check that
-// -check-config does.
-func write(ctx context.Context, path string, c file, replace bool) error {
+// -check-config does. No bridge can start with its state file in that moment.
+func (s *Setup) write(ctx context.Context, c file, replace bool) error {
+	path := s.Config
 	b, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
@@ -350,10 +375,19 @@ func write(ctx context.Context, path string, c file, replace bool) error {
 	if _, err = os.Lstat(path); !replace && !errors.Is(err, fs.ErrNotExist) {
 		return errors.New("nothing was written: a configuration came to this path during the setup")
 	}
-	if err = ctx.Err(); err != nil {
-		return err
+	if err = s.checkRunning(); err != nil {
+		return fmt.Errorf("nothing was written: %w", err)
 	}
-	return os.Rename(f.Name(), path)
+	err = bridge.SkipTo(checked, s.last, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return os.Rename(f.Name(), path)
+	})
+	if err != nil {
+		return fmt.Errorf("nothing was written: %w", err)
+	}
+	return nil
 }
 
 func (s *Setup) offerInstall(ctx context.Context) error {
@@ -366,7 +400,8 @@ func (s *Setup) offerInstall(ctx context.Context) error {
 	if s.Installed {
 		question = "start the bridge now and at each login? this replaces the automatic start that is there"
 	}
-	switch err := s.confirm(ctx, question); {
+	// Another word than before: a second "yes" is typed too easily.
+	switch err := s.confirm(ctx, question, "start"); {
 	case errors.Is(err, errNo), errors.Is(err, errClosed), ctx.Err() != nil:
 		s.say("%s\nor later, for each login: kali install, with the same -config", run)
 		return nil

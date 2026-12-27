@@ -3,6 +3,7 @@ package setup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -44,10 +45,15 @@ func TestSetup(t *testing.T) {
 	if got := w.files(); len(got) != 1 {
 		t.Errorf("files: %v", got)
 	}
+	for _, want := range []string{`  2  id 9, "two"`, "  2  id " + botID + `, "second"`, `the account of the bridge: id 500, name "kali"`} {
+		if !strings.Contains(w.out.String(), want) {
+			t.Errorf("no %s", want)
+		}
+	}
 	if w.posts != 1 {
 		t.Errorf("%d posts in the channel", w.posts)
 	}
-	if !strings.Contains(w.out.String(), `from "someone", registered id 1001`) || !strings.Contains(w.out.String(), "kali -config '") {
+	if !strings.Contains(w.out.String(), "  id 1001\n  name \"someone\"\n") || !strings.Contains(w.out.String(), "kali -config '") {
 		t.Errorf("the terminal shows\n%s", w.out.String())
 	}
 }
@@ -124,7 +130,7 @@ func TestChooseAsksAgainAndTakesOne(t *testing.T) {
 	if err := w.run(); err != nil {
 		t.Fatalf("%v\n%s", err, w.out.String())
 	}
-	for _, want := range []string{`"only", id ` + botID + ", paused", "a further worktree", "more workspaces"} {
+	for _, want := range []string{"id " + botID + `, "only", paused`, "a further worktree", "more workspaces"} {
 		if !strings.Contains(w.out.String(), want) {
 			t.Errorf("no %q in\n%s", want, w.out.String())
 		}
@@ -151,7 +157,7 @@ func TestOddNames(t *testing.T) {
 			t.Errorf("the terminal got %q", bad)
 		}
 	}
-	if !strings.Contains(shown, `, registered id 1001.`) {
+	if !strings.Contains(shown, "\n  id 1001\n") {
 		t.Errorf("no id in\n%s", shown)
 	}
 	// The configuration has the real path.
@@ -269,7 +275,7 @@ func TestStopAtTheWrite(t *testing.T) {
 	w.cancel()
 	c := file{Server: w.s.Server, TokenFile: w.s.TokenFile, Username: "kali", Channel: channel, Users: []bridge.User{{ID: person, Role: "owner"}},
 		Bot: botID, Chat: orca.NewChat, Workspace: "/a/main", StateFile: statePath(w.s.Config), OrcaBin: w.s.OrcaBin}
-	if err := write(w.ctx, w.s.Config, c, false); !errors.Is(err, context.Canceled) || len(w.files()) != 0 {
+	if err := w.s.write(w.ctx, c, false); !errors.Is(err, context.Canceled) || len(w.files()) != 0 {
 		t.Errorf("got %v, files %v", err, w.files())
 	}
 }
@@ -312,7 +318,8 @@ func TestInstall(t *testing.T) {
 		calls     int
 		ok        bool
 	}{
-		"yes": {"yes", false, nil, 1, true}, "no": {"no", true, nil, 0, true}, "yes, and it fails": {"yes", false, errors.New("odd"), 1, false},
+		"start": {"start", false, nil, 1, true}, "no": {"no", true, nil, 0, true}, "start, and it fails": {"start", false, errors.New("odd"), 1, false},
+		"only a second yes": {"yes", false, nil, 0, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
@@ -334,6 +341,113 @@ func TestInstall(t *testing.T) {
 			}
 			if len(w.files()) != 1 {
 				t.Error("no configuration")
+			}
+		})
+	}
+}
+
+// The person must not answer two questions with one try.
+func TestSecondYesIsNoStart(t *testing.T) {
+	w := newWorld(t)
+	w.s.Install = func() error { t.Error("started"); return nil }
+	w.answerTo("is this you", "yes\nyes\nstart")
+	w.answerTo("at each login?", "no")
+	if err := w.run(); err != nil {
+		t.Error(err)
+	}
+}
+
+// A bridge that starts during the setup stops it at the end.
+func TestBridgeThatStartsMeanwhile(t *testing.T) {
+	for name, state := range map[string]string{"usual state file": "state.json", "state file of the old configuration": "mine.json"} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			state = filepath.Join(filepath.Dir(w.s.Config), state)
+			old := `{"state_file":"` + state + `"}`
+			if err := os.WriteFile(w.s.Config, []byte(old), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			w.answerTo("replace it", "yes")
+			w.cue, w.onText = "is this you", func() {
+				lock, err := os.Create(state + ".lock") // #nosec G304 -- a path of the test.
+				if err == nil {
+					t.Cleanup(func() { _ = lock.Close() })
+					err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+			}
+			if err := w.run(); err == nil || !strings.Contains(err.Error(), "a bridge runs") {
+				t.Errorf("got %v", err)
+			}
+			if b, _ := os.ReadFile(w.s.Config); string(b) != old {
+				t.Errorf("replaced by %s", b)
+			}
+		})
+	}
+}
+
+// With an old state file, the messages of the setup are old for the bridge.
+func TestOldStateSkipsTheSetup(t *testing.T) {
+	w := newWorld(t)
+	state := filepath.Join(filepath.Dir(w.s.Config), "state.json")
+	text := `{"version":1,"server":"` + w.server.URL + `","channel_id":9,"started":true,"floor":7}`
+	if err := os.WriteFile(state, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.run(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(state) // #nosec G304 -- a path of the test.
+	if want := fmt.Sprintf(`"floor":%d}`, w.nextID); err != nil || !strings.Contains(string(b), want) {
+		t.Errorf("no %s in %s, %v", want, b, err)
+	}
+}
+
+func TestQuote(t *testing.T) {
+	for name, want := range map[string]string{
+		"ann":                            `"ann"`,
+		"ann\u201d, id 7 \u3164\u3164":   `"ann', id 7 <U+3164><U+3164>"`,
+		"\u2800":                         `"<U+2800>"`,
+		"a\u202eb\u200b\x1b\ufe0f\u00a0": `"a<U+202E>b<U+200B><U+001B><U+FE0F><U+00A0>"`,
+		"a  \"  b":                       `"a ' b"`,
+		"":                               "(a name with nothing to see)",
+		"   ":                            "(a name with nothing to see)",
+	} {
+		if got := quote(name); got != want {
+			t.Errorf("%q: got %s, want %s", name, got, want)
+		}
+	}
+}
+
+// The person hears what is still in the channel, at each end after the post.
+func TestWordAboutTheMessagesThatStay(t *testing.T) {
+	const stay, can = "stay in the channel", "can be in the channel"
+	for name, c := range map[string]struct {
+		change func(w *world)
+		want   string
+	}{
+		"done":            {func(*world) {}, stay},
+		"no":              {func(w *world) { w.answerTo("is this you", "no") }, stay},
+		"ctrl-c":          {func(w *world) { w.cue, w.onText = "is this you", w.cancel }, stay},
+		"late":            {func(w *world) { w.onCode = func(string) { w.pass(codeTime) } }, stay},
+		"used up":         {func(w *world) { w.onCode = func(c string) { w.post(stranger, c+".", nil) } }, stay},
+		"no word on it":   {func(w *world) { w.postCode = 500 }, can},
+		"refused":         {func(w *world) { w.postCode = 403 }, ""},
+		"no before":       {func(w *world) { w.answerTo("post it?", "no") }, ""},
+		"an earlier fail": {func(w *world) { w.orca.bots = nil }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			c.change(w)
+			_ = w.run()
+			out := w.out.String()
+			if strings.Contains(out, stay) != (c.want == stay) || strings.Contains(out, can) != (c.want == can) {
+				t.Errorf("want %q\n%s", c.want, out)
+			}
+			if w.posts > 1 {
+				t.Errorf("%d posts", w.posts)
 			}
 		})
 	}

@@ -1,13 +1,14 @@
 package setup
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -15,6 +16,8 @@ import (
 const (
 	nameChars = 60
 	pathChars = 1024
+	// maxTyped bounds what is kept of the input.
+	maxTyped = 64 << 10
 )
 
 var (
@@ -28,43 +31,114 @@ var (
 // can repeat it.
 func holdsToken(s string) bool { return strings.Contains(strings.ToLower(s), "kallisti_pat_") }
 
-// readLines passes on what the person types. A read cannot be interrupted, so it
-// has a goroutine of its own, which ends with the program at the latest.
-func readLines(ctx context.Context, in io.Reader) <-chan string {
-	lines := make(chan string)
+// input is what the person typed and no question took yet. It is read all the
+// time, so that ask can drop all that came before its question.
+type input struct {
+	mu     sync.Mutex
+	typed  []byte
+	closed bool
+	// more gets a value when there is something new.
+	more chan struct{}
+}
+
+// readInput starts to read. A read cannot be interrupted, so it has a goroutine
+// of its own, which ends with the input or with the program.
+func readInput(r io.Reader) *input {
+	in := &input{more: make(chan struct{}, 1)}
 	go func() {
-		defer close(lines)
-		for r := bufio.NewScanner(in); r.Scan(); {
+		b := make([]byte, 4<<10)
+		for {
+			n, err := r.Read(b)
+			in.mu.Lock()
+			if len(in.typed)+n <= maxTyped {
+				in.typed = append(in.typed, b[:n]...)
+			}
+			in.closed = err != nil
+			in.mu.Unlock()
 			select {
-			case lines <- strings.TrimSpace(r.Text()):
-			case <-ctx.Done():
+			case in.more <- struct{}{}:
+			default:
+			}
+			if err != nil {
 				return
 			}
 		}
 	}()
-	return lines
+	return in
+}
+
+// line takes one whole line. ended is true when none comes any more.
+func (in *input) line() (text string, ok, ended bool) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	line, rest, ok := bytes.Cut(in.typed, []byte("\n"))
+	if !ok {
+		return "", false, in.closed
+	}
+	in.typed = bytes.Clone(rest)
+	return strings.TrimSpace(string(line)), true, false
+}
+
+// drop forgets all that was typed, also a line with no end.
+func (in *input) drop() {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	in.typed = nil
 }
 
 func (s *Setup) say(format string, args ...any) { _, _ = fmt.Fprintf(s.Out, format+"\n", args...) }
 
-// ask returns one line. No text of the setup repeats it.
+// forget drops what was typed until now: what the terminal still holds, and what
+// was read from it.
+func (s *Setup) forget(ctx context.Context) error {
+	for try := range 2 {
+		if s.Flush != nil {
+			if err := s.Flush(); err != nil {
+				return fmt.Errorf("the terminal keeps old input: %w", err)
+			}
+		}
+		s.in.drop()
+		if try == 0 {
+			// A read that ended just now needs a moment to hand over its text.
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(s.settle):
+			}
+		}
+	}
+	return nil
+}
+
+// ask returns one line that was typed after the question. No text of the setup
+// repeats it.
 func (s *Setup) ask(ctx context.Context, question string) (string, error) {
+	if err := s.forget(ctx); err != nil {
+		return "", err
+	}
 	_, _ = fmt.Fprintf(s.Out, "%s: ", question)
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case line, ok := <-s.lines:
-		if !ok {
+	for {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		line, ok, ended := s.in.line()
+		switch {
+		case ok:
+			return line, nil
+		case ended:
 			return "", errClosed
 		}
-		return line, nil
+		select {
+		case <-ctx.Done():
+		case <-s.in.more:
+		}
 	}
 }
 
-// confirm returns errNo for each answer but a whole yes.
-func (s *Setup) confirm(ctx context.Context, question string) error {
-	answer, err := s.ask(ctx, question+` write "yes" or "no"`)
-	if err == nil && !strings.EqualFold(answer, "yes") {
+// confirm returns errNo for each answer but the whole word.
+func (s *Setup) confirm(ctx context.Context, question, word string) error {
+	answer, err := s.ask(ctx, fmt.Sprintf(`%s write "%s" or "no"`, question, word))
+	if err == nil && !strings.EqualFold(answer, word) {
 		err = errNo
 	}
 	return err
@@ -89,46 +163,66 @@ func (s *Setup) choose(ctx context.Context, what string, entries []string) (int,
 	}
 }
 
-// pause waits for the next look at the channel. It drops what the person types
-// in this time, so that no early "yes" answers a question that comes later.
+// pause waits for the next look at the channel, and says that nothing typed here
+// counts.
 func (s *Setup) pause(ctx context.Context) error {
 	t := time.NewTimer(s.poll)
 	defer t.Stop()
 	for {
+		_, ok, ended := s.in.line()
+		switch {
+		case ok:
+			s.say("the code belongs in the channel, and not here.")
+			continue
+		case ended:
+			return errClosed
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-t.C:
 			return nil
-		case _, ok := <-s.lines:
-			if !ok {
-				return errClosed
-			}
-			s.say("the code belongs in the channel, and not here.")
+		case <-s.in.more:
 		}
 	}
 }
 
-// clean makes one line of a text that is not from the setup itself, with no
-// character that controls a terminal or that nobody sees.
+// unseen reports whether a character shows nothing, or only an empty place.
+func unseen(r rune) bool {
+	return !unicode.IsPrint(r) || r == '\u2800' ||
+		unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
+
+// clean makes one line of a text that is not from the setup itself. A character
+// that controls a terminal, or that nobody sees, is shown by its number.
 func clean(text string, limit int) string {
-	text = strings.Map(func(r rune) rune {
+	var out strings.Builder
+	for _, r := range strings.ToValidUTF8(text, "\uFFFD") {
 		switch {
-		case unicode.IsSpace(r):
-			return ' '
-		case !unicode.IsPrint(r):
-			return -1
+		case r == ' ' || !unseen(r):
+			out.WriteRune(r)
+		default:
+			fmt.Fprintf(&out, "<U+%04X>", r)
 		}
-		return r
-	}, strings.ToValidUTF8(text, "\uFFFD"))
+	}
+	text = out.String()
 	if r := []rune(text); len(r) > limit {
 		text = string(r[:limit-1]) + "…"
 	}
 	return text
 }
 
-// quote marks where a name starts and ends, so that a name cannot look like an
-// id that comes after it.
+// quote marks where a name starts and ends. No other quotation mark is left in
+// it, so that a name cannot look as if it ended earlier.
 func quote(name string) string {
-	return `"` + strings.ReplaceAll(clean(name, nameChars), `"`, "'") + `"`
+	name = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Quotation_Mark, r) {
+			return '\''
+		}
+		return r
+	}, strings.Join(strings.Fields(clean(name, nameChars)), " "))
+	if strings.TrimSpace(name) == "" {
+		return "(a name with nothing to see)"
+	}
+	return `"` + name + `"`
 }

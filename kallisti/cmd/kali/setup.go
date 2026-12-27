@@ -50,7 +50,7 @@ func makeConfig(args []string) error {
 	}
 	s := firstrun.Setup{
 		Config: a.Config, Server: *server, TokenFile: *tokenFile, OrcaBin: *bin,
-		In: terminal, Out: terminal, Orca: orca.New(program),
+		In: terminal, Out: terminal, Flush: func() error { return flushInput(terminal) }, Orca: orca.New(program),
 		Dial: func(server, token string) (firstrun.Server, error) { return kallisti.New(server, token) },
 	}
 	if a.Control != "" {
@@ -62,4 +62,20 @@ func makeConfig(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	return s.Run(ctx)
+}
+
+// control runs one call with the number of an open file.
+func control(f *os.File, call func(fd uintptr) syscall.Errno) error {
+	c, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var failed syscall.Errno
+	if err = c.Control(func(fd uintptr) { failed = call(fd) }); err != nil {
+		return err
+	}
+	if failed != 0 {
+		return failed
+	}
+	return nil
 }
