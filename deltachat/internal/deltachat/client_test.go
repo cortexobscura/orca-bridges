@@ -29,7 +29,7 @@ func TestMain(m *testing.M) {
 }
 
 const goodMessage = `{"id":7,"chatId":10,"fromId":11,"text":"hi","viewType":"Text","isInfo":false,` +
-	`"isForwarded":false,"downloadState":"Done","timestamp":5,"state":10,"quote":null,"newField":[1]}`
+	`"isForwarded":false,"isEdited":false,"downloadState":"Done","timestamp":5,"state":10,"quote":null,"newField":[1]}`
 
 func fakeCore(mode string) {
 	in := bufio.NewReader(os.Stdin)
@@ -265,7 +265,7 @@ func TestMissingFieldIsAnError(t *testing.T) {
 		"cannot unmarshal":    strings.Replace(goodMessage, `"state":10`, `"state":"new"`, 1),
 		"null and not a valu": "null",
 	}
-	for _, name := range []string{"chatId", "fromId", "viewType", "isForwarded", "downloadState", "timestamp", "state"} {
+	for _, name := range []string{"chatId", "fromId", "viewType", "isForwarded", "isEdited", "downloadState", "timestamp", "state"} {
 		wrong[`the field "`+name+`"`] = strings.Replace(goodMessage, `"`+name+`"`, `"other"`, 1)
 	}
 	for want, message := range wrong {

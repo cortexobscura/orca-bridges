@@ -29,6 +29,7 @@ type Message struct {
 	ViewType      string `json:"viewType"`
 	IsInfo        bool   `json:"isInfo"`
 	IsForwarded   bool   `json:"isForwarded"`
+	IsEdited      bool   `json:"isEdited"`
 	DownloadState string `json:"downloadState"`
 	Timestamp     int64  `json:"timestamp"`
 	State         uint32 `json:"state"`
@@ -182,7 +183,7 @@ func (c *Client) Message(ctx context.Context, account, id uint32) (Message, erro
 	}
 	var m Message
 	err = decode(raw, &m, "chatId", "fromId", "text", "viewType", "isInfo",
-		"isForwarded", "downloadState", "timestamp", "state")
+		"isForwarded", "isEdited", "downloadState", "timestamp", "state")
 	if err == nil && m.Quote != nil {
 		var q struct{ Quote json.RawMessage }
 		if err = json.Unmarshal(raw, &q); err == nil {

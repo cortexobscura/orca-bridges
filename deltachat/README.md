@@ -104,6 +104,16 @@ when the relay takes no message of the bot for 10 minutes, the log has one warni
 
 the log on the screen has ids and states. it never has the text of a message, an address or a key.
 
+## when you delete or edit a message
+
+kali-delta reads your message again just before the bot gets it. **a message that you deleted or edited until then does not go to the bot.** this holds for each wait: behind another question, while orca is closed, and over a restart.
+
+- you get one short word about it, and write again what you still need. the new text of an edit is never used.
+- what you wrote within 3 seconds before or after it is left out too, because the rest can mean something else without it. your other messages still go.
+- **a message that the bot has already cannot be taken back.** stop the bot in orca.
+- the delete must reach your computer first. after a start or a sleep, a question waits until core has read the relay, for a minute at most. with no network, kali-delta cannot know of a delete, and the message goes to the bot.
+- the text of a deleted message stays in `state.json` until its turn comes, for a day at most.
+
 ## name, picture and bio
 
 change `display_name`, `avatar` or `bio` in `config.json` and start `run` again. the account, the chat and the pairing stay the same. kali-delta changes only what is different.

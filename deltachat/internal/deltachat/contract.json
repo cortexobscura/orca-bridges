@@ -26,6 +26,7 @@
       "chatId": "uint32",
       "downloadState": "DownloadState",
       "fromId": "uint32",
+      "isEdited": "boolean",
       "isForwarded": "boolean",
       "isInfo": "boolean",
       "quote": "MessageQuote?",

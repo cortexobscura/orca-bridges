@@ -284,6 +284,7 @@ func (b *Bridge) connect(ctx context.Context) {
 			now := b.now()
 			b.core, b.account, b.events, b.born = c, account, events, now
 			b.inbox.after, b.inbox.compare, b.inbox.misses = now, true, 0
+			b.inbox.behind(now)
 			b.outbox.after, b.outbox.kept, b.outbox.again, b.outbox.ready = now, map[uint32]bool{}, nil, false
 			b.log.Info("core runs")
 			for _, note := range notes {
@@ -353,6 +354,7 @@ func (b *Bridge) clock(ctx context.Context) {
 	// A clock that was set back would make each wait longer.
 	b.connectAfter, b.inbox.after, b.outbox.after = now, now, now
 	b.bot.askAfter, b.bot.checkAfter = now, now
+	b.inbox.behind(now)
 	if b.core == nil {
 		return
 	}
@@ -373,6 +375,9 @@ func (b *Bridge) event(ctx context.Context, e deltachat.Event) {
 	if (e.Kind == deltachat.IncomingReaction || e.Kind == deltachat.ReactionsChanged) && b.core != nil &&
 		e.ContactID == b.state.Owner.Contact && e.ChatID == b.state.Owner.Chat {
 		b.reacted(ctx, e.MsgID, e.Reaction)
+	}
+	if e.Kind == deltachat.ImapInboxIdle {
+		b.inbox.synced = true
 	}
 	if e.Kind != deltachat.IncomingMsg {
 		return

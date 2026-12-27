@@ -70,6 +70,8 @@ type bot struct {
 	ready    bool
 	askAfter time.Time
 	askFails int
+	// readFails counts the tries to read the waiting messages again.
+	readFails int
 	// recheck makes the next mail check read old mail too. Mail can be marked as
 	// read and lost: at a restart, after a failed check, or when an answer comes
 	// before the id of its question.
@@ -103,7 +105,7 @@ func isOffline(err error) bool {
 // work starts the calls to Orca that the state asks for.
 func (b *Bridge) work(ctx context.Context) {
 	s, now := &b.state, b.now()
-	if !b.bot.asking && !now.Before(b.bot.askAfter) && (!b.bot.ready || (s.Open == nil || b.bot.away) && b.thoughtEnds(now)) {
+	if !b.bot.asking && !now.Before(b.bot.askAfter) && (!b.bot.ready || (s.Open == nil || b.bot.away) && b.thoughtEnds(now) && b.upToDate(now)) {
 		b.ask(ctx)
 	}
 	if !b.bot.checking && !now.Before(b.bot.checkAfter) && len(s.sent()) > 0 {
@@ -192,13 +194,26 @@ func (b *Bridge) moved(p place) bool {
 	return true
 }
 
-// ask checks the target and then sends all messages that wait, as one question.
-// So it is the same after a restart, an outage, and a long turn of the bot.
+// ask checks the target, reads the messages that wait again, and then sends all
+// of them as one question. So it is the same after a restart, an outage, and a
+// long turn of the bot.
 func (b *Bridge) ask(ctx context.Context) {
 	find := b.target(ctx)
+	c, account, chat, skip := b.core, b.account, b.state.Owner.Chat, b.bot.readFails >= maxReads
+	var queue []message
+	if b.state.Open == nil && b.upToDate(b.now()) {
+		queue = slices.Clone(b.state.Queue)
+	}
 	b.bot.asking = true
 	b.start(func() func() error {
 		p, err := find()
+		var fates map[message]fate
+		var unread error
+		if err == nil && len(queue) > 0 {
+			// This is the last step before the send, because the owner can take a
+			// message back until then.
+			fates, unread = reread(ctx, c, account, chat, queue, skip)
+		}
 		return func() error {
 			b.bot.asking = false
 			s, now := &b.state, b.now()
@@ -222,6 +237,24 @@ func (b *Bridge) ask(ctx context.Context) {
 					return b.commit()
 				}
 				return nil
+			}
+			if unread != nil {
+				wait := min(backoff(b.bot.readFails), askMax)
+				b.bot.readFails++
+				b.bot.askAfter = now.Add(wait)
+				b.log.Warn("the waiting messages could not be read again", "reason", reason(unread), "retry_in", wait)
+			}
+			if unread != nil || slices.ContainsFunc(s.Queue, func(m message) bool { return fates[m] == 0 }) {
+				// Nothing goes to the bot unchecked. A new message can have come.
+				if changed {
+					return b.commit()
+				}
+				return nil
+			}
+			b.bot.readFails = 0
+			if b.takeBack(fates); len(s.Queue) == 0 {
+				b.reached()
+				return b.commit()
 			}
 			// From here until the id is saved, the result of the send is unknown.
 			q := s.take(now)

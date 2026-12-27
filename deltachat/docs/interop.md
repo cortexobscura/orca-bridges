@@ -13,7 +13,7 @@ Write down the date, the app with its version and system, and the version that `
 | 5 | Reply to an older answer of the bot with "what did you mean by this?" | The answer is about the text that you quoted |
 | 6 | Ask the bot to answer only with a reaction | The reaction is on your message |
 | 7 | React with 👍 to an answer. Then ask "what was my last reaction?" | The reaction alone starts nothing. The answer names it. Do it again, but take the reaction back before you ask: the answer does not name it |
-| 8 | Edit a message after the 👀 | Nothing happens. The bot keeps the first text |
+| 8 | Ask something long. While the bot works, write two messages, some seconds apart. Edit the first one and delete the second one for everyone | After the answer, one word says that a message was changed or deleted. The bot gets neither of the two |
 | 9 | Send a picture with a text, and one with no text | The bot answers the text and knows that a file was left out. For the other one the bridge says that it can read text only |
 | 10 | Write from a second device with the same profile | The bot answers, and both devices show it |
 | 11 | Ask something long. While the bot works, `kali-delta stop`, wait a minute, `kali-delta start` | The answer comes one time |

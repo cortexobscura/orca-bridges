@@ -35,6 +35,10 @@ type inbox struct {
 	// find an id that belongs to a new message now.
 	compare bool
 	misses  int
+	// synced is true when core has read the relay since its start, or since a
+	// sleep of the machine. After syncBy nothing waits for it any more.
+	synced bool
+	syncBy time.Time
 	// fails counts the errors for a message, and since has the first look that
 	// found one which is not fully there.
 	fails map[uint32]int

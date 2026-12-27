@@ -2,7 +2,7 @@
 
 The owner writes in Delta Chat. The Orca bot "kali" answers there. This plan needs the owner's approval before anyone writes code.
 
-The main idea against upstream changes: **use few calls, trust no event, and let CI find a change before we take it.** The bridge uses 18 methods and 10 message fields. All of them are the same in core v2.49.0, v2.56.0, v2.65.0 and v2.73.0.
+The main idea against upstream changes: **use few calls, trust no event, and let CI find a change before we take it.** The bridge uses 18 methods and 11 message fields. All of them are the same in core v2.49.0, v2.56.0, v2.65.0 and v2.73.0.
 
 Marks for each claim about Delta Chat:
 
@@ -58,7 +58,7 @@ We never call `init_transports`. It lets the core add up to three public relays 
 ### events
 
 - `IncomingMsg` only means "look now". Its fields `chatId` and `msgId` are used in `pair`, and for the log line about a stranger.
-- `ImapInboxIdle` means that the account is connected and has read its inbox. `pair` waits for it.
+- `ImapInboxIdle` means that the account is connected and has read its inbox. `pair` waits for it. After a start or a sleep, a question waits for it too, for a minute at most.
 - `IncomingReaction` (`chatId`, `contactId`, `msgId`, `reaction`) is the only source for the owner's reactions.
 - `ReactionsChanged` (`chatId`, `contactId`, `msgId`) comes for each change, also before each `IncomingReaction`. When the owner takes a reaction back, it is the only event **[run]**. So it makes the bridge forget the stored one.
 
@@ -68,7 +68,7 @@ This also avoids `get_next_msgs` and `wait_next_msgs`, which are deprecated. **[
 
 ### fields
 
-- `Message`: `chatId`, `fromId`, `text`, `viewType`, `isInfo`, `isForwarded`, `downloadState`, `timestamp`, `state`, and `quote.text`.
+- `Message`: `chatId`, `fromId`, `text`, `viewType`, `isInfo`, `isForwarded`, `isEdited`, `downloadState`, `timestamp`, `state`, and `quote.text`.
 - `MessageData`, to send: `text`, `quotedMessageId`.
 
 The types are equal in the four releases. **[run]** A missing required field is never read as a zero value: the bridge stops with a clear text. Only `quote` may be empty. Unknown fields, events and enum values are ignored.
@@ -154,7 +154,8 @@ So `isVerified` and `showPadlock` are not needed.
 | a second device, or a restored backup, of the owner | same key, so nothing to do **[assumed]** |
 | the owner's address or relay changes | same key, so same contact **[read: receive_imf.rs:979]** |
 | a new account or a new key | a stranger; run `pair` again on the Mac |
-| the owner edits a message after the bridge took it | the edit is ignored |
+| the owner edits or deletes a message while it waits | it does not go to the bot, and the owner is told to write it again; see section 5 |
+| the owner edits or deletes a message that the bot has | nothing happens |
 | a forwarded message | goes to the bot marked as "information, not an order" |
 | an image, file or voice | its text goes to the bot, with a note that a file was left out; with no text, the owner is told "text only" |
 | a call | a normal message with a text of core **[read: calls.rs:432]**; the owner is told "text only" |
@@ -206,6 +207,19 @@ A `send_msg` that reaches its deadline can still finish later. So the bridge fir
 - **Orca is down.** As in kali: the owner is told one time, the messages wait, and then they go as one bundle. When Orca runs but the mailbox or the chat does not work, the owner is told after 2 minutes. A message that waits for more than 24 hours is dropped, and the owner is told.
 - **All messages that wait go as one question**, at most 50 with 100,000 characters. So it is the same after an outage, after a restart, and when the owner writes while the bot works.
 - **The network is away.** The core waits and sends later. **[run]** It says nothing about that, so the bridge writes one warning when a message waits in the core and the relay takes none for 10 minutes, and one line when it takes one again or none waits any more. The time with no core and a sleep do not count. `status` shows since when the oldest message for the owner waits. With no message that waits, for example when only a 👀 cannot go out, the bridge does not see it. When the relay answers with errors, `state` 24 comes after 10 to 32 minutes, and the rule above helps. **[read: scheduler.rs:652]**
+
+### a message that was taken back
+
+The owner decided on 2026-12-27: a message that is edited while it waits is dropped, as one that is deleted. The new text is never used. This replaces the first decision, to ignore an edit.
+
+`ask` reads the list and each waiting message again as its last step before the send (`reread` in `takeback.go`). A message is dropped when its id is gone from the list, when the id has another `timestamp`, or when `isEdited` is true and the text is another one. The text alone says nothing, because the end of a download changes it too.
+
+- **One look and no events.** `MsgDeleted` and `MsgsChanged` do not come again after a restart, so the look is necessary anyway. The price: the text of a deleted message stays in the state file until its turn, and the word to the owner comes only then.
+- **After a start or a sleep**, core knows of a delete only when it has read the relay. So the send waits for `ImapInboxIdle`, which comes after each such read **[read: scheduler.rs:562]**, for a minute at most.
+- **Never in silence.** After a power cut an id can also be gone, and then the queue had the only copy. So there is always one word to the owner and one log line.
+- **Messages within 3 seconds of each other** are one thought, and are dropped together.
+- **A failed read** sends nothing and is tried again. A message that core refuses to read more than three times counts as gone, so that it does not stop the others.
+- **The limit:** a change between the look and the send, or one that did not reach the computer, is not seen.
 
 ### double answers
 

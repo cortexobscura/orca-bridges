@@ -1,0 +1,217 @@
+package bridge
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cortexobscura/kali-delta/internal/deltachat"
+)
+
+// erase is the owner who deletes messages for everyone, and rewrite the one who
+// edits a message. The bridge hears of neither.
+func (d *database) erase(ids ...uint32) {
+	d.list = slices.DeleteFunc(d.list, func(id uint32) bool { return slices.Contains(ids, id) })
+	for _, id := range ids {
+		delete(d.messages, id)
+	}
+}
+
+func (d *database) rewrite(id uint32, text string) {
+	m := d.messages[id]
+	m.Text, m.IsEdited = text, true
+	d.messages[id] = m
+}
+
+// idle is core after it has read the relay.
+func (x *fixture) idle() { x.current().events <- deltachat.Event{Kind: deltachat.ImapInboxIdle} }
+
+// An order that waits behind a question or an outage can be taken back.
+func TestTakenBack(t *testing.T) {
+	t.Parallel()
+	for name, back := range map[string]func(d *database, id uint32){
+		"deleted": func(d *database, id uint32) { d.erase(id) },
+		"edited":  func(d *database, id uint32) { d.rewrite(id, "do not deploy") },
+	} {
+		for _, wait := range []string{"question", "outage", "restart"} {
+			t.Run(name+" "+wait, func(t *testing.T) {
+				t.Parallel()
+				talk(t, func(t *testing.T, x *fixture) {
+					want := [][]string{{"hello"}}
+					if x.orca.offline = wait != "question"; x.orca.offline {
+						want = nil
+					}
+					var id uint32
+					write := func() {
+						x.orca.reply = nil
+						if wait == "question" {
+							x.says("hello")
+							nap(10 * time.Second)
+						}
+						x.says("before")
+						nap(10 * time.Second)
+						id = x.says("deploy production")
+						nap(10 * time.Second)
+						x.says("after")
+						nap(10 * time.Second)
+					}
+					end := func() {
+						if wait == "question" {
+							x.orca.answer(x.orca.questions[0], "done")
+						}
+						x.orca.change(func() { x.orca.offline = false })
+						nap(time.Minute)
+					}
+					if wait == "restart" {
+						x.ok(t, write)
+						x.change(func(d *database) { back(d, id) })
+						x.ok(t, end)
+					} else {
+						x.ok(t, func() {
+							write()
+							x.change(func(d *database) { back(d, id) })
+							nap(time.Minute)
+							end()
+						})
+					}
+					equal(t, "the questions", x.questions(t), append(want, []string{"before", "after"}))
+					equal(t, "the number of words", strings.Count(strings.Join(x.phone(), "\n"), sayTakenBack), 1)
+					if log := x.log.String(); !strings.Contains(log, "changed or deleted") || strings.Contains(log, "deploy") {
+						t.Errorf("the log is %s", log)
+					}
+					if s := x.saved(t); len(s.Queue) != 0 || s.Outage != nil {
+						t.Errorf("the state is %+v", s)
+					}
+				})
+			})
+		}
+	}
+}
+
+// What was written within seconds is one thought. The word answers a part that is
+// still there. When nothing is left, nothing goes to the bot, and the outage ends.
+func TestTakenBackThought(t *testing.T) {
+	t.Parallel()
+	talk(t, func(t *testing.T, x *fixture) {
+		x.orca.offline = true
+		x.db.relay = "away" // so the word stays in the outbox
+		x.ok(t, func() {
+			first := x.says("deploy")
+			nap(2 * time.Second)
+			second := x.says("but only to staging")
+			nap(time.Minute)
+			x.change(func(d *database) { d.erase(second) })
+			x.orca.change(func() { x.orca.offline = false })
+			nap(time.Minute)
+			s := x.saved(t)
+			equal(t, "the number of questions", len(x.questions(t)), 0)
+			if len(s.Outbox) != 1 || s.Outbox[0].Text != sayTakenBack || s.Outbox[0].Reply != first || s.Outage != nil {
+				t.Errorf("the state is %+v", s)
+			}
+			x.says("next")
+			nap(time.Minute)
+		})
+		equal(t, "the questions", x.questions(t), [][]string{{"next"}})
+	})
+}
+
+// The owner deletes an order while the bridge is down or the machine sleeps.
+// Core hears of it only when it has read the relay again.
+func TestTakenBackWhileAway(t *testing.T) {
+	t.Parallel()
+	for name, hears := range map[string]bool{"core hears of it": true, "no network": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			talk(t, func(t *testing.T, x *fixture) {
+				x.orca.offline = true
+				var id uint32
+				x.ok(t, func() {
+					id = x.says("deploy production")
+					nap(10 * time.Second)
+				})
+				x.orca.offline = false
+				x.fail()["StartIO"] = errDead // no word that the relay was read
+				var asleep time.Duration
+				err := x.running(t, func(b *Bridge) {
+					now := b.now
+					b.now = func() time.Time {
+						x.db.mu.Lock()
+						defer x.db.mu.Unlock()
+						return now().Add(asleep)
+					}
+				}, func() {
+					nap(50 * time.Second)
+					equal(t, "the questions before the relay was read", len(x.questions(t)), 0)
+					if !hears {
+						nap(20 * time.Second)
+						equal(t, "the questions", x.questions(t), [][]string{{"deploy production"}})
+						return
+					}
+					x.change(func(d *database) { d.erase(id) })
+					x.idle()
+					nap(20 * time.Second)
+					equal(t, "the questions", len(x.questions(t)), 0)
+
+					// The same for a sleep.
+					x.orca.change(func() { x.orca.offline = true })
+					id = x.says("deploy again")
+					nap(20 * time.Second)
+					x.orca.change(func() { x.orca.offline = false })
+					x.change(func(*database) { asleep += time.Hour })
+					nap(30 * time.Second)
+					x.change(func(d *database) { d.erase(id) })
+					x.idle()
+					nap(20 * time.Second)
+					equal(t, "the questions after a sleep", len(x.questions(t)), 0)
+				})
+				if err != nil {
+					t.Error(err)
+				}
+			})
+		})
+	}
+}
+
+// A message that cannot be read again is never sent unchecked.
+func TestRereadFails(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		change func(d *database, id uint32)
+		repair bool
+		word   bool
+		want   [][]string
+	}{
+		"for a moment": {func(d *database, id uint32) { d.broken[id] = rpc("disk I/O error") }, true, false, [][]string{{"one", "two"}}},
+		"for good":     {func(d *database, id uint32) { d.broken[id] = rpc("bad row") }, false, true, [][]string{{"two"}}},
+		"core hangs":   {func(d *database, _ uint32) { d.hang = "Message" }, true, false, [][]string{{"one", "two"}}},
+		"another id": {func(d *database, id uint32) {
+			m := d.messages[id]
+			m.Text, m.Timestamp = "new", m.Timestamp+1
+			d.messages[id] = m
+		}, true, true, [][]string{{"two"}}},
+		"download ends": {func(d *database, id uint32) { m := d.messages[id]; m.Text = "one, all of it"; d.messages[id] = m }, true, false, [][]string{{"one", "two"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			talk(t, func(t *testing.T, x *fixture) {
+				x.orca.offline = true
+				x.ok(t, func() {
+					id := x.says("one")
+					nap(10 * time.Second)
+					x.says("two")
+					nap(10 * time.Second)
+					x.change(func(d *database) { c.change(d, id) })
+					x.orca.change(func() { x.orca.offline = false })
+					nap(2 * time.Second)
+					if c.repair {
+						x.change(func(d *database) { d.hang = ""; clear(d.broken) })
+					}
+					nap(5 * time.Minute)
+				})
+				equal(t, "the questions", x.questions(t), c.want)
+				equal(t, "the word", slices.Contains(x.phone(), sayTakenBack), c.word)
+			})
+		})
+	}
+}
