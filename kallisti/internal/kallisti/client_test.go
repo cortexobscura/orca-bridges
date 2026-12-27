@@ -60,6 +60,9 @@ func TestRequests(t *testing.T) {
 	if ids, err := c.Channels(ctx); err != nil || len(ids) != 2 || ids[1] != 9 {
 		t.Errorf("channels: %v, %v", ids, err)
 	}
+	if list, err := c.ChannelList(ctx); err != nil || len(list) != 2 || list[0] != (Channel{3, "a"}) || list[1] != (Channel{9, ""}) {
+		t.Errorf("channel list: %v, %v", list, err)
+	}
 	got, more, err := c.History(ctx, 3, 7)
 	if err != nil || !more || len(got) != 2 {
 		t.Fatalf("history: %+v, %v, %v", got, more, err)
