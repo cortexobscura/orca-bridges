@@ -16,7 +16,11 @@ status: first version. it can run by hand, or start by itself at login. [docs/de
 
 ## setup
 
-you need go 1.27.5, a running orca, and a kallisti account for the bridge that sees the channel.
+you need:
+
+- go 1.27.5.
+- a running orca on this computer, with a bot, and with a project or folder as a workspace.
+- two registered kallisti accounts that see the channel: one for the bridge, and your own, which becomes the owner. the account of the bridge can never be the owner. it must have joined the server one time.
 
 1. build it:
 
@@ -31,8 +35,10 @@ you need go 1.27.5, a running orca, and a kallisti account for the bridge that s
    ```
    mkdir -p ~/.config/kali && chmod 700 ~/.config/kali
    touch ~/.config/kali/token && chmod 600 ~/.config/kali/token
-   open -e ~/.config/kali/token
+   nano ~/.config/kali/token
    ```
+
+   paste the token, save and close. each text editor works.
 
 3. run the setup in a terminal, with orca open:
 
@@ -43,20 +49,25 @@ you need go 1.27.5, a running orca, and a kallisti account for the bridge that s
    it writes `~/.config/kali/config.json`, or the file that you name with `-config`. you type no id:
 
    - it asks for the address of the server and for the file with the token. `-server` and `-token-file` answer this too. it never takes the token itself.
-   - it lists the channels that the account sees, your bots and your workspaces, and you choose by number. in the workspace, the bridge later opens a terminal for the answers of the bot.
+   - it lists the channels that the account sees, your bots and your workspaces, and you choose by number. **choose a channel that you trust,** see below. in the workspace, the bridge later opens a terminal for the answers of the bot.
    - **it posts one message in the channel, after your yes.** the stored message tells it the name and the id of its own account, and that the token may post there. the server has no other way to ask for this.
-   - it shows a code. post it in the channel, as the account that will be the owner, and as the whole message. then the terminal shows the name and the registered id that posted it. compare them, because the id gets full control of the bot. only a whole `yes` counts.
-   - it checks the configuration, writes it with mode 0600, and offers [the start at each login](#start-at-login). before you say yes to that, build the program at a path that stays.
+   - it shows a code. post it in the channel, as the account that will be the owner. the message must have only the code. then it shows a second code: post that too, as the same account.
+   - it shows the registered id that posted both codes, and its name. this id gets full control of the bot. only a whole `yes` counts.
+   - it checks the configuration, writes it with mode 0600, and on macos offers [the start at each login](#start-at-login). for that, build the program at a path that stays, before you run the setup.
 
-   | the code | |
+   | a code | |
    |---|---|
    | time | it ends after 10 minutes |
-   | use | it works one time. the first message with it uses it up, also when its author cannot be the owner, or when you say no |
+   | use | it works one time. the first message that has it anywhere, also after an edit, uses it up. when that message has something else in it, or its author cannot be the owner, the setup ends and says why |
    | place | only the chosen channel counts, and only messages from after the start of the setup |
-   | author | only a registered id that the server verified. never a post with a token or a webhook, the account of the bridge, or an edited message. a bot that signs in with a password looks like a person: say no to it |
+   | author | only a registered id that the server verified. never a post with a token or a webhook, the account of the bridge, or an edited message. the second code must come from the id of the first one |
    | wrong codes | the fifth one ends the setup |
 
-   when something fails or you press ctrl-c, nothing is written, and you can start again. an existing configuration is replaced only after a yes, and then all of it is new, also members and limits. stop its bridge first. one named `config.json` gets the state file `state.json` next to it, and another name such as `test.json` gets `test.state.json`.
+   **what is left:** a person who can delete the messages of others in the channel could delete both of your codes and post them again. so choose a channel where you trust the moderators, or one with only you and the bridge, and look at the id before you say yes. it must be the account that you used. a bot that signs in with a password looks like a person to the server.
+
+   when something fails or you press ctrl-c, no configuration is written, and you can start again with new codes. the messages of the setup stay in the channel, and you can delete them there.
+
+   an existing configuration is replaced only after a yes, and then all of it is new, also members and limits. stop its bridge first. one named `config.json` gets the state file `state.json` next to it, and another name such as `test.json` gets `test.state.json`. when that state file is there already, the bridge does not answer messages from before the end of the setup.
 
 4. look without acting. this reads the channel, and checks the chat and the terminal in orca. it posts nothing, sends nothing to the bot, reads no mail and writes no state. write a message with `@kali` and see it in the log:
 
@@ -265,12 +276,13 @@ go run ./cmd/orca-probe -bot <bot id> -terminal <handle of kali-probe> -chat new
 the bridge also builds and runs on linux, amd64 and arm64. it runs natively, next to the orca that it uses. the steps of the [setup](#setup) are the same, with these differences:
 
 - **the orca cli:** without `orca_bin`, the bridge takes `orca-ide` from `PATH`, and then `orca`. on linux the app installs its cli as `orca-ide`, because `orca` can be the screen reader of gnome. if that is the only one you have, set `orca_bin` to the absolute path of the cli. use the same cli in the setup: `-orca-bin` names it.
+- **the setup:** `kali setup` works, and does not offer the automatic start. at its end it prints the line that starts the bridge.
 - **automatic start:** `kali install`, `uninstall`, `start` and `plist` need launchd and end with an error. run the bridge in the foreground with `kali -config <file>`, or under the service manager of the host, as the same user as orca. this repository has no unit file for one.
 - **`kali status`, `kali stop` and `kali post`** work. after `kali stop` the bridge ends with exit code 0; your service manager decides if it starts again.
 - **the log** goes to stderr. there is no log file, and `kali status` shows no log lines.
 - the bridge does not pass `XDG_CONFIG_HOME` to the cli, so orca must have its data in `~/.config/orca`.
 
-**tested:** ci runs all tests on linux/amd64, with a fake orca and a fake chat server, and builds linux/arm64. **not tested:** a real orca on linux, the real chat server from linux, and a run under a service manager.
+**tested:** ci runs all tests on linux/amd64, with a fake orca and a fake chat server, and builds linux/arm64. the tests run the setup in a pseudo-terminal there. **not tested:** a real orca on linux, the real chat server from linux, and a run under a service manager.
 
 ## how to address the bot
 
