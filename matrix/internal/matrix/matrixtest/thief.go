@@ -336,6 +336,10 @@ func (e Env) loggedOut(ctx context.Context) error {
 		return err
 	}
 	b.Close()
+	// with no session, a send would first give a new key to the devices.
+	if err = b.sql(ctx, "DELETE FROM crypto_megolm_outbound_session"); err != nil {
+		return err
+	}
 	if err = b.open(ctx, owner); err != nil {
 		return err
 	}
@@ -343,6 +347,21 @@ func (e Env) loggedOut(ctx context.Context) error {
 	if err = b.silent(ctx, p, "after a restart"); err != nil {
 		return err
 	}
+	// a question with no answer says nothing about the devices.
+	p.cut("/keys/query", func([]byte) []byte { return nil })
+	if err = b.quiet(ctx); err == nil || errors.Is(err, matrix.ErrNoneNamed) {
+		return fmt.Errorf("a sync whose question fails: %w", orNil(err))
+	}
+	if err = b.silent(ctx, p, "after a sync whose question failed"); err != nil {
+		return err
+	}
+	if _, err = b.Pair(ctx, b.room.String(), owner.master()); err == nil || errors.Is(err, matrix.ErrNoneNamed) {
+		return fmt.Errorf("a pairing whose question fails: %w", orNil(err))
+	}
+	if err = b.silent(ctx, p, "after a pairing whose question failed"); err != nil {
+		return err
+	}
+	p.cut("/keys/query", func(b []byte) []byte { return b })
 	// a homeserver can also leave the owner out of its answer.
 	p.lie("/keys/query", none)
 	if err = stands("left out"); err != nil {
