@@ -103,6 +103,15 @@ func (p *party) master() string {
 
 // another logs in a second device of the same person, which nobody signed.
 func (e Env) another(ctx context.Context, p *party) (*party, error) {
+	other, err := e.login(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return other, other.begin(ctx)
+}
+
+// login is a new login of the same person, with no keys yet.
+func (e Env) login(ctx context.Context, p *party) (*party, error) {
 	c, err := mautrix.NewClient(e.URL, "", "")
 	if err != nil {
 		return nil, err
@@ -115,8 +124,7 @@ func (e Env) another(ctx context.Context, p *party) (*party, error) {
 	if err != nil {
 		return nil, fmt.Errorf("log in: %w", err)
 	}
-	other := &party{Client: c, password: p.password}
-	return other, other.begin(ctx)
+	return &party{Client: c, password: p.password}, nil
 }
 
 // sign signs another device of the same person.

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // proxy stands between the bot and its homeserver. It is the homeserver that
@@ -20,17 +21,19 @@ type proxy struct {
 
 	lock sync.Mutex
 	seen []call
-	lies map[string]func(obj) // by the end of the path
+	lies map[string]func(obj)           // by the end of the path
+	cuts map[string]func([]byte) []byte // the same, for the bytes of the answer
 }
 
 type call struct {
+	at    time.Time
 	path  string
 	query url.Values
 	body  obj
 }
 
 func newProxy(target string) *proxy {
-	p := &proxy{target: target, lies: map[string]func(obj){}}
+	p := &proxy{target: target, lies: map[string]func(obj){}, cuts: map[string]func([]byte) []byte{}}
 	p.Server = httptest.NewServer(p)
 	return p
 }
@@ -40,6 +43,14 @@ func (p *proxy) lie(end string, change func(obj)) {
 	p.lock.Lock()
 	defer p.lock.Unlock()
 	p.lies[end] = change
+}
+
+// cut changes the bytes of such an answer. For no bytes, the connection ends
+// with no answer, after the homeserver has done its work.
+func (p *proxy) cut(end string, change func([]byte) []byte) {
+	p.lock.Lock()
+	defer p.lock.Unlock()
+	p.cuts[end] = change
 }
 
 // calls returns the requests whose path has this part.
@@ -64,14 +75,20 @@ func (p *proxy) query(part, name string) (list []string) {
 
 func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	in, _ := io.ReadAll(r.Body)
-	c := call{path: r.URL.Path, query: r.URL.Query()}
+	c := call{at: time.Now(), path: r.URL.Path, query: r.URL.Query()}
 	_ = json.Unmarshal(in, &c.body)
 	var change func(obj)
+	var cut func([]byte) []byte
 	p.lock.Lock()
 	p.seen = append(p.seen, c)
 	for end, f := range p.lies {
 		if strings.HasSuffix(r.URL.Path, end) {
 			change = f
+		}
+	}
+	for end, f := range p.cuts {
+		if strings.HasSuffix(r.URL.Path, end) {
+			cut = f
 		}
 	}
 	p.lock.Unlock()
@@ -96,6 +113,11 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if json.Unmarshal(out, &o) == nil {
 			change(o)
 			out, _ = json.Marshal(o)
+		}
+	}
+	if cut != nil {
+		if out = cut(out); len(out) == 0 {
+			panic(http.ErrAbortHandler)
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")

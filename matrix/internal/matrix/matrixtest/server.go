@@ -94,6 +94,13 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "sendToDevice":
 		s.toDevice(d, p[1], sub(body, "messages"))
 		out = obj{}
+	case "logout":
+		delete(s.devices, token)
+		u := s.users[d.user]
+		delete(u.keys, d.id)
+		s.pos++
+		u.changed = s.pos
+		out = obj{}
 	case "createRoom":
 		out = s.create(d, body)
 	case "rooms":

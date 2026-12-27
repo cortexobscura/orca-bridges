@@ -48,12 +48,20 @@ func Proofs(e Env) []Proof {
 		{Name: "1 a homeserver that shows another key pairs nothing", Run: e.falseServer},
 		{Name: "1 an owner with no signed device does not pair", Run: e.noSignedDevice},
 		{Name: "2 the gate", Run: e.gate},
+		{Name: "2 what is not a new text", Run: e.notText},
+		{Name: "2 a device that the owner removed", Run: e.removed},
 		{Name: "2 a forged sender", Run: e.forged},
 		{Name: "2 forwarded keys", Run: e.forwarded},
 		{Name: "3 one signature chain for each device, also after a reset", Run: e.chain},
 		{Name: "3 a homeserver that does not tell of a new signature", Run: e.forgetful},
+		{Name: "3 two new devices, and a question that fails", Run: e.twoDevices},
+		{Name: "3 a device that nobody signed writes all the time", Run: e.flood},
+		{Name: "4 each pairing starts a new key", Run: e.newKey},
 		{Name: "4 who gets the keys of the bot", Run: e.keys},
 		{Name: "5 a failed write saves nothing", Run: e.failedWrites},
+		{Name: "5 setup goes on when an answer is lost", Run: e.lostAnswer},
+		{Name: "5 answers with holes, and a gap", Run: e.holes},
+		{Name: "5 a broken olm session is mended", Run: e.mended},
 		{Name: "5 a new start goes on from the last token", Run: e.goesOn},
 		{Name: "3 a new folder of the bot makes a new identity", Run: e.newFolder},
 		{Name: "5 the password login, and setup two times", Run: e.logIn},
@@ -888,18 +896,30 @@ func (b *bot) count(ctx context.Context, from string, args ...any) (n int, err e
 // failedWrites lets sqlite refuse each write of a key message, which the
 // library only logs. The batch must leave nothing behind.
 func (e Env) failedWrites(ctx context.Context) error {
+	trigger := func(at string) (string, string) {
+		return "CREATE TRIGGER forced BEFORE " + at + " BEGIN SELECT RAISE(ABORT, 'forced'); END", "DROP TRIGGER forced"
+	}
 	for _, at := range []string{
 		"INSERT ON crypto_olm_message_hash", "INSERT ON crypto_olm_session",
 		"UPDATE ON crypto_account", "INSERT ON crypto_megolm_inbound_session",
 	} {
-		if err := named(at, e.failedWrite(ctx, at)); err != nil {
+		damage, repair := trigger(at)
+		if err := named(at, e.failedQuery(ctx, damage, repair, "forced", true)); err != nil {
 			return err
 		}
 	}
-	return nil
+	// the library uses a query for one row for these two, and hides the error
+	// from its own logger. the first is after the commit of the keys.
+	damage, repair := trigger("INSERT ON crypto_message_index")
+	if err := named("the message index", e.failedQuery(ctx, damage, repair, "forced", false)); err != nil {
+		return err
+	}
+	const table = "ALTER TABLE crypto_megolm_inbound_session RENAME TO away"
+	const back = "ALTER TABLE away RENAME TO crypto_megolm_inbound_session"
+	return named("a read", e.failedQuery(ctx, table, back, "no such table", true))
 }
 
-func (e Env) failedWrite(ctx context.Context, at string) error {
+func (e Env) failedQuery(ctx context.Context, damage, repair, want string, inKeys bool) error {
 	owner, b, err := e.couple(ctx, e.URL)
 	if err != nil {
 		return err
@@ -912,23 +932,26 @@ func (e Env) failedWrite(ctx context.Context, at string) error {
 	if err != nil {
 		return err
 	}
-	if err = b.sql(ctx, "CREATE TRIGGER forced BEFORE "+at+" BEGIN SELECT RAISE(ABORT, 'forced'); END"); err != nil {
+	if err = b.sql(ctx, damage); err != nil {
 		return err
 	}
 	took := false
 	take := func(matrix.Batch) error { took = true; return nil }
 	for try := range 2 {
 		err = b.Next(ctx, 5*time.Second, take)
-		if !errors.Is(err, matrix.ErrStore) || (try == 0 && !strings.Contains(err.Error(), "forced")) || took {
+		if !errors.Is(err, matrix.ErrStore) || (try == 0 && !strings.Contains(err.Error(), want)) || took {
 			return fmt.Errorf("try %d: took a batch: %v, error: %w", try, took, orNil(err))
 		}
 		// the client stays broken, also when the disk is well again.
-		if err = b.sql(ctx, "DROP TRIGGER IF EXISTS forced"); err != nil {
+		if try > 0 {
+			break
+		}
+		if err = b.sql(ctx, repair); err != nil {
 			return err
 		}
 	}
 	for _, table := range []string{"crypto_olm_message_hash", "crypto_olm_session WHERE last_decrypted > created_at", "crypto_megolm_inbound_session"} {
-		if n, err := b.count(ctx, table); err != nil || n != 0 {
+		if n, err := b.count(ctx, table); err != nil || (n != 0 && inKeys) {
 			return fmt.Errorf("%d rows are left in %s: %w", n, table, orNil(err))
 		}
 	}
@@ -989,6 +1012,15 @@ func (e Env) logIn(ctx context.Context) error {
 	}
 	if key == "" || b.MasterKey() != key {
 		return errors.New("a second setup made another key")
+	}
+	if err = os.Chmod(dir, 0o750); err != nil { // #nosec G302 -- the test needs an open folder
+		return err
+	}
+	if other, err := matrix.Open(ctx, dir, matrix.Options{Owner: owner.UserID.String()}); err == nil || !strings.Contains(err.Error(), "chmod 700") {
+		if other != nil {
+			other.Close()
+		}
+		return fmt.Errorf("a folder that others can open: %w", orNil(err))
 	}
 	for _, name := range []string{"login.json", "crypto.db", "crypto.db-wal", "matrix.lock"} {
 		if info, err := os.Stat(filepath.Join(dir, name)); err != nil || info.Mode().Perm() != 0o600 {
