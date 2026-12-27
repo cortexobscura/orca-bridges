@@ -1,0 +1,239 @@
+package matrix
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+)
+
+// askAgain is the time between two questions for the owner's devices that an
+// event of an unknown device starts.
+const askAgain = 30 * time.Second
+
+// Batch is what one answer of the homeserver has for the bridge.
+type Batch struct {
+	Messages []Message // passed the gate, in the order of the room
+	Refused  []Refusal // did not
+	Invites  []Invite
+	// Gap says that the homeserver left out older events of the paired room.
+	Gap bool
+}
+
+// Invite asks the bot into a room. The homeserver could have made it up.
+type Invite struct{ Room, From string }
+
+// Next waits for the next batch, and calls take with it. The order of the saves
+// makes sure that nothing is lost when the process ends at any moment:
+//
+//  1. the keys that came, all of the batch in one transaction
+//  2. what take saves
+//  3. the token, after which the homeserver forgets the keys of the batch
+//
+// So the same batch can come again, and take must know a message that it has
+// seen. After an error, no token is saved. After ErrStore, the Client is done.
+func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) error) error {
+	if err := c.check(); err != nil {
+		return err
+	}
+	if c.mach.GetAccount() == nil || !c.mach.GetAccount().Shared {
+		return errors.New("the bot has no keys yet: run setup")
+	}
+	resp, err := c.http.SyncRequest(ctx, int(wait.Milliseconds()), c.store.SyncToken, "", false, "")
+	if err != nil {
+		return fmt.Errorf("sync: %w", err)
+	}
+	if slices.Contains(resp.DeviceLists.Changed, c.owner) {
+		if err = c.fetchOwner(ctx); err != nil {
+			return err
+		}
+	}
+	if err = c.saveKeys(ctx, resp); err != nil {
+		return err
+	}
+	c.step("commit")
+	c.mendWedged(ctx)
+	if err = c.refill(ctx, resp.DeviceOTKCount.SignedCurve25519); err != nil {
+		return err
+	}
+	c.step("refill")
+
+	batch, err := c.read(ctx, resp)
+	if err != nil {
+		return err
+	}
+	if err = take(batch); err != nil {
+		return err
+	}
+	if err = c.store.PutNextBatch(ctx, resp.NextBatch); err != nil {
+		return errors.Join(c.check(), err)
+	}
+	c.step("token")
+	c.mach.MarkOlmHashSavePoint(ctx)
+	return c.check()
+}
+
+// fetchOwner asks for the devices and the cross-signing keys of the owner. The
+// library does this too, but it only logs when it fails.
+func (c *Client) fetchOwner(ctx context.Context) error {
+	got, err := c.mach.FetchKeys(ctx, []id.UserID{c.owner}, true)
+	if err != nil {
+		return fmt.Errorf("ask for the keys of the owner: %w", err)
+	}
+	if _, found := got[c.owner]; !found {
+		return errors.New("ask for the keys of the owner: the homeserver did not answer for the owner")
+	}
+	if c.pairing != nil {
+		// a device that was signed just now gets no key of an old session.
+		if err = c.store.RemoveOutboundGroupSession(ctx, id.RoomID(c.pairing.Room)); err != nil {
+			return errors.Join(c.check(), err)
+		}
+	}
+	return c.check()
+}
+
+// saveKeys lets the library work on the messages to this device, in one
+// transaction: it saves that it knows a message before it saves the key in it.
+//
+// It makes no request here, see guard. Only encrypted messages get in, so no request for a
+// key or a secret is answered, and the goroutine for that is never started.
+func (c *Client) saveKeys(ctx context.Context, resp *mautrix.RespSync) error {
+	err := c.db.DoTxn(ctx, nil, func(ctx context.Context) error {
+		c.saving.Store(true)
+		defer c.saving.Store(false)
+		for _, room := range resp.Rooms.Join {
+			if room.StateAfter != nil {
+				return errors.New("sync: state_after was not asked for")
+			}
+		}
+		for roomID, room := range resp.Rooms.Join {
+			for _, list := range [][]*event.Event{room.State.Events, room.Timeline.Events} {
+				for _, evt := range list {
+					if evt == nil || evt.StateKey == nil {
+						continue
+					}
+					evt.RoomID, evt.Type.Class = roomID, event.StateEventType
+					if evt.Content.ParseRaw(evt.Type) == nil {
+						mautrix.UpdateStateStore(ctx, c.state, evt)
+					}
+				}
+			}
+		}
+		for _, evt := range resp.ToDevice.Events {
+			if evt == nil || evt.Type.Type != event.ToDeviceEncrypted.Type {
+				continue
+			}
+			evt.Type.Class = event.ToDeviceEventType
+			if evt.Content.ParseRaw(evt.Type) == nil {
+				c.mach.HandleToDeviceEvent(ctx, evt)
+			}
+		}
+		return c.store.failure()
+	})
+	if err != nil {
+		c.store.note(err)
+	}
+	return c.check()
+}
+
+type wedged struct {
+	user id.UserID
+	key  id.SenderKey
+}
+
+// noteWedged is called inside of the transaction.
+func (c *Client) noteWedged(_ context.Context, user id.UserID, key id.SenderKey) {
+	c.wedgedLock.Lock()
+	defer c.wedgedLock.Unlock()
+	if user == c.owner && len(c.wedged) < 20 {
+		c.wedged = append(c.wedged, wedged{user, key})
+	}
+}
+
+// mendWedged starts a new olm session with a device of the owner whose messages
+// cannot be read. It makes a request, so it runs after the transaction.
+func (c *Client) mendWedged(ctx context.Context) {
+	c.wedgedLock.Lock()
+	list := c.wedged
+	c.wedged = nil
+	c.wedgedLock.Unlock()
+	for _, w := range list {
+		c.mach.UnwedgeDevice(ctx, w.user, w.key)
+	}
+}
+
+// refill gives the homeserver new one-time keys. It is outside of the
+// transaction: to forget a key that the homeserver has would be worse.
+func (c *Client) refill(ctx context.Context, left int) error {
+	if left >= 50 {
+		return nil
+	}
+	if err := c.mach.ShareKeys(ctx, left); err != nil {
+		return errors.Join(c.check(), fmt.Errorf("upload one-time keys: %w", err))
+	}
+	return c.check()
+}
+
+func (c *Client) read(ctx context.Context, resp *mautrix.RespSync) (b Batch, err error) {
+	for roomID, room := range resp.Rooms.Invite {
+		for _, evt := range room.State.Events {
+			if evt != nil && evt.Type.Type == event.StateMember.Type && evt.GetStateKey() == c.http.UserID.String() {
+				b.Invites = append(b.Invites, Invite{roomID.String(), evt.Sender.String()})
+			}
+		}
+	}
+	for roomID, room := range resp.Rooms.Join {
+		if c.pairing != nil && roomID.String() == c.pairing.Room {
+			b.Gap = room.Timeline.Limited
+		}
+		for _, evt := range room.Timeline.Events {
+			if evt == nil || evt.StateKey != nil || evt.Sender == c.http.UserID {
+				continue
+			}
+			evt.RoomID = roomID
+			m, reason, err := c.gate(ctx, evt)
+			if err == nil && (reason == UnknownDevice || reason == NotSigned) && time.Since(c.asked) > askAgain {
+				// the homeserver may have said nothing about a new device.
+				c.asked = time.Now()
+				if err = c.fetchOwner(ctx); err == nil {
+					m, reason, err = c.gate(ctx, evt)
+				}
+			}
+			if err != nil {
+				return b, err
+			}
+			if reason != "" {
+				b.Refused = append(b.Refused, Refusal{evt.ID.String(), reason})
+			} else {
+				b.Messages = append(b.Messages, m)
+			}
+			c.step("read")
+		}
+	}
+	return b, c.check()
+}
+
+// Read asks for one event again, and puts it through the gate. It is for a
+// message whose key was not there yet.
+func (c *Client) Read(ctx context.Context, event string) (Message, Reason, error) {
+	if err := c.check(); err != nil {
+		return Message{}, "", err
+	}
+	if c.pairing == nil {
+		return Message{}, NotPaired, nil
+	}
+	evt, err := c.http.GetEvent(ctx, id.RoomID(c.pairing.Room), id.EventID(event))
+	if err != nil {
+		return Message{}, "", fmt.Errorf("ask for an event: %w", err)
+	}
+	if evt.ID.String() != event {
+		return Message{}, "", errors.New("ask for an event: the homeserver sent another one")
+	}
+	evt.RoomID = id.RoomID(c.pairing.Room) // the encryption has the room too
+	return c.gate(ctx, evt)
+}
