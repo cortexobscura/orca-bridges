@@ -11,10 +11,11 @@ build:
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/kali
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/kali
 
-# the tests of a package need some seconds. a hang must fail early, with the
-# stacks that go prints at its own limit and not at the limit of the ci job.
+# the tests of the bridge need up to two minutes in ci. a hang must fail early,
+# with the stacks that go prints at its own limit and not at the limit of the ci
+# job.
 test:
-	go test -race -timeout 2m ./...
+	go test -race -timeout 3m ./...
 
 lint:
 	test -z "$$(gofmt -l cmd internal)"

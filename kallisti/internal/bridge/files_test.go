@@ -353,11 +353,12 @@ func TestFileURL(t *testing.T) {
 // A question of an outage must fit in one mail of orca, which is almost 1 MiB.
 func TestFilesOfTheLargestOutage(t *testing.T) {
 	name := strings.Repeat("🐈", 200)
+	one := file{Name: fileName(name), URL: fileURL("https://chat.example.org", "/files/0a/"+url.PathEscape(name)+"?ex=1&sig=a")}
 	var missed []question
 	for i := range 50 {
 		q := question{Message: int64(i + 1), User: owner, Text: strings.Repeat("🐈", 2000)}
 		for range maxFiles {
-			q.Files = append(q.Files, file{Name: fileName(name), URL: fileURL("https://chat.example.org", "/files/0a/"+url.PathEscape(name)+"?ex=1&sig=a")})
+			q.Files = append(q.Files, one)
 		}
 		missed = append(missed, q)
 	}
