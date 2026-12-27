@@ -41,10 +41,9 @@ const (
 const (
 	received = "👀"
 	// A nonce protects a post for 24 hours after the server stored it.
-	postAge = 23 * time.Hour
-	// Late answers are accepted for one day.
-	lateAge   = 24 * time.Hour
-	maxLate   = 20
+	postAge   = 23 * time.Hour
+	lateAge   = mailbox.LateAge
+	maxLate   = mailbox.MaxLate
 	maxOutbox = 64
 	// A question that waits in the queue for longer is not sent.
 	queueAge     = 2 * time.Hour

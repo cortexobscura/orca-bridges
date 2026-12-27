@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cortexobscura/orca-bridges/core/mailbox"
 	"github.com/cortexobscura/orca-bridges/core/statefile"
 	"github.com/cortexobscura/orca-bridges/core/strict"
 )
@@ -36,21 +37,12 @@ type question struct {
 	// time of it, in milliseconds.
 	Last time.Time `json:"last,omitzero"`
 	Said int64     `json:"said,omitempty"`
-	// At is when the bridge accepted it, as wall time. Sent is when the send
-	// started, and then when orca had it. The wait for an answer stops while the
-	// computer sleeps, so Sent is no wall time.
-	At   time.Time `json:"at"`
-	Sent time.Time `json:"sent,omitzero"`
-	// ID and Chat are Orca's. Without them, the result of the send is unknown.
-	ID   string `json:"question_id,omitempty"`
-	Chat string `json:"chat_id,omitempty"`
-	// Mailbox is the terminal that sent it, so the answer goes there. Without
-	// one it is the terminal of the configuration.
-	Mailbox string `json:"mailbox,omitempty"`
-	// Ended is true after a turn of the bot that ended with no answer. The
-	// channel gets no more words of the bridge about it, but a later answer
-	// still counts.
-	Ended bool `json:"ended,omitempty"`
+	// At is when the bridge accepted it, as wall time. The wait for an answer
+	// stops while the computer sleeps, so Sent is no wall time.
+	At time.Time `json:"at"`
+	// Without a Mailbox it is the terminal of the configuration. The channel gets
+	// no more words of the bridge about a question that has Ended.
+	mailbox.Question
 	// Missed has the messages of an outage, when the question is made of them.
 	// Lost counts the ones that were dropped.
 	Missed []question `json:"missed,omitempty"`
@@ -97,8 +89,9 @@ func (q question) chat(id string) string {
 	return ""
 }
 
-// has reports whether Orca got the question with this id.
-func (q question) has(id string) bool {
+// Has reports whether Orca got the question with this id, in either attempt. It
+// takes the place of the one of mailbox.Question, which knows only the newest.
+func (q question) Has(id string) bool {
 	return slices.ContainsFunc(q.attempts(), func(a attempt) bool { return a.ID == id })
 }
 
@@ -159,13 +152,7 @@ type state struct {
 }
 
 // sent returns the questions that Orca has and that still need an answer.
-func (s *state) sent() []question {
-	var qs []question
-	if s.Open != nil && s.Open.ID != "" {
-		qs = append(qs, *s.Open)
-	}
-	return append(qs, s.Late...)
-}
+func (s *state) sent() []question { return mailbox.Sent(s.Open, s.Late) }
 
 // awaited returns the questions that an answer can still come for. This has
 // also the ones that wait for their second attempt, and the one whose second
@@ -401,32 +388,17 @@ func (s *state) unqueue(message int64) {
 	s.Queue = slices.DeleteFunc(s.Queue, func(q question) bool { return q.Message == message })
 }
 
-// find returns the question that Orca got with this id, in either attempt.
+// find returns the question that Orca got with this id, in either attempt. One in
+// the queue waits for its second.
 func (s *state) find(id string) *question {
-	if id == "" {
-		return nil
+	if q := mailbox.Find(id, s.Open, s.Late); q != nil {
+		return q
 	}
-	has := func(q question) bool { return q.has(id) }
-	if s.Open != nil && has(*s.Open) {
-		return s.Open
-	}
-	for _, qs := range [][]question{s.Late, s.Queue} {
-		if i := slices.IndexFunc(qs, has); i >= 0 {
-			return &qs[i]
-		}
-	}
-	return nil
+	return mailbox.Find(id, nil, s.Queue)
 }
 
 // settle removes a question that needs nothing more from Orca.
 func (s *state) settle(id string) {
-	if id == "" {
-		return
-	}
-	has := func(q question) bool { return q.has(id) }
-	if s.Open != nil && has(*s.Open) {
-		s.Open = nil
-	}
-	s.Late = slices.DeleteFunc(s.Late, has)
-	s.Queue = slices.DeleteFunc(s.Queue, has)
+	mailbox.Settle(id, &s.Open, &s.Late)
+	s.Queue = slices.DeleteFunc(s.Queue, func(q question) bool { return q.Has(id) })
 }
