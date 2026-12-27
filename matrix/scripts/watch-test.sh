@@ -33,12 +33,26 @@ image=$(grep -m 1 -E "^$name@sha256:[0-9a-f]{64}\$" "$work/log") || broken 'the 
 
 live() { timeout 400 "$work/probe" live "$@" > "$work/log" 2>&1; }
 
-# failures prints what the log has without the proofs that passed.
-failures() { { grep -v '^ok ' "$1" || true; } | "$work/clean" clean; }
+# failures prints what the log has without the proofs that passed. the failed
+# proofs come first, because the text has a limit.
+failures() {
+  {
+    grep -a '^FAIL ' "$1" || true
+    grep -a -v -e '^ok ' -e '^FAIL ' "$1" || true
+  } | "$work/clean" clean
+}
 
 verdict=green
-if live -image "$image" || { cp "$work/log" "$work/first"; live -image "$image"; }; then
+if live -image "$image"; then
   failures "$work/log" > "$work/report"
+elif cp "$work/log" "$work/first"; live -image "$image"; then
+  echo '::warning::the proofs failed one time with the newest image, and passed after that. the report has the failure'
+  {
+    echo 'first time, failed:'
+    failures "$work/first"
+    echo 'second time, passed:'
+    failures "$work/log"
+  } > "$work/report"
 else
   cp "$work/log" "$work/second"
   # two failures. the pinned image shows whether the test itself still works.
