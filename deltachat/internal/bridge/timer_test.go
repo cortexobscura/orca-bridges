@@ -65,7 +65,7 @@ func TestNoTimerDuringTheSend(t *testing.T) {
 // ends while it waits, the owner did not delete it, and the bot gets it.
 func TestTimerThatStartsTooSoon(t *testing.T) {
 	t.Parallel()
-	for name, deleted := range map[string]bool{"expired": false, "deleted": true} {
+	for name, deleted := range map[string]bool{"expired": false, "deleted": true, "deleted, and the time of the timer is over": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			talk(t, func(t *testing.T, x *fixture) {
@@ -84,6 +84,9 @@ func TestTimerThatStartsTooSoon(t *testing.T) {
 					}
 					if deleted {
 						x.change(func(d *database) { d.erase(id) })
+						if name != "deleted" {
+							nap(20 * time.Minute)
+						}
 					} else {
 						nap(10 * time.Minute)
 						equal(t, "the message is there", x.has(id), false)

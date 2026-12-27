@@ -261,6 +261,13 @@ func (b *Bridge) looked(f found, own []uint32) error {
 			delete(b.inbox.since, id)
 		}
 	}
+	// One that waits and is gone while its timer still ran was deleted too. After
+	// the end of the timer nobody could tell the two apart.
+	for i := range s.Queue {
+		if m := &s.Queue[i]; m.Expires > now.Unix() && !slices.Contains(f.ids, m.ID) {
+			m.Expires, changed = 0, true
+		}
+	}
 	if f.slow {
 		// The look ended early, so it does not know all that is not handled.
 		for _, id := range f.ids {

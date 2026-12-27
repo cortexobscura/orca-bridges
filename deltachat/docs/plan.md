@@ -231,7 +231,12 @@ The owner decided on 2026-12-27: a message that is edited while it waits is drop
 
 Core starts the timer of a message that came in only when it is noticed or seen. **[read: receive_imf.rs:1848, ephemeral.rs:297]** So a look calls `marknoticed_chat` at its end, when it found nothing new, nothing waits for the bot, and no question is on its way to Orca. This also starts the timers of the messages from before. It sends no read receipt. **[read: chat.rs:2996]**
 
-A message that waits has no timer, so its end cannot look like a delete by the owner. One case is left: a message that comes between the list and the call. Its `state` is not 10 then. For such a one the bridge saves the end of the timer (`expires` in the queue). When it is gone after that time, the bot still gets it, and when it is gone before, the owner deleted it.
+A message that waits has no timer, so its end cannot look like a delete by the owner. One case is left: a message that comes between the list and the call. Its `state` is not 10 then. For such a one the bridge saves the end of the timer (`expires` in the queue). When it is gone after that time, the bot still gets it, and when it is gone before, the owner deleted it. Each look at the chat notes a delete before the end, so a question that goes much later knows it too.
+
+**Known limits,** all for a message that came in this short moment:
+
+- The owner deletes it, and no look runs between the delete and the end of the timer, because the bridge is down, the machine sleeps, or less than 30 seconds are left. Then it counts as expired, and the bot gets it.
+- The bridge stops before the next look, for longer than the timer. Then the message is gone before the bridge ever saw it, and nobody hears of it.
 
 ### double answers
 
