@@ -32,8 +32,9 @@ there is no bridge yet: these commands prepare it.`
 var errNotReady = errors.New("not ready")
 
 func main() {
-	// A closed terminal ends a pairing too, and then the bot leaves the room.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	// A closed terminal and ctrl-\ end a pairing too, and then the bot leaves the
+	// room, and the terminal shows again what is typed.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
 	err := run(ctx, os.Args[1:], os.Stdout)
 	stop()
 	if err != nil {

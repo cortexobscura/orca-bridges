@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"syscall"
 	"unsafe"
 
@@ -19,20 +20,26 @@ func openTerminal() (*os.File, error) {
 	return terminal, nil
 }
 
-// wait returns the result of a read, or the end of ctx. A read of a terminal
-// cannot be interrupted, so its goroutine can stay until the program ends.
-func wait(ctx context.Context, read func() (string, error)) (string, error) {
-	type result struct {
-		text string
-		err  error
-	}
+type result struct {
+	text string
+	err  error
+}
+
+// start reads in a goroutine. A read of a terminal cannot be interrupted, so the
+// goroutine can stay until the program ends.
+func start(read func() (string, error)) <-chan result {
 	got := make(chan result, 1)
 	go func() {
 		text, err := read()
 		got <- result{text, err}
 	}()
+	return got
+}
+
+// wait returns the result of a read, or the end of ctx.
+func wait(ctx context.Context, read func() (string, error)) (string, error) {
 	select {
-	case r := <-got:
+	case r := <-start(read):
 		return r.text, r.err
 	case <-ctx.Done():
 		return "", ctx.Err()
@@ -50,6 +57,10 @@ func askPassword(ctx context.Context) (string, error) {
 
 // hidden asks for one line that the terminal does not show. What was typed before
 // the question does not count.
+//
+// After ctrl-z, the shell has the terminal and can change it. So the terminal
+// shows all again before the stop, and hides again when the program goes on. The
+// question is there again then, and what was typed before the stop is gone.
 func hidden(ctx context.Context, terminal *os.File, question string) (text string, err error) {
 	var before syscall.Termios
 	if err = settings(terminal, getSettings, &before); err != nil {
@@ -58,20 +69,54 @@ func hidden(ctx context.Context, terminal *os.File, question string) (text strin
 	quiet := before
 	quiet.Lflag &^= syscall.ECHO | syscall.ECHONL
 	quiet.Lflag |= syscall.ICANON | syscall.ISIG
-	if err = settings(terminal, setSettings, &quiet); err != nil {
-		return "", fmt.Errorf("the terminal cannot hide a password: %w", err)
+	ask := func() error {
+		if err := settings(terminal, setSettings, &quiet); err != nil {
+			return fmt.Errorf("the terminal cannot hide a password: %w", err)
+		}
+		_, err := fmt.Fprint(terminal, question)
+		return err
 	}
-	defer func() {
-		// this also drops a password that was only half typed at a ctrl-c.
-		if e := settings(terminal, setSettings, &before); err == nil && e != nil {
-			err = fmt.Errorf("the terminal still hides what you type, run stty echo: %w", e)
+	show := func() error {
+		// this also drops a password that was only half typed.
+		err := settings(terminal, setSettings, &before)
+		if err != nil {
+			err = fmt.Errorf("the terminal still hides what you type, run stty echo: %w", err)
 		}
 		_, _ = fmt.Fprintln(terminal)
+		return err
+	}
+	signals := make(chan os.Signal, 4)
+	signal.Notify(signals, syscall.SIGTSTP, syscall.SIGCONT)
+	defer signal.Stop(signals)
+	defer func() {
+		if e := show(); err == nil {
+			err = e
+		}
 	}()
-	if _, err = fmt.Fprint(terminal, question); err != nil {
+	if err = ask(); err != nil {
 		return "", err
 	}
-	return wait(ctx, func() (string, error) { return bridge.OnePassword(terminal) })
+	got := start(func() (string, error) { return bridge.OnePassword(terminal) })
+	for {
+		select {
+		case r := <-got:
+			return r.text, r.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case s := <-signals:
+			if s == syscall.SIGTSTP {
+				err = show()
+				if err == nil {
+					err = syscall.Kill(os.Getpid(), syscall.SIGSTOP)
+				}
+			} else {
+				err = ask()
+			}
+			if err != nil {
+				return "", err
+			}
+		}
+	}
 }
 
 func settings(f *os.File, what uintptr, t *syscall.Termios) error {

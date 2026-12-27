@@ -6,10 +6,8 @@ import (
 	"io"
 	"os"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
-	"time"
 )
 
 // tty makes a terminal. The first file is the side of the person.
@@ -44,29 +42,7 @@ func TestHidden(t *testing.T) {
 	const question = "password: "
 	for _, stop := range []bool{false, true} {
 		person, program := tty(t)
-		var lock sync.Mutex
-		var shown strings.Builder
-		screen := func() string { lock.Lock(); defer lock.Unlock(); return shown.String() }
-		go func() {
-			b := make([]byte, 256)
-			for {
-				n, err := person.Read(b)
-				lock.Lock()
-				shown.Write(b[:n])
-				lock.Unlock()
-				if err != nil {
-					return
-				}
-			}
-		}()
-		until := func(text string) {
-			t.Helper()
-			for end := time.Now().Add(10 * time.Second); !strings.Contains(screen(), text); time.Sleep(5 * time.Millisecond) {
-				if time.Now().After(end) {
-					t.Fatalf("the screen never had %q: %q", text, screen())
-				}
-			}
-		}
+		s := watchScreen(t, person)
 		if !echoes(t, program) {
 			t.Fatal("the terminal hides from the start, so this proves nothing")
 		}
@@ -74,19 +50,15 @@ func TestHidden(t *testing.T) {
 		if _, err := io.WriteString(person, "early\n"); err != nil {
 			t.Fatal(err)
 		}
-		until("early")
+		s.sees("early", 1)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		type result struct {
-			text string
-			err  error
-		}
 		got := make(chan result, 1)
 		go func() {
 			text, err := hidden(ctx, program, question)
 			got <- result{text, err}
 		}()
-		until(question)
+		s.sees(question, 1)
 		if echoes(t, program) {
 			t.Fatal("the terminal shows the password")
 		}
@@ -102,7 +74,7 @@ func TestHidden(t *testing.T) {
 		if !echoes(t, program) {
 			t.Error("the terminal still hides what is typed")
 		}
-		if strings.Contains(screen(), "secret") {
+		if strings.Contains(s.shown(), "secret") {
 			t.Error("the password is on the screen")
 		}
 	}
