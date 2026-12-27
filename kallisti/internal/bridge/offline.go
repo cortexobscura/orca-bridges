@@ -76,7 +76,7 @@ func (b *Bridge) hold(q question, now time.Time) error {
 		o.Told = true
 		s.enqueue(q.Message, now, b.cfg.offlineText(b.names[q.User]))
 	}
-	if do := commandOf(q.Text, b.cfg.Username); len(q.Missed) == 0 && len(q.Files) == 0 && !q.Unsure && do != cmdOther {
+	if do := b.commandIn(q); do != cmdOther {
 		b.log.Info("command of an owner while orca is offline", "message", q.Message, "user", q.User)
 		b.ownerCommand(q.Message, do, now)
 		return s.save()
@@ -89,6 +89,15 @@ func (b *Bridge) hold(q question, now time.Time) error {
 	o.trim(b.cfg.Limits, now)
 	b.log.Info("message waits for orca", "message", q.Message, "user", q.User, "waiting", len(o.Missed), "lost", o.Lost)
 	return s.save()
+}
+
+// commandIn returns the command that an owner's question is while Orca is
+// offline, or cmdOther.
+func (b *Bridge) commandIn(q question) command {
+	if len(q.Missed) > 0 || len(q.Files) > 0 || q.Unsure {
+		return cmdOther
+	}
+	return commandOf(q.Text, b.cfg.Username)
 }
 
 // trim drops the messages that are too old, and then the oldest ones that are

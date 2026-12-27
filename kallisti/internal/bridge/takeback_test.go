@@ -97,6 +97,7 @@ func TestTakenBackInTheQueue(t *testing.T) {
 				q := w.saved().Queue
 				return len(q) == 1 && len(q[0].ids()) == len(c.texts)
 			})
+			time.Sleep(b.quiet) // An edit before the end of it is a repair.
 			w.server.cutStreams()
 			c.change(w.server)
 			w.mail(answerMail(1, "done"))
@@ -261,8 +262,8 @@ func TestReread(t *testing.T) {
 		t.Fatal(err)
 	}
 	for id, want := range map[int64][2]bool{41: {false, false}, 42: {true, true}, 300: {false, true}, 449: {true, true}, 450: {true, true}, 900: {false, false}} {
-		if whole, ok := there[id]; whole != want[0] || ok != want[1] {
-			t.Errorf("message %d: got %v, %v", id, whole, ok)
+		if m, ok := there[id]; (ok && m.Edited == 0) != want[0] || ok != want[1] {
+			t.Errorf("message %d: got %+v, %v", id, m, ok)
 		}
 	}
 	// 401 to 500, 201 to 300, and the first 42.

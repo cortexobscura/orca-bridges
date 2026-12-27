@@ -619,14 +619,12 @@ func (b *Bridge) launch(ctx context.Context) error {
 			why = "no message of an owner"
 		}
 		switch {
-		case why == noText:
-			b.refuse(q.Message, now, sayEmpty)
-		case why == "" && s.Outage != nil:
+		case why == "" && s.Outage != nil && !b.endsHere(*q):
 			if err := b.hold(*q, now); err != nil {
 				return err
 			}
 			continue
-		case why == "":
+		case why == "" || why == noText:
 			b.ask(ctx, *q)
 			continue
 		}
@@ -651,6 +649,13 @@ func (b *Bridge) launch(ctx context.Context) error {
 }
 
 const noText = "no text"
+
+// endsHere reports whether the bridge itself can answer a question: an empty
+// one, or a command while Orca is offline. Such a one is read again also when
+// Orca does not run, because an edit can make it a question for the bot.
+func (b *Bridge) endsHere(q question) bool {
+	return len(q.Missed) == 0 && (q.empty() || b.commandIn(q) != cmdOther)
+}
 
 // barred returns why a question must not go to the bot, or "".
 func (b *Bridge) barred(q question) string {
@@ -790,9 +795,9 @@ func (b *Bridge) ask(ctx context.Context, q question) {
 	b.sending = true
 	b.start(func() func() error {
 		p, err := find()
-		var there map[int64]bool
+		var there map[int64]kallisti.Message
 		var unread error
-		if err == nil {
+		if err == nil || b.endsHere(q) {
 			// This is the last step before the send, because the owner can take
 			// the question back until then.
 			there, unread = b.reread(ctx, ids)
@@ -807,9 +812,19 @@ func (b *Bridge) ask(ctx context.Context, q question) {
 				return s.save() // The answer to the first attempt came.
 			}
 			if there != nil {
-				if back, err := b.takeBack(q, there); back || err != nil {
+				var back bool
+				var err error
+				if q, back, err = b.takeBack(q, there); back || err != nil {
 					return err
 				}
+			}
+			// The owner may have taken it back or repaired it, so it waits.
+			wait := func() error {
+				delay := b.backoff(b.askFails)
+				b.askFails++
+				b.askAfter = time.Now().Add(delay)
+				b.log.Warn("a question could not be read again and waits", "message", q.Message, "error", unread, "retry_in", delay)
+				return s.save()
 			}
 			keep := queueAge
 			if q.Unsure {
@@ -817,6 +832,12 @@ func (b *Bridge) ask(ctx context.Context, q question) {
 			}
 			if time.Since(q.At) > keep {
 				return b.drop(q, sayExpired)
+			}
+			if unread != nil && b.endsHere(q) {
+				return wait()
+			}
+			if s.Outage != nil {
+				return b.hold(q, time.Now())
 			}
 			if err != nil && (isOffline(err) || s.Open == nil) {
 				b.log.Error(notReady(err), "message", q.Message, "error", err)
@@ -837,15 +858,10 @@ func (b *Bridge) ask(ctx context.Context, q question) {
 				return s.save() // A clear question came, and goes first.
 			}
 			if unread != nil {
-				// The owner may have taken it back, so it waits.
-				wait := b.backoff(b.askFails)
-				b.askFails++
-				b.askAfter = time.Now().Add(wait)
-				b.log.Warn("a question could not be read again and waits", "message", q.Message, "error", unread, "retry_in", wait)
-				return s.save()
+				return wait()
 			}
 			b.askFails = 0
-			recent = slices.DeleteFunc(recent, func(m said) bool { return !there[m.id] })
+			recent = b.context(recent, there)
 			// From here until the id is saved, the result of the send is unknown.
 			open := q
 			open.Sent, open.Mailbox, open.CatchUp = time.Now(), p.mailbox, len(q.Missed) > 0

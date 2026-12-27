@@ -288,11 +288,14 @@ type lateMessage struct {
 
 // said is an earlier message of the channel, by an owner or by kali.
 type said struct {
-	id   int64
-	at   time.Time
-	From string `json:"from"`
-	User uint32 `json:"user_id,omitempty"`
-	Text string `json:"text"`
+	id int64
+	at time.Time
+	// until is the end of the quiet time of its question, as the server's time
+	// in milliseconds. It is 0 for a message that is no part of a question.
+	until int64
+	From  string `json:"from"`
+	User  uint32 `json:"user_id,omitempty"`
+	Text  string `json:"text"`
 	// Files is how many files the message had.
 	Files int `json:"files,omitempty"`
 }

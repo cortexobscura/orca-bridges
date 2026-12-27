@@ -15,8 +15,9 @@ import (
 // this owner still writes.
 func (b *Bridge) hear(m kallisti.Message, text, by string, now time.Time) error {
 	s, l, user := b.store, b.cfg.Limits, *m.AuthorID
-	files, left := b.cfg.files(m)
-	q := question{Message: m.ID, User: user, Text: text, Reply: m.Reply != nil, Files: files, FilesLeft: left, Unsure: by == byNone, At: wall(now), Last: now, Said: m.At}
+	q := b.cfg.thought(m, text, by)
+	q.At, q.Last = wall(now), now
+	files, left := q.Files, q.FilesLeft
 	var old question
 	at := -1
 	for i, o := range s.Queue {
@@ -40,7 +41,7 @@ func (b *Bridge) hear(m kallisti.Message, text, by string, now time.Time) error 
 	switch {
 	case utf8.RuneCountInString(text) > l.QuestionChars:
 		refusal = sayLong
-	case counts && (s.asked(user, now.Add(-time.Minute)) >= l.PerMinute || s.asked(user, now.Add(-time.Hour)) >= l.PerHour):
+	case counts && b.overRate(user, now):
 		refusal = sayRate
 	case clearer && s.waiting(false) >= l.Queue:
 		refusal = sayBusy
@@ -74,23 +75,40 @@ func (b *Bridge) hear(m kallisti.Message, text, by string, now time.Time) error 
 			b.heard = append(b.heard, now)
 		}
 	}
+	b.collect(q)
 	if err := s.save(); err != nil {
 		return err
 	}
 	log.Info("question accepted", "access", "allow", "by", by, "chars", chars, "files", len(files), "joined", at >= 0, "waiting", len(s.Queue))
-	if !counts {
-		return nil
+	if counts {
+		b.see(m.ID)
 	}
+	return nil
+}
+
+// thought is the question in one message that passed the gate.
+func (c Config) thought(m kallisti.Message, text, by string) question {
+	files, left := c.files(m)
+	return question{Message: m.ID, User: *m.AuthorID, Text: text, Reply: m.Reply != nil, Files: files, FilesLeft: left, Unsure: by == byNone, Said: m.At}
+}
+
+// overRate reports whether an owner has no clear question left for now.
+func (b *Bridge) overRate(user uint32, now time.Time) bool {
+	l := b.cfg.Limits
+	return b.store.asked(user, now.Add(-time.Minute)) >= l.PerMinute || b.store.asked(user, now.Add(-time.Hour)) >= l.PerHour
+}
+
+// see shows that the bridge has a clear question.
+func (b *Bridge) see(message int64) {
 	b.start(func() func() error {
-		err := b.server.React(context.Background(), b.cfg.Channel, m.ID, received)
+		err := b.server.React(context.Background(), b.cfg.Channel, message, received)
 		return func() error {
 			if err != nil {
-				b.log.Warn("reaction failed", "message", m.ID, "error", err)
+				b.log.Warn("reaction failed", "message", message, "error", err)
 			}
 			return nil
 		}
 	})
-	return nil
 }
 
 // refuse posts a refusal, one in ten seconds, so that a flood does not make
@@ -200,12 +218,18 @@ func (b *Bridge) keep(m said) {
 	if m.Text == "" && m.Files == 0 || slices.ContainsFunc(b.recent, func(o said) bool { return o.id == m.id }) {
 		return
 	}
-	if r := []rune(m.Text); len(r) > recentChars {
-		m.Text = string(r[:recentChars]) + "…"
-	}
+	m.Text = brief(m.Text)
 	b.recent = append(b.recent, m)
 	slices.SortFunc(b.recent, func(x, y said) int { return cmp.Compare(x.id, y.id) })
 	b.recent = b.recent[max(0, len(b.recent)-keepRecent):]
+}
+
+// brief cuts the text of a message for the context.
+func brief(text string) string {
+	if r := []rune(text); len(r) > recentChars {
+		return string(r[:recentChars]) + "…"
+	}
+	return text
 }
 
 // before returns the newest messages from before a question.
