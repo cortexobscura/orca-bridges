@@ -52,8 +52,16 @@ func TestMain(m *testing.M) {
 	// #nosec G304 G703 -- a folder of a test.
 	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err == nil {
-		// The kernel gives the lock one time only, as for a real bridge.
-		if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+		// The kernel gives the lock one time only, as for a real bridge. And as a
+		// real one it tries again, because a look of status has the lock for a moment.
+		for try := 1; ; try++ {
+			err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+			if !errors.Is(err, syscall.EWOULDBLOCK) || try == 4 {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if err == nil {
 			err = errors.Join(f.Truncate(0), os.WriteFile(f.Name(), []byte(os.Getenv("KALI_DELTA_TEST_TEXT")+strconv.Itoa(os.Getpid())), 0o600))
 		}
 	}
