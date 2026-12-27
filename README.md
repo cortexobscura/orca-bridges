@@ -7,6 +7,7 @@ bridges between chat networks and an [orca](https://github.com/stablyai/orca) bo
 | [kallisti/](kallisti/README.md) | kallisti: one channel, with roles for its users | works |
 | [deltachat/](deltachat/README.md) | delta chat: one person, in an encrypted private chat | works, new |
 | [matrix/](matrix/README.md) | matrix: one person, in an encrypted room | started: setup and pairing work, no messages to the bot yet |
+| [imessage/](imessage/README.md) | imessage: one person, through messages on a mac | started: a probe for the test by hand, no bridge yet |
 | | xmpp | planned |
 
 each bridge is a program of its own, with its own setup guide, configuration and service. a bridge does not need the other one.
