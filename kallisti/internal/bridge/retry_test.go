@@ -82,6 +82,28 @@ func TestFailedTurnIsAskedAgain(t *testing.T) {
 	}
 }
 
+// Orca continues a turn that stopped at a usage limit, so the question is not
+// asked again. The bridge to Delta Chat takes such a turn as failed.
+func TestUsageLimitIsNoFailure(t *testing.T) {
+	t.Parallel()
+	w := natural(t, "silent")
+	w.set(func(o *orcaWorld) { o.State = "working" })
+	w.begin(w.bridge(false))
+	w.server.say(message(11, owner, "@kali what broke?"))
+	w.asked(1)
+	m := noticeMail(1)
+	m.Body = "Kali's turn failed: a limit. Your question hasn't been handled yet; Kali continues on its own when the limit resets, so don't redo it."
+	w.mail(m)
+	w.logs(1, "orca says that a turn ended with no answer")
+	if log := w.log.String(); !strings.Contains(log, "failed=false") {
+		t.Errorf("log:\n%s", log)
+	}
+	w.stays(1)
+	w.mail(answerMail(1, "the disk"))
+	w.expect("the disk")
+	w.stays(1, "the disk")
+}
+
 func TestSecondTurnFailsToo(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {

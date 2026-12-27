@@ -268,15 +268,24 @@ func NoticeFor(m Message, question, chat string) bool {
 		noticeOf(m) == question && (m.From == session+chat || strings.HasPrefix(m.From, "run:"))
 }
 
-// failedTurn is how Orca 1.4.323 words a notice about a turn that failed, with
-// or without a reason. A turn that failed at a usage limit and that Orca
-// continues by itself has another end, and does not count.
-var failedTurn = regexp.MustCompile(`(?s)'s turn failed(?: with an error\.|: .*) It ended without answering your question\b`)
+// These are the words of Orca 1.4.323 in a notice about a turn that failed, with
+// or without a reason. A turn that stopped at a usage limit, and that Orca
+// continues by itself, has the same start and another end.
+var (
+	failedForGood = regexp.MustCompile(`(?s)'s turn failed(?: with an error\.|: .*) It ended without answering your question\b`)
+	// The name of the bot comes before it.
+	failedStart = regexp.MustCompile(`^[^\n]*'s turn failed(?: with an error\.|: )`)
+)
 
-// TurnFailed reports whether a notice says that the turn failed, and did not
-// only end. Nothing but the text of the notice has this. A notice that Orca
-// cleared has an answer, so it never counts.
-func TurnFailed(m Message) bool { return noticeOf(m) != "" && failedTurn.MatchString(m.Body) }
+// TurnFailed reports whether a notice says that the turn failed for good, and
+// did not only end. A turn that stopped at a usage limit does not count. Nothing
+// but the text of the notice has this. A notice that Orca cleared has an answer,
+// so it never counts.
+func TurnFailed(m Message) bool { return noticeOf(m) != "" && failedForGood.MatchString(m.Body) }
+
+// TurnFailedOrPaused is TurnFailed that is also true for a turn that stopped at
+// a usage limit. It looks only at how the text of the notice starts.
+func TurnFailedOrPaused(m Message) bool { return noticeOf(m) != "" && failedStart.MatchString(m.Body) }
 
 const noReply = "NO_REPLY"
 

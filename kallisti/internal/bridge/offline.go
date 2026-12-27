@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cortexobscura/orca-bridges/kallisti/internal/orca"
+	"github.com/cortexobscura/orca-bridges/core/orca"
 )
 
 const (
