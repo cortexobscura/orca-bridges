@@ -253,7 +253,9 @@ func echoRound(ctx context.Context, c *matrix.Client, dir string, s *saved, out 
 		say("the room is not only for the owner and the bot, so the bot is quiet")
 	}
 	for !quiet && len(s.Outbox) > 0 {
-		if _, err := c.Send(ctx, s.Outbox[0].Transaction, s.Outbox[0].Text); err != nil {
+		if _, err := c.Send(ctx, s.Outbox[0].Transaction, s.Outbox[0].Text); errors.Is(err, matrix.ErrNoneNamed) {
+			break // the answer waits. Next asks again
+		} else if err != nil {
 			return err
 		}
 		s.Outbox = s.Outbox[1:]

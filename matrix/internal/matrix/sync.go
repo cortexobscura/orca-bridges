@@ -65,7 +65,11 @@ func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) 
 	}
 	dropEmpty(resp)
 	fresh := false // the devices of the owner are newer than the batch
-	if slices.Contains(resp.DeviceLists.Changed, c.owner) {
+	none, err := c.store.noDevice(ctx, c.owner)
+	if err != nil {
+		return errors.Join(c.check(), err)
+	}
+	if none || slices.Contains(resp.DeviceLists.Changed, c.owner) {
 		if err = c.fetchOwner(ctx); err != nil {
 			return err
 		}
@@ -112,9 +116,13 @@ func (c *Client) fetchOwner(ctx context.Context) error {
 	if err = c.check(); err != nil {
 		return err
 	}
-	// the store saved nothing then, see PutDevices.
-	if len(got[c.owner]) == 0 {
-		return errors.New("ask for the keys of the owner: the homeserver named no device of the owner")
+	// the store saved no devices then, see PutDevices.
+	none := len(got[c.owner]) == 0
+	if err = c.store.setNoDevice(ctx, c.owner, none); err != nil {
+		return errors.Join(c.check(), err)
+	}
+	if none {
+		return fmt.Errorf("ask for the keys of the owner: %w", ErrNoneNamed)
 	}
 	return nil
 }

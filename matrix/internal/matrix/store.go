@@ -144,6 +144,25 @@ func (s *store) IsKeySignedBy(ctx context.Context, user id.UserID, key id.Ed2551
 	return s.SQLCryptoStore.IsKeySignedBy(ctx, user, key, by, byKey)
 }
 
+// While the owner has no device, nobody can say who comes back first. So the
+// store remembers that the last answer named none, also over a new start, and
+// Send refuses until an answer names one.
+const noDeviceTable = `CREATE TABLE IF NOT EXISTS orca_no_device (user_id TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID`
+
+func (s *store) setNoDevice(ctx context.Context, user id.UserID, none bool) error {
+	query := "DELETE FROM orca_no_device WHERE user_id=$1"
+	if none {
+		query = "INSERT INTO orca_no_device VALUES ($1) ON CONFLICT DO NOTHING"
+	}
+	_, err := s.DB.Exec(ctx, query, user)
+	return err
+}
+
+func (s *store) noDevice(ctx context.Context, user id.UserID) (is bool, err error) {
+	err = s.DB.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM orca_no_device WHERE user_id=$1)", user).Scan(&is)
+	return is, err
+}
+
 func refuseKeyShare(context.Context, *id.Device, event.RequestedKeyInfo) *crypto.KeyShareRejection {
 	return &crypto.KeyShareRejectNoResponse
 }

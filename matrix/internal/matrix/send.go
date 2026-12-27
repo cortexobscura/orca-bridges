@@ -14,12 +14,15 @@ import (
 var (
 	ErrOwnerChanged = errors.New("the master key of the owner is not the paired one: pair again")
 	ErrNoDevice     = errors.New("the paired owner has no signed device")
+	ErrNoneNamed    = errors.New("the homeserver named no device of the owner")
 )
 
 // Send writes a text into the paired room, for the signed devices of the owner
 // alone, and returns the ID of the event. transaction names this text: the
 // bridge saves it before, and sends again with the same one after a crash. The
 // homeserver then gives the same event back.
+//
+// After ErrNoneNamed, only Next can make a later Send work: it asks again.
 func (c *Client) Send(ctx context.Context, transaction, text string) (string, error) {
 	if err := c.check(); err != nil {
 		return "", err
@@ -34,6 +37,12 @@ func (c *Client) Send(ctx context.Context, transaction, text string) (string, er
 		return "", err
 	} else if !same {
 		return "", ErrOwnerChanged
+	}
+	// the devices that the store still has may all be logged out.
+	if none, err := c.store.noDevice(ctx, c.owner); err != nil {
+		return "", errors.Join(c.check(), err)
+	} else if none {
+		return "", ErrNoneNamed
 	}
 	if n, err := c.signedDevices(ctx, id.TrustStateCrossSignedVerified); err != nil {
 		return "", err

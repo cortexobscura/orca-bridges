@@ -53,6 +53,7 @@ func Proofs(e Env) []Proof {
 		{Name: "2 the old keys come back under the old name", Run: func(ctx context.Context) error { return e.comesBack(ctx, true) }},
 		{Name: "2 other keys come under the old name", Run: func(ctx context.Context) error { return e.comesBack(ctx, false) }},
 		{Name: "2 devices that are missing in one answer", Run: e.missing},
+		{Name: "4 no answer while the owner has no device", Run: e.loggedOut},
 		{Name: "2 a forged sender", Run: e.forged},
 		{Name: "2 forwarded keys", Run: e.forwarded},
 		{Name: "3 one signature chain for each device, also after a reset", Run: e.chain},

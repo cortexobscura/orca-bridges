@@ -232,8 +232,10 @@ func (c *Client) openStore(ctx context.Context, path string) error {
 	if err = c.store.DB.Upgrade(ctx); err != nil {
 		return err
 	}
-	if _, err = c.db.Exec(ctx, removedTable); err != nil {
-		return err
+	for _, table := range []string{removedTable, noDeviceTable} {
+		if _, err = c.db.Exec(ctx, table); err != nil {
+			return err
+		}
 	}
 	if known, err := c.store.FindDeviceID(ctx); err != nil {
 		return err

@@ -289,3 +289,90 @@ func (e Env) missing(ctx context.Context) error {
 	}
 	return named("the phone, logged in anew", b.expect(ctx, event, passed))
 }
+
+// loggedOut lets the owner log out everywhere, on an honest homeserver. The bot
+// sends nothing until the owner has a device again, also after a restart.
+func (e Env) loggedOut(ctx context.Context) error {
+	p := newProxy(e.URL)
+	defer p.Close()
+	owner, b, err := e.couple(ctx, p.URL)
+	if err != nil {
+		return err
+	}
+	defer b.end()
+	if _, err = b.key(ctx, owner, "before"); err != nil {
+		return err
+	}
+	// a homeserver that names no device one time, while nothing has changed.
+	if err = b.quiet(ctx); err != nil {
+		return err
+	}
+	none := func(o obj) { delete(sub(o, "device_keys"), owner.UserID.String()) }
+	p.lie("/keys/query", none)
+	if _, err = b.Pair(ctx, b.room.String(), owner.master()); !errors.Is(err, matrix.ErrNoneNamed) {
+		return fmt.Errorf("a pairing with no device: %w", orNil(err))
+	}
+	if err = b.silent(ctx, p, "after one bad answer"); err != nil {
+		return err
+	}
+	p.lie("/keys/query", func(obj) {})
+	if err = b.quiet(ctx); err != nil {
+		return err
+	}
+	if _, err = b.key(ctx, owner, "between"); err != nil {
+		return named("after one bad answer", err)
+	}
+
+	if _, err = owner.Logout(ctx); err != nil {
+		return err
+	}
+	stands := func(what string) error {
+		if err := b.quiet(ctx); !errors.Is(err, matrix.ErrNoneNamed) {
+			return fmt.Errorf("%s, the bot goes on with no device: %w", what, orNil(err))
+		}
+		return b.silent(ctx, p, what)
+	}
+	if err = stands("logged out"); err != nil {
+		return err
+	}
+	b.Close()
+	if err = b.open(ctx, owner); err != nil {
+		return err
+	}
+	// an answer that waits can go out before the first sync.
+	if err = b.silent(ctx, p, "after a restart"); err != nil {
+		return err
+	}
+	// a homeserver can also leave the owner out of its answer.
+	p.lie("/keys/query", none)
+	if err = stands("left out"); err != nil {
+		return err
+	}
+	p.lie("/keys/query", func(obj) {})
+
+	fresh, err := e.another(ctx, owner)
+	if err != nil {
+		return err
+	}
+	owner.AccessToken = fresh.AccessToken // only to sign the new device
+	if err = owner.sign(ctx, fresh); err != nil {
+		return err
+	}
+	if err = b.quiet(ctx); err != nil {
+		return named("with a new device", err)
+	}
+	_, err = b.key(ctx, fresh, "again")
+	return named("with a new device", err)
+}
+
+// silent checks that Send refuses, and that nothing goes to the homeserver.
+func (b *bot) silent(ctx context.Context, p *proxy, what string) error {
+	before := len(p.calls("/send"))
+	if _, err := b.Send(ctx, "silent-"+random(), "secret"); !errors.Is(err, matrix.ErrNoneNamed) {
+		return fmt.Errorf("%s, a send with no device: %w", what, orNil(err))
+	}
+	if n := len(p.calls("/send")) - before; n != 0 {
+		return fmt.Errorf("%s, %d requests to send", what, n)
+	}
+	return nil
+}
