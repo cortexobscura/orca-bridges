@@ -5,6 +5,7 @@ check:
 	$(MAKE) -C core check
 	$(MAKE) -C kallisti check
 	$(MAKE) -C deltachat check
+	$(MAKE) -C matrix check
 
 # copies the page to dist/site.
 site:
