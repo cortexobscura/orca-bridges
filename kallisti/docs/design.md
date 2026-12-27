@@ -366,7 +366,9 @@ after a restart, `check --all` lists earlier mail, also mail that was read befor
 
 the state is saved before each outside action. a stop between "sending" and "sent" is the one point with an unknown result: the user is told, and the question is not sent again. a post is repeated with its nonce.
 
-if an answer needs longer than the limit, the user is told, the next question can go, and the late answer is still posted for one day. only the first reply to a question is posted; the instructions tell the bot to reply one time, when it is done.
+if an answer needs longer than the limit, the user is told, the next question can go, and the late answer is still posted for one day. only the first reply to a question is posted; the instructions tell the bot to reply one time, when it is done. the log has one warning for a question that gets another reply. the bridge sees that reply only when it reads mail for a later question, and it knows answered questions only since its last start.
+
+the pause between two looks for mail grows after a failure, to 15 seconds at most while orca is offline. a sent question ends the pause, so an old timer never holds its answer.
 
 later: more channels, one orca chat for each owner.
 

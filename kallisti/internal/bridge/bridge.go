@@ -92,6 +92,9 @@ type Bridge struct {
 	// unread has the questions with a lost mailbox that their chat, which does
 	// not work, no longer shows, by their Orca id. The time is of the first look.
 	unread map[string]time.Time
+	// answered has the newest questions that have their answer, to notice another
+	// reply. It is in memory only.
+	answered []answered
 	// recheck makes the next mail check read old mail too. Mail can be marked
 	// as read and lost: at a restart, after a failed check, or when an answer
 	// comes before the id of its question.
@@ -886,7 +889,7 @@ func (b *Bridge) send(q question, p place, recent []said) {
 			}
 			// The wait for an answer starts when orca has the question.
 			s.Open.ID, s.Open.Chat, s.Open.Sent = sent.ID, sent.Chat, time.Now()
-			b.recheck = true
+			b.recheck, b.checkAfter = true, time.Time{}
 			if q.Unsure {
 				// The next question does not wait for this one.
 				s.Late = append(s.Late, *s.Open)
@@ -945,6 +948,9 @@ func (b *Bridge) readMail(ctx context.Context) {
 				b.deadBox = box
 			case err != nil:
 				b.mailFailed(ctx, err)
+			case !wait && b.recheck:
+				// A question was sent during this look, and the present mailbox can
+				// have its answer. So the next look does not wait.
 			case lostErr != nil && !wait:
 				b.mailFailed(ctx, lostErr)
 			default:
@@ -983,6 +989,7 @@ func (b *Bridge) readMail(ctx context.Context) {
 				if t.q.Unsure {
 					t.text = ""
 				}
+				b.hasAnswer(t.q, "")
 				if err := b.deliver(t.q, t.text); err != nil {
 					return err
 				}
@@ -1081,6 +1088,9 @@ func (b *Bridge) mailFailed(ctx context.Context, err error) {
 		return
 	}
 	wait := b.backoff(b.checkFails)
+	if b.away {
+		wait = min(wait, maxProbeTicks*b.tick) // As the look for Orca itself.
+	}
 	b.checkFails++
 	b.checkAfter = time.Now().Add(wait)
 	b.log.Warn("mail check failed", "error", err, "retry_in", wait)
@@ -1089,8 +1099,12 @@ func (b *Bridge) mailFailed(ctx context.Context, err error) {
 // answer handles one mail. Only mail from the chat that got the question, with
 // that question's id, counts, and Orca's notice about that question.
 func (b *Bridge) answer(ctx context.Context, m orca.Message) error {
+	if b.repeated(m) {
+		return nil
+	}
 	q := b.store.find(m.ThreadID)
 	if q != nil && orca.AnswerFor(m, m.ThreadID, q.chat(m.ThreadID)) {
+		b.hasAnswer(*q, m.ID)
 		return b.deliver(*q, m.Body)
 	}
 	if q == nil || !orca.NoticeFor(m, m.ThreadID, q.chat(m.ThreadID)) {
@@ -1112,6 +1126,38 @@ func (b *Bridge) answer(ctx context.Context, m orca.Message) error {
 		b.noticed[q.ID] = &look{failed: failed}
 	}
 	return nil
+}
+
+// answered is a question that has its answer. mail is the one that had it, or ""
+// when the answer was read in the chat.
+type answered struct {
+	// q has only the ids.
+	q      question
+	mail   string
+	warned bool
+}
+
+func (b *Bridge) hasAnswer(q question, mail string) {
+	ids := question{Message: q.Message, ID: q.ID, Chat: q.Chat, Failed: q.Failed}
+	b.answered = append(b.answered[max(0, len(b.answered)-99):], answered{q: ids, mail: mail})
+}
+
+// repeated reports whether m is a reply to a question that has its answer. Only
+// the first reply is posted, so the log has one warning for each question with
+// another one. The mail of the answer itself can be read again.
+func (b *Bridge) repeated(m orca.Message) bool {
+	for i := range b.answered {
+		a := &b.answered[i]
+		if !orca.AnswerFor(m, m.ThreadID, a.q.chat(m.ThreadID)) {
+			continue
+		}
+		if m.ID != a.mail && !a.warned {
+			a.warned = true
+			b.log.Warn("another reply to an answered question is not posted", "message", a.q.Message, "question", m.ThreadID, "mail", m.ID, "chars", utf8.RuneCountInString(m.Body))
+		}
+		return true
+	}
+	return false
 }
 
 // look is the state of the looks at a chat after a notice.
@@ -1177,6 +1223,7 @@ func (b *Bridge) readChats(ctx context.Context) {
 				if reaction(t.Text) == "" && len(split(t.Text, b.cfg.Limits.AnswerChars)) == 0 {
 					return b.unanswered(*q, sayNothing)
 				}
+				b.hasAnswer(*q, "")
 				return b.deliver(*q, t.Text)
 			}
 		})
