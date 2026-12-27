@@ -181,6 +181,13 @@ func (b *Bridge) fault(err error, now time.Time) {
 	}
 }
 
+// rebundle is a question of missed messages with only some of them.
+func (q question) rebundle(missed []question) question {
+	n := bundle(missed, q.Lost, q.At)
+	n.Failed, n.Sent = q.Failed, q.Sent
+	return n
+}
+
 // bundle makes one question of the messages from an outage. The answer goes to
 // the newest one. It is clear when one of them is.
 func bundle(missed []question, lost int, at time.Time) question {

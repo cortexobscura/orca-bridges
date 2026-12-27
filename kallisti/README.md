@@ -150,7 +150,7 @@ a stop waits for a send to orca that has begun, for a minute at most.
 
 for a new version: `kali stop`, build to the same path, `kali start`. an older version cannot read a state file with the new mailbox fields or `own_messages`.
 
-to go back to a version from before `unaddressed_messages`, remove that field and the two `unaddressed_*` limits from the configuration. also remove `offline_message` and the two `offline_*` limits. the state file needs a change only when a question is in it, or `outage`: then remove `outage`, and remove `first_message_id`, `unaddressed`, `last`, `said`, `ended`, `missed`, `lost`, `catch_up`, `failed`, `files` and `files_left_out` from each entry in `queue`, `open` and `late`.
+to go back to a version from before `unaddressed_messages`, remove that field and the two `unaddressed_*` limits from the configuration. also remove `offline_message` and the two `offline_*` limits. the state file needs a change only when a question is in it, or `outage`: then remove `outage`, and remove `first_message_id`, `message_ids`, `unaddressed`, `last`, `said`, `ended`, `missed`, `lost`, `catch_up`, `failed`, `files` and `files_left_out` from each entry in `queue`, `open` and `late`.
 
 an older version also refuses `unlinked` in the state file. it is there only while an answer without its reply link waits to be posted: remove it from each entry in `outbox`.
 
@@ -285,6 +285,15 @@ each other message of an owner goes to the bot too, marked as not clearly addres
 - the offline message; see [when orca is closed](#when-orca-is-closed).
 
 this is for a clear question of an owner. a member gets one reply and no reaction.
+
+## when you delete or edit a message
+
+the bridge reads your message again just before the bot gets it. **a message that you deleted or edited until then does not go to the bot, with its text and its files,** and not as context for a later question either. this holds for each wait: behind another question, while orca is closed, before a second attempt, and over a restart.
+
+- **deleted:** no word about it. **edited:** you get "you changed or deleted a message before the bot could work on it, so i left it out. please write it again." the new text is never used. for a message with no clear address there is no word.
+- **one thought in several messages** is left out whole when one of them is deleted or edited, with the same text as a reply to a part that is still there. messages that waited for a closed orca are looked at one by one, and the others still go.
+- **an order that the bot has already cannot be taken back.** stop it in orca: a new message can wait until the bot has answered. only a second attempt after a failed turn does not happen then.
+- when the chat server does not answer, the question waits.
 
 ## when the turn of the bot fails
 

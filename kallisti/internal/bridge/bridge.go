@@ -108,6 +108,9 @@ type Bridge struct {
 	away       bool
 	probeAfter time.Time
 	probeFails int
+	// askAfter is when a question that could not be read again is next tried.
+	askAfter time.Time
+	askFails int
 	// unproven is an outage that ended for the check of the target, but whose
 	// messages are not sent yet. When Orca is offline at the send, it goes on.
 	unproven *outage
@@ -565,7 +568,7 @@ func (b *Bridge) launch(ctx context.Context) error {
 		}
 		b.post(s.Outbox[0])
 	}
-	for (s.Open == nil || s.Outage != nil || b.away) && !b.sending {
+	for (s.Open == nil || s.Outage != nil || b.away) && !b.sending && !now.Before(b.askAfter) {
 		q := b.next(now)
 		if q == nil {
 			break
@@ -576,9 +579,7 @@ func (b *Bridge) launch(ctx context.Context) error {
 		if len(q.Missed) == 0 {
 			why = b.barred(*q)
 		} else if q.Missed = slices.DeleteFunc(q.Missed, func(m question) bool { return b.barred(m) != "" }); len(q.Missed) > 0 {
-			failed, sent := q.Failed, q.Sent
-			*q = bundle(q.Missed, q.Lost, q.At)
-			q.Failed, q.Sent = failed, sent
+			*q = q.rebundle(q.Missed)
 		} else {
 			why = "no message of an owner"
 		}
@@ -739,12 +740,28 @@ func (b *Bridge) drop(q question, say string) error {
 	return b.store.save()
 }
 
-// ask checks the target and then sends a waiting question.
+// ask checks the target, reads the messages of a waiting question again, and
+// then sends it.
 func (b *Bridge) ask(ctx context.Context, q question) {
 	s, find := b.store, b.target(ctx)
+	recent := b.before(q)
+	var ids []int64
+	for _, m := range recent {
+		ids = append(ids, m.id)
+	}
+	for _, m := range q.messages() {
+		ids = append(ids, m.ids()...)
+	}
 	b.sending = true
 	b.start(func() func() error {
 		p, err := find()
+		var there map[int64]bool
+		var unread error
+		if err == nil {
+			// This is the last step before the send, because the owner can take
+			// the question back until then.
+			there, unread = b.reread(ctx, ids)
+		}
 		return func() error {
 			b.sending = false
 			b.moved(p)
@@ -753,6 +770,11 @@ func (b *Bridge) ask(ctx context.Context, q question) {
 			}
 			if q.Failed != nil && s.find(q.key()) == nil {
 				return s.save() // The answer to the first attempt came.
+			}
+			if there != nil {
+				if back, err := b.takeBack(q, there); back || err != nil {
+					return err
+				}
 			}
 			keep := queueAge
 			if q.Unsure {
@@ -779,6 +801,16 @@ func (b *Bridge) ask(ctx context.Context, q question) {
 			if n := b.next(time.Now()); q.Unsure && n != nil && !n.Unsure {
 				return s.save() // A clear question came, and goes first.
 			}
+			if unread != nil {
+				// The owner may have taken it back, so it waits.
+				wait := b.backoff(b.askFails)
+				b.askFails++
+				b.askAfter = time.Now().Add(wait)
+				b.log.Warn("a question could not be read again and waits", "message", q.Message, "error", unread, "retry_in", wait)
+				return s.save()
+			}
+			b.askFails = 0
+			recent = slices.DeleteFunc(recent, func(m said) bool { return !there[m.id] })
 			// From here until the id is saved, the result of the send is unknown.
 			open := q
 			open.Sent, open.Mailbox, open.CatchUp = time.Now(), p.mailbox, len(q.Missed) > 0
@@ -793,15 +825,15 @@ func (b *Bridge) ask(ctx context.Context, q question) {
 			if b.deadBox == p.mailbox {
 				b.deadBox = "" // It is back.
 			}
-			b.send(q, p)
+			b.send(q, p, recent)
 			return nil
 		}
 	})
 }
 
-func (b *Bridge) send(q question, p place) {
+func (b *Bridge) send(q question, p place, recent []said) {
 	b.sending = true
-	body := questionBody(b.cfg.Channel, q, b.before(q)...)
+	body := questionBody(b.cfg.Channel, q, recent...)
 	if b.PostCommand != "" {
 		body = strings.Replace(body, postCommand, "`"+b.PostCommand+"`", 1)
 	}

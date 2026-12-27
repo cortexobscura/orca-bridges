@@ -244,6 +244,17 @@ seen live on 2026-12-26: orca was closed for 4 minutes, each call ended with `ru
 
 `recent_messages` has at most 10 messages from the hour before the question, each with at most 300 characters. it has messages of owners and of `kali`. it has no message of a member, because a member's text must never get to the bot, and no reply to a member, because titles of pull requests in it can be from strangers. it is in memory only; after a start the bridge reads the history of the channel anyway. a message can so be in the context of a later question, but it is a question only one time.
 
+### a message that was taken back
+
+an owner can delete or edit a message while it waits: behind an open question, in an outage of orca, before a second attempt, or while messages are joined. `ask` reads the messages of a question again as its last step before the send, together with the ones that are its context (`reread` in `takeback.go`). one that is gone or has the mark `edited` does not go to the bot, with its text and its files.
+
+- **one look and no events.** the server sends `message-deleted`, `messages-deleted` and `message-edited`, but keeps none of them, so a break of the stream or a stop of the bridge loses them. the look at the history is necessary anyway, and with it the events add nothing to the promise. the price is that the text of a deleted message stays in the state file and in memory until its question has its turn.
+- **the cost** is one read of the history for most questions. `before` with the id plus one gives the message and the 99 before it, so age does not matter. for messages that are far apart there are more reads, with a pause between them.
+- **the mark `edited` decides, and not the text.** the server sends a message again when a preview of a file is ready, and does not mark it. **[read]**, kallisti `811bcaf`, `UploadPreview` in `hub.go`.
+- **joined messages** are dropped whole, because the rest can mean something else. for this, a question keeps the ids of all its parts in `message_ids`. one that an older version joined has only the first and the last id. the messages of an outage are looked at one by one.
+- **a failed read** sends nothing: the question stays in the queue, and the look is made again with a growing delay. it ends with the usual age of the queue.
+- **the limit of this:** a change in the moment between the look and the send is not seen, and an order that orca has cannot be taken back.
+
 ### messages that the bot starts
 
 `kali post` gives a text to the running bridge, which has the lock of the state file and the token. the way is a unix socket in `<state file>.post`, a folder with mode 0700. a file in a folder would need a second way for the result. there is no network port and no new secret: a program that runs as this macos user could also read the token.
@@ -315,7 +326,7 @@ the price: a person who can write as an owner's id has the reach of the bot. the
 the bridge trusts the kallisti server, and the tls connection to it, for three facts: which registered id wrote a message, which channel it is in, and the text. it cannot check them itself.
 
 - the server code lets a user edit only their own messages. **[read]** a person who runs the server, or who can change its database, can still change text, or can act on an account, for example with a password reset. such a person could then write as an allowed id.
-- the bridge never starts work from an edited message. it takes only new `message` events, one time for each message id.
+- the bridge never starts work from an edited message. it takes only new `message` events, one time for each message id, and drops one that was edited while it waited.
 - so an owner's id is not proof that the owner wrote the text. the owner accepts this for all work but deletes, credentials and changes of access.
 
 ### limits and logs

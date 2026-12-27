@@ -232,18 +232,11 @@ func TestQueuedQuestionOfAFormerOwner(t *testing.T) {
 	t.Parallel()
 	w := withMember(t, "answer")
 	path := w.recorded()
-	s, err := openStore(w.cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.Started = true
-	for i, user := range []uint32{member, stranger, owner} {
-		s.Queue = append(s.Queue, question{Message: int64(11 + i), User: user, Text: fmt.Sprint("text of ", user), At: time.Now()})
-	}
-	if err = s.save(); err != nil {
-		t.Fatal(err)
-	}
-	s.close()
+	w.seed(func(s *state) {
+		for i, user := range []uint32{member, stranger, owner} {
+			s.Queue = append(s.Queue, question{Message: int64(11 + i), User: user, Text: fmt.Sprint("text of ", user), At: time.Now()})
+		}
+	})
 	b, _ := w.memberBridge()
 	w.begin(b)
 	w.expect("answer 1")

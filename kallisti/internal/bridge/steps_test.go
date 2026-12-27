@@ -159,6 +159,24 @@ func (w *world) seed(change func(*state)) {
 	defer s.close()
 	s.Started = true
 	change(&s.state)
+	// The server has the messages too. They are so old that the bridge does not
+	// take them as new ones.
+	qs := slices.Concat(s.Queue, s.Late)
+	if s.Open != nil {
+		qs = append(qs, *s.Open)
+	}
+	if s.Outage != nil {
+		qs = append(qs, s.Outage.Missed...)
+	}
+	w.server.mu.Lock()
+	defer w.server.mu.Unlock()
+	for _, q := range qs {
+		for _, m := range q.messages() {
+			for _, id := range m.ids() {
+				w.server.messages = append(w.server.messages, with(message(id, m.User, m.Text), "at", 1))
+			}
+		}
+	}
 	if err = s.save(); err != nil {
 		w.t.Fatal(err)
 	}

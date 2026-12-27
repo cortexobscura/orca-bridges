@@ -479,7 +479,7 @@ func TestOldStateFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"unaddressed", "first_message_id", "last", "said"} {
+	for _, field := range []string{"unaddressed", "first_message_id", "message_ids", "last", "said"} {
 		if strings.Contains(string(b), `"`+field+`"`) {
 			t.Errorf("the state has the new field %s", field)
 		}

@@ -260,6 +260,7 @@ func TestOldStateWithoutFiles(t *testing.T) {
 	if err := os.WriteFile(w.cfg.StateFile, []byte(old), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	w.server.say(with(message(11, owner, "@kali hello"), "at", 1)) // Too old to be a new one.
 	w.begin(w.bridge(false))
 	w.expect("answer 1")
 	if got := w.sentFiles(1); got.Text != "hello" || got.Files != nil {

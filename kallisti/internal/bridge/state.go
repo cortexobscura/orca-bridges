@@ -58,6 +58,8 @@ type question struct {
 	// Failed is the first attempt, when its turn failed. The question is then
 	// asked one more time, and never again. An answer to either one counts.
 	Failed *attempt `json:"failed,omitempty"`
+	// Parts has the id of each message of it, oldest first, when there are more.
+	Parts []int64 `json:"message_ids,omitempty"`
 }
 
 // attempt is one time that Orca got a question.

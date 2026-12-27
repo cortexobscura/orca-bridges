@@ -110,6 +110,7 @@ func (q question) empty() bool { return q.Text == "" && len(q.Files) == 0 }
 
 // join adds a later message to a question. One clear address counts for all.
 func join(old, q question) question {
+	old.Parts = append(old.ids(), q.Message)
 	old.First = cmp.Or(old.First, old.Message)
 	old.Text = strings.TrimSpace(old.Text + "\n" + q.Text)
 	old.Files, old.FilesLeft = slices.Concat(old.Files, q.Files), old.FilesLeft+q.FilesLeft

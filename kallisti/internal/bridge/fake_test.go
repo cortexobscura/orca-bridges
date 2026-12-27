@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -347,6 +348,7 @@ func (s *chatServer) serve(w http.ResponseWriter, r *http.Request) {
 				page = append(page, m)
 			}
 		}
+		slices.SortStableFunc(page, func(x, y map[string]any) int { return cmp.Compare(x["id"].(int64), y["id"].(int64)) })
 		more := len(page) > 100
 		if more {
 			page = page[len(page)-100:]
@@ -380,6 +382,7 @@ func (s *chatServer) serve(w http.ResponseWriter, r *http.Request) {
 		m := message(int64(5000+i), kali, p["text"].(string))
 		m["bot"] = true
 		if !stored {
+			s.messages = append(s.messages, m)
 			s.sendLocked("message", m)
 		}
 		w.WriteHeader(http.StatusCreated)
@@ -413,6 +416,23 @@ func (s *chatServer) say(m map[string]any) {
 	defer s.mu.Unlock()
 	s.messages = append(s.messages, m)
 	s.sendLocked("message", m)
+}
+
+// remove deletes messages, and edit changes one. The bridge hears of neither.
+func (s *chatServer) remove(ids ...int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.messages = slices.DeleteFunc(s.messages, func(m map[string]any) bool { return slices.Contains(ids, m["id"].(int64)) })
+}
+
+func (s *chatServer) edit(id int64, text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.messages {
+		if m["id"] == id {
+			m["text"], m["edited"] = text, time.Now().UnixMilli()
+		}
+	}
 }
 
 func (s *chatServer) event(event string, m map[string]any) {
