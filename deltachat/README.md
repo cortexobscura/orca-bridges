@@ -94,6 +94,7 @@ now write to the bot. it works until you press ctrl-c. nothing gets lost while i
 - the bot gets text only. a picture, a file or a voice message is left out, and the bot is told so. for a call you get "I can read text only".
 - a text that you forward goes to the bot as information, not as an order. your reactions too: the bot sees them with your next message, and they start nothing. one that you take back before is forgotten.
 - after 10 minutes with no answer you get a note. the answer still comes when the bot has it within a day.
+- when orca says that the turn of the bot failed, you are told so, and you do not get the half text that it left. an answer that still comes within a day is sent to you. kali-delta does not ask again by itself, because the bot may have done a part of the work.
 - when orca does not run, you are told one time, and your messages wait. a message that waited for more than a day is not used, and you are told to send it again.
 - you can order all work from the chat. the bot is told to ask for your confirmation in orca before it deletes something, or changes credentials or access. this is a rule in words: kali-delta cannot enforce it.
 - secrets with a known form, such as tokens, private keys and invite links, are taken out of an answer. this helps against accidents only.

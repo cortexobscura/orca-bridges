@@ -635,6 +635,118 @@ func TestNotice(t *testing.T) {
 	}
 }
 
+// What a failed turn left in the chat is no answer, whatever state Orca gives.
+func TestFailedTurn(t *testing.T) {
+	t.Parallel()
+	const half = "Let me look at the logs first."
+	for name, turn := range map[string]orca.Turn{
+		"no state":                  {Found: true, Text: half},
+		"done":                      {Found: true, Done: true, Text: half},
+		"no text":                   {Found: true},
+		"the question is not there": {},
+	} {
+		for _, end := range []string{"goes on", "restarts", "loses the mailbox"} {
+			t.Run(name+", "+end, func(t *testing.T) {
+				t.Parallel()
+				talk(t, func(t *testing.T, x *fixture) {
+					x.orca.reply = nil
+					var q asked
+					x.ok(t, func() {
+						x.says("hello")
+						nap(2 * time.Minute)
+						q = x.orca.questions[0]
+						x.orca.change(func() { x.orca.turns[q.id] = turn })
+						x.orca.post(q, orca.Message{ID: "msg_n", From: "orca_session_id:" + q.chat, ThreadID: q.id,
+							Body: "Kali's turn failed with an error. It ended without answering your question.", Payload: `{"botRequestNotice":"` + q.id + `"}`})
+						nap(2 * time.Second)
+						if end == "loses the mailbox" {
+							x.orca.change(func() { clear(x.orca.open) })
+						}
+						if end != "restarts" { // else the stop comes between the notice and the word
+							nap(time.Minute)
+							equal(t, "the phone", x.phone(), []string{sayFailed})
+						}
+					})
+					x.ok(t, func() {
+						nap(2 * time.Minute)
+						equal(t, "the phone", x.phone(), []string{sayFailed})
+						x.orca.answer(q, "real")
+						nap(5 * time.Minute)
+					})
+					want := []string{sayFailed, "real"}
+					if end == "loses the mailbox" {
+						want = want[:1] // no mail comes to a closed terminal
+					}
+					equal(t, "the phone at the end", x.phone(), want)
+				})
+			})
+		}
+	}
+}
+
+// The mailbox and the state of the chat are away. That can be a restart of Orca,
+// so a short time changes nothing, and after a long one an answer still counts.
+func TestMailboxIsAway(t *testing.T) {
+	t.Parallel()
+	for _, away := range []time.Duration{6 * time.Second, 35 * time.Second, 71 * time.Second, 5 * time.Minute} {
+		t.Run(away.String(), func(t *testing.T) {
+			t.Parallel()
+			talk(t, func(t *testing.T, x *fixture) {
+				x.orca.reply = nil
+				x.ok(t, func() {
+					x.says("hello")
+					nap(2 * time.Minute)
+					q := x.orca.questions[0]
+					x.orca.change(func() {
+						x.orca.open[q.box] = false
+						x.orca.turns[q.id] = orca.Turn{Found: true, Text: "let me look"}
+					})
+					nap(away)
+					x.orca.change(func() {
+						x.orca.open[q.box] = true
+						delete(x.orca.turns, q.id)
+					})
+					nap(10 * time.Second)
+					x.orca.answer(q, "real")
+					nap(2 * time.Minute)
+				})
+				want := []string{"real"}
+				if away > faultWait {
+					want = []string{sayLost, "real"}
+				}
+				equal(t, "the phone", x.phone(), want)
+			})
+		})
+	}
+}
+
+// After the word about a failed turn, the mailbox is lost and the chat gets a good
+// end. The text is not sent, and the log says so.
+func TestLateAnswerOnlyInTheChat(t *testing.T) {
+	t.Parallel()
+	talk(t, func(t *testing.T, x *fixture) {
+		x.orca.reply = nil
+		x.ok(t, func() {
+			x.says("hello")
+			nap(2 * time.Minute)
+			q := x.orca.questions[0]
+			x.orca.change(func() { x.orca.turns[q.id] = orca.Turn{Found: true} })
+			x.orca.post(q, orca.Message{ID: "msg_n", From: "orca_session_id:" + q.chat, ThreadID: q.id,
+				Body: "Kali's turn failed: a limit. Your question hasn't been handled yet.", Payload: `{"botRequestNotice":"` + q.id + `"}`})
+			nap(time.Minute)
+			x.orca.change(func() {
+				clear(x.orca.open)
+				x.orca.turns[q.id] = orca.Turn{Found: true, Done: true, Text: "private text"}
+			})
+			nap(5 * time.Minute)
+		})
+		equal(t, "the phone", x.phone(), []string{sayFailed})
+		if log := x.log.String(); strings.Count(log, "only in the chat") != 1 || strings.Contains(log, "private text") || len(x.saved(t).Late) != 0 {
+			t.Errorf("the log is %s", log)
+		}
+	})
+}
+
 // The mailbox was closed while the bot worked, so no mail can come.
 func TestMailboxIsGone(t *testing.T) {
 	t.Parallel()

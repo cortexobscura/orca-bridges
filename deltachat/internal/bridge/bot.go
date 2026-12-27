@@ -21,6 +21,7 @@ const (
 	sayUnknown = "I do not know if the bot got your message, and I will not send it again. If no answer comes, please ask again."
 	sayWaiting = "No answer yet. I will send it to you when it comes."
 	sayNothing = "The bot ended its turn without an answer."
+	sayFailed  = "The turn of the bot failed before it answered. If an answer still comes within a day, I will send it to you. If you do not want to wait, please ask again."
 	sayLost    = "The bot ended its turn, but I cannot read its answer from here. Please ask again."
 )
 
@@ -91,9 +92,9 @@ type bot struct {
 	deadBox string
 	// noticed has the questions with a notice of Orca, by their Orca id.
 	noticed map[string]*look
-	// unread has the questions with a lost mailbox that their chat, which does
-	// not work, no longer shows, by their Orca id. The time is of the first look.
-	unread map[string]time.Time
+	// unread has the questions with a lost mailbox whose chat does not work and
+	// shows no good end of their turn. The time is of the first look.
+	unread map[silent]time.Time
 	// reacted counts the events for the reaction on a message, by its id. Only
 	// the last one counts, and an earlier one can still read the message.
 	reacted map[uint32]int
@@ -459,11 +460,17 @@ func (b *Bridge) readMail(ctx context.Context) {
 			}
 			for _, t := range ended {
 				// An end with no text can also be a turn that just begins.
-				if b.state.find(t.q.ID) == nil || t.text == "" && now.Sub(t.q.Sent) < time.Minute {
+				q := b.state.find(t.q.ID)
+				if q == nil || t.text == "" && now.Sub(t.q.Sent) < time.Minute {
 					continue
 				}
-				if t.q.Ended {
-					// No mail can come to its mailbox any more.
+				if l := b.bot.noticed[t.q.ID]; l != nil && l.failed {
+					continue // readChats tells the owner, and the text is not an answer.
+				}
+				if q.Ended {
+					// No mail can come to its mailbox any more. The text can be
+					// the rest of the turn that failed, so it is not sent.
+					b.log.Warn("a late answer is not sent, because it is only in the chat", "message", q.Reply, "question", q.ID, "chars", utf8.RuneCountInString(t.text))
 					b.state.settle(t.q.ID)
 					if err := b.commit(); err != nil {
 						return err
@@ -479,26 +486,47 @@ func (b *Bridge) readMail(ctx context.Context) {
 	})
 }
 
-// loseAnswers closes the questions whose answer nobody can read any more: no
-// mail can come, and two looks with a pause found that the chat does not work and
-// no longer shows the question. The newest text there can belong to another one.
-func (b *Bridge) loseAnswers(ids []string, now time.Time) error {
-	maps.DeleteFunc(b.bot.unread, func(id string, _ time.Time) bool { return !slices.Contains(ids, id) })
-	for _, id := range ids {
+// silent is a question with a lost mailbox whose chat does not work. shown is
+// true when the chat has the question, and Orca does not say that its turn ended
+// well.
+type silent struct {
+	id    string
+	shown bool
+}
+
+// loseAnswers ends the wait for an answer that nobody can read: no mail can come,
+// and two looks with a pause found that the chat does not work. When the chat no
+// longer shows the question, the newest text there can belong to another one, and
+// the question is closed. When it does, the text can be the rest of a turn that
+// failed. But a mailbox and a state can also be away for a moment, while Orca
+// starts. So the pause is longer, and the question stays for a late answer.
+func (b *Bridge) loseAnswers(ids []silent, now time.Time) error {
+	maps.DeleteFunc(b.bot.unread, func(u silent, _ time.Time) bool { return !slices.Contains(ids, u) })
+	for _, u := range ids {
+		id, wait := u.id, 5*time.Second
+		if u.shown {
+			wait = faultWait
+		}
 		q := b.state.find(id)
 		// A question that was just sent can still be on its way to the chat.
-		if q == nil || now.Sub(q.Sent) < time.Minute {
+		if q == nil || now.Sub(q.Sent) < time.Minute || u.shown && q.Ended {
 			continue
 		}
-		first, seen := b.bot.unread[id]
+		first, seen := b.bot.unread[u]
 		if !seen {
-			b.bot.unread[id] = now
+			b.bot.unread[u] = now
 		}
-		if !seen || now.Sub(first) < 5*time.Second {
+		if !seen || now.Sub(first) < wait {
 			continue
 		}
-		delete(b.bot.unread, id)
+		delete(b.bot.unread, u)
 		b.log.Warn("the answer cannot be read", "message", q.Reply, "question", id)
+		if u.shown {
+			if err := b.unanswered(*q, sayLost); err != nil {
+				return err
+			}
+			continue
+		}
 		if !q.Ended {
 			b.state.enqueue(q.Reply, now, sayLost)
 		}
@@ -519,8 +547,8 @@ type turn struct {
 // readLost looks for answers to questions whose mailbox is gone. One failure
 // does not hide the other results, and one read that hangs leaves time for the
 // others. It reads each chat one time, because most questions share one. unread
-// has the ids that a chat that does not work no longer shows.
-func (b *Bridge) readLost(ctx context.Context, boxes []string, lost []question) (mail []orca.Message, ended []turn, unread []string, failed error) {
+// has the ones whose chat does not work and shows no good end of their turn.
+func (b *Bridge) readLost(ctx context.Context, boxes []string, lost []question) (mail []orca.Message, ended []turn, unread []silent, failed error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for _, box := range boxes {
@@ -554,8 +582,8 @@ func (b *Bridge) readLost(ctx context.Context, boxes []string, lost []question) 
 		switch t, read := turns[q.ID]; {
 		case t.Done:
 			ended = append(ended, turn{q, t.Text})
-		case read && !t.Found && !t.Working:
-			unread = append(unread, q.ID)
+		case read && !t.Working:
+			unread = append(unread, silent{q.ID, t.Found})
 		}
 	}
 	return mail, ended, unread, failed
@@ -588,8 +616,9 @@ func (b *Bridge) answer(m orca.Message) error {
 	// When more questions come into a running turn, that is before the bot
 	// answers, and the answer follows. So a notice never closes a question.
 	if !q.Ended && b.bot.noticed[q.ID] == nil {
-		b.log.Info("orca says that a turn ended with no answer", "message", q.Reply, "question", q.ID)
-		b.bot.noticed[q.ID] = &look{}
+		failed := orca.TurnFailed(m)
+		b.log.Info("orca says that a turn ended with no answer", "message", q.Reply, "question", q.ID, "failed", failed)
+		b.bot.noticed[q.ID] = &look{failed: failed}
 	}
 	return nil
 }
@@ -601,6 +630,8 @@ type look struct {
 	// idle is true when the last look found that the chat does not work.
 	idle  bool
 	fails int
+	// failed is true when the notice says that the turn failed.
+	failed bool
 }
 
 // readChats looks at the chat of each question that has a notice. The bot has
@@ -642,6 +673,10 @@ func (b *Bridge) readChats(ctx context.Context) {
 					return nil
 				}
 				delete(b.bot.noticed, id)
+				if l.failed {
+					// What the chat has is not finished, or an error of the model.
+					return b.unanswered(*q, sayFailed)
+				}
 				if !t.Found {
 					return b.unanswered(*q, sayLost)
 				}
