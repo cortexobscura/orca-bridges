@@ -372,6 +372,19 @@ the pause between two looks for mail grows after a failure, to 15 seconds at mos
 
 later: more channels, one orca chat for each owner.
 
+## setup command
+
+`kali setup` finds the ids, so that nobody types one. **[not tested]** with a real server and a real orca: the tests use a fake of each.
+
+- **its own account:** the agent api has no call for "who am i". the answer to a post has the stored message, with `author` and `authorId`. **[read]**, `agentPost` in `agent.go`. so the setup posts one fixed message, after a yes. the same post shows that the token may post in this channel, which a check of the token alone would not.
+- **the owner** is the verified registered id of the message with the code, never a name or a text. the id of the bridge's own post is the start: only later messages count.
+- **the code** has 40 random bits, ends after 10 minutes and works one time. the first message with it uses it up, also a refused one: others can read the code then. five wrong ones end the setup. any member of the channel can cause this, which costs the owner a new start and nothing else.
+- **what the code does not prove:** that the account is a person. a bot that signs in with a password has no mark. a person who runs the server can write as any id. so the terminal shows name and id, and wants a whole `yes`. what was typed before that question does not count.
+- **names are text from strangers:** the terminal gets them with no control or invisible characters, cut, and in quotation marks.
+- **the terminal is `/dev/tty`** and not stdin, so that a pipe cannot answer by accident. a program with the rights of this user can still make a terminal; it could also write the file itself.
+- **the file** is written under another name with mode 0600, gets the check of `-check-config`, and is then renamed.
+- **remote bots** in `orca bot list` have a `server` field and are left out, because `bot:<id>` does not reach them. **[read]**, orca 1.4.324.
+
 ## automatic start
 
 `kali install` makes a launchd agent of the user. the tests use a fake launchctl, a fake orca, a fake server and real child processes. **[not tested]** with the real launchd, a real login or a real orca restart.

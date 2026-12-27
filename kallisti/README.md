@@ -34,7 +34,49 @@ you need go 1.27.5, a running orca, and a kallisti account for the bridge that s
    open -e ~/.config/kali/token
    ```
 
-3. make a terminal in orca that is the bridge's mailbox. keep it open, type nothing in it, and start no agent in it:
+3. run the setup in a terminal, with orca open:
+
+   ```
+   bin/kali setup
+   ```
+
+   it writes `~/.config/kali/config.json`, or the file that you name with `-config`. you type no id:
+
+   - it asks for the address of the server and for the file with the token. `-server` and `-token-file` answer this too. it never takes the token itself.
+   - it lists the channels that the account sees, your bots and your workspaces, and you choose by number. in the workspace, the bridge later opens a terminal for the answers of the bot.
+   - **it posts one message in the channel, after your yes.** the stored message tells it the name and the id of its own account, and that the token may post there. the server has no other way to ask for this.
+   - it shows a code. post it in the channel, as the account that will be the owner, and as the whole message. then the terminal shows the name and the registered id that posted it. compare them, because the id gets full control of the bot. only a whole `yes` counts.
+   - it checks the configuration, writes it with mode 0600, and offers [the start at each login](#start-at-login). before you say yes to that, build the program at a path that stays.
+
+   | the code | |
+   |---|---|
+   | time | it ends after 10 minutes |
+   | use | it works one time. the first message with it uses it up, also when its author cannot be the owner, or when you say no |
+   | place | only the chosen channel counts, and only messages from after the start of the setup |
+   | author | only a registered id that the server verified. never a post with a token or a webhook, the account of the bridge, or an edited message. a bot that signs in with a password looks like a person: say no to it |
+   | wrong codes | the fifth one ends the setup |
+
+   when something fails or you press ctrl-c, nothing is written, and you can start again. an existing configuration is replaced only after a yes, and then all of it is new, also members and limits. stop its bridge first. one named `config.json` gets the state file `state.json` next to it, and another name such as `test.json` gets `test.state.json`.
+
+4. look without acting. this reads the channel, and checks the chat and the terminal in orca. it posts nothing, sends nothing to the bot, reads no mail and writes no state. write a message with `@kali` and see it in the log:
+
+   ```
+   bin/kali -config ~/.config/kali/config.json -dry-run
+   ```
+
+5. start it, when the setup did not. stop it with ctrl-c:
+
+   ```
+   bin/kali -config ~/.config/kali/config.json
+   ```
+
+members and the other optional fields are added in the file by hand; see [roles](#roles).
+
+### setup by hand
+
+without `kali setup`, do steps 1 and 2 above, and then:
+
+1. make a terminal in orca that is the bridge's mailbox. keep it open, type nothing in it, and start no agent in it:
 
    ```
    /Applications/Orca.app/Contents/Resources/bin/orca terminal create --worktree path:<a folder that orca has as a workspace> --title kali-bridge --keep-open --json
@@ -42,7 +84,7 @@ you need go 1.27.5, a running orca, and a kallisti account for the bridge that s
 
    keep the `handle` from the output. it starts with `term_`.
 
-4. copy the example and fill it in. `config.json` is ignored by git.
+2. copy the example and fill it in. `config.json` is ignored by git.
 
    ```
    cp config.example.json config.json
@@ -50,31 +92,31 @@ you need go 1.27.5, a running orca, and a kallisti account for the bridge that s
 
    | field | value |
    |---|---|
-   | `token_file` | the file from step 2 |
+   | `token_file` | the file with the token |
    | `username` | the chat name of the bridge's account, without `@` |
    | `channel_id` | the id of the one channel |
    | `users` | registered user ids, each with the role `owner` or `member`; see [roles](#roles). never add the id of a bot |
    | `bot_id` | the bot's id, without `bot:`. `orca bot list` prints it |
    | `chat_id` | `new`: the bridge starts its own chat and remembers it. or the id of an open chat, but not the home chat |
-   | `mailbox_terminal` | the handle from step 3. the zeros of the example are refused |
+   | `mailbox_terminal` | the handle from step 1. the zeros of the example are refused |
    | `state_file` | where the bridge keeps its state |
    | `mailbox_workspace` | optional: a folder that orca has as a workspace. with it, the bridge makes a new mailbox terminal there when the old one is gone. automatic start needs it. `mailbox_terminal` can then be empty |
 
    all paths are absolute. other optional fields are `public_repositories`, `direct_address`, `unaddressed_messages`, `offline_message`, `orca_bin` and `limits`; see below.
 
-5. check it offline. this calls neither orca nor the server:
+3. check it offline. this calls neither orca nor the server:
 
    ```
    bin/kali -config config.json -check-config
    ```
 
-6. look without acting. this reads the channel, and checks the chat and the terminal in orca. it posts nothing, sends nothing to the bot, reads no mail and writes no state. write a message with `@kali` and see it in the log:
+4. look without acting. this reads the channel, and checks the chat and the terminal in orca. it posts nothing, sends nothing to the bot, reads no mail and writes no state. write a message with `@kali` and see it in the log:
 
    ```
    bin/kali -config config.json -dry-run
    ```
 
-7. start it. stop it with ctrl-c:
+5. start it. stop it with ctrl-c:
 
    ```
    bin/kali -config config.json
@@ -212,7 +254,7 @@ messages from the time between step 3 and step 6 get an answer only when they ar
 
 **after a restart of the mac,** the bridge starts only when you log in. with filevault, someone must type the password at the mac first.
 
-**after an update of orca,** run the probe one time, in the folder of this repository. it sends one harmless message to the bot, in a new chat, and must end with `pong` as `answer_preview`. it needs a terminal of its own and not the one of the bridge, because it reads the mail of that terminal: make it as in step 3 of the [setup](#setup) with the title `kali-probe`, and close it after.
+**after an update of orca,** run the probe one time, in the folder of this repository. it sends one harmless message to the bot, in a new chat, and must end with `pong` as `answer_preview`. it needs a terminal of its own and not the one of the bridge, because it reads the mail of that terminal: make it as in step 1 of the [setup by hand](#setup-by-hand) with the title `kali-probe`, and close it after.
 
 ```
 go run ./cmd/orca-probe -bot <bot id> -terminal <handle of kali-probe> -chat new
@@ -222,7 +264,7 @@ go run ./cmd/orca-probe -bot <bot id> -terminal <handle of kali-probe> -chat new
 
 the bridge also builds and runs on linux, amd64 and arm64. it runs natively, next to the orca that it uses. the steps of the [setup](#setup) are the same, with these differences:
 
-- **the orca cli:** without `orca_bin`, the bridge takes `orca-ide` from `PATH`, and then `orca`. on linux the app installs its cli as `orca-ide`, because `orca` can be the screen reader of gnome. if that is the only one you have, set `orca_bin` to the absolute path of the cli. use the same cli in step 3.
+- **the orca cli:** without `orca_bin`, the bridge takes `orca-ide` from `PATH`, and then `orca`. on linux the app installs its cli as `orca-ide`, because `orca` can be the screen reader of gnome. if that is the only one you have, set `orca_bin` to the absolute path of the cli. use the same cli in the setup: `-orca-bin` names it.
 - **automatic start:** `kali install`, `uninstall`, `start` and `plist` need launchd and end with an error. run the bridge in the foreground with `kali -config <file>`, or under the service manager of the host, as the same user as orca. this repository has no unit file for one.
 - **`kali status`, `kali stop` and `kali post`** work. after `kali stop` the bridge ends with exit code 0; your service manager decides if it starts again.
 - **the log** goes to stderr. there is no log file, and `kali status` shows no log lines.
