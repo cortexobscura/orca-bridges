@@ -146,6 +146,7 @@ facts from the server code that shape the bridge **[read]**:
 - **a post is safe to repeat.** the same nonce, account and channel give the stored message again for 24 hours. a nonce has at most 64 bytes. save the nonce before the first attempt.
 - **limits:** 5 requests each second with bursts of 10, and 4 streams for each account. http 429 means wait, also for slow mode.
 - a keep-alive line comes each 25 seconds. no data for 60 seconds means the stream is dead: connect again, with a growing delay.
+- all calls share one http/2 connection. when it is silent for 30 seconds, the bridge sends a ping, and with no answer in 15 seconds it closes the connection. without this, each new try would use a connection whose network path died with no reset.
 - http 401, or 403 on a read, means the token ended or the account is banned: stop, and do not try again in a loop. but the server also gives a 401 when it has a database error, **[read]**, `auth/apitokens.go`, so one is no proof. the bridge tries again after 30 seconds and after 4.5 minutes more, and stops at the third refusal with no success between them. the event stream and the posts count apart, because a token that can only read gets the 403 only for a post. a start by hand stops at the first one, because a person waits for the result.
 - a message has at most 2000 characters. the server can also apply word replacements, so do not compare the stored text with the sent text.
 

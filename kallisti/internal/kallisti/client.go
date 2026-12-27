@@ -157,6 +157,9 @@ func New(server, token string) (*Client, error) {
 		MaxResponseHeaderBytes: 64 << 10,
 		IdleConnTimeout:        90 * time.Second,
 		ForceAttemptHTTP2:      true,
+		// A path can die with no reset. The end of a request does not end its
+		// connection, so without these pings each later call would use it again.
+		HTTP2: &http.HTTP2Config{SendPingTimeout: 30 * time.Second, PingTimeout: 15 * time.Second},
 	}
 	return &Client{
 		base:  strings.TrimRight(server, "/") + "/api/agent/",
