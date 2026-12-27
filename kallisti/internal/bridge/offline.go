@@ -2,7 +2,6 @@ package bridge
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -32,15 +31,9 @@ type outage struct {
 	Lost   int        `json:"lost,omitempty"`
 }
 
-// isOffline reports whether err is Orca's own word that it does not run.
-func isOffline(err error) bool {
-	var refused *orca.Error
-	return errors.As(err, &refused) && refused.Code == "runtime_unavailable"
-}
-
 // notReady is the log text for a failed check of the target.
 func notReady(err error) string {
-	if isOffline(err) {
+	if orca.NotRunning(err) {
 		return "orca is not ready"
 	}
 	return "the check of the mailbox and the chat failed"
@@ -173,7 +166,7 @@ func (b *Bridge) probe(ctx context.Context) {
 // or chat is not usable, can need the owner. The channel hears that one time in
 // an outage, and only when the fault stays. The messages still wait.
 func (b *Bridge) fault(err error, now time.Time) {
-	if isOffline(err) {
+	if orca.NotRunning(err) {
 		b.faults = nil
 		return
 	}
