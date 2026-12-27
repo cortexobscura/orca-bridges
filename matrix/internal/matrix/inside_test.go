@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/binary"
 	"errors"
 	"maps"
 	"net/http"
@@ -422,5 +423,92 @@ func TestOldStoreIsRemoved(t *testing.T) {
 				t.Errorf("the store is right %v, and %s is there: %v", keep, name, err == nil)
 			}
 		}
+	}
+}
+
+// TestReadKeysSeesEachPage damages a page that no other question looks at.
+func TestReadKeysSeesEachPage(t *testing.T) {
+	c := openTest(t, "http://127.0.0.1:1")
+	var page, size int64
+	if err := c.db.QueryRow(t.Context(), "SELECT rootpage FROM sqlite_master WHERE name='crypto_olm_message_hash'").Scan(&page); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.db.QueryRow(t.Context(), "PRAGMA page_size").Scan(&size); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if _, err := ReadKeys(t.Context(), c.dir); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(filepath.Join(c.dir, cryptoFile), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	if _, err = file.WriteAt([]byte(strings.Repeat("x", int(size))), (page-1)*size); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ReadKeys(t.Context(), c.dir); !errors.Is(err, ErrDamaged) {
+		t.Fatal("a damaged page:", err)
+	}
+}
+
+// TestCopyStoreIsOfOneMoment has a writer whose saves go to the -wal first and to
+// the database later. A copy with a database that is older than its -wal has lost
+// pages, and never was on the disk.
+func TestCopyStoreIsOfOneMoment(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, cryptoFile)
+	var files []*os.File
+	for name, size := range map[string]int{path: 1 << 20, path + "-wal": 8} {
+		if err := os.WriteFile(name, make([]byte, size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{path, path + "-wal"} {
+		file, err := os.OpenFile(name, os.O_RDWR, 0) // #nosec G304 -- a file of this test
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = file.Close() }()
+		files = append(files, file)
+	}
+	stop, ended := make(chan bool), make(chan error, 1)
+	go func() {
+		for n := uint64(1); ; n++ {
+			select {
+			case <-stop:
+				ended <- nil
+				return
+			default:
+			}
+			for _, file := range files { // the database of this round, and then the -wal
+				if _, err := file.WriteAt(binary.BigEndian.AppendUint64(nil, n), 0); err != nil {
+					ended <- err
+					return
+				}
+			}
+			if n%200 == 0 {
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+	}()
+	good := 0
+	for end := time.Now().Add(time.Second); time.Now().Before(end); {
+		got, err := copyStore(t.Context(), path)
+		if errors.Is(err, ErrChanging) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if db, wal := binary.BigEndian.Uint64(got[cryptoFile]), binary.BigEndian.Uint64(got[cryptoFile+"-wal"]); db < wal {
+			t.Fatalf("the database is of moment %d, and the -wal of moment %d", db, wal)
+		}
+		good++
+	}
+	close(stop)
+	if err := <-ended; err != nil || good == 0 {
+		t.Fatalf("%d copies, and the writer says %v", good, err)
 	}
 }

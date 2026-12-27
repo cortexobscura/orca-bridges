@@ -574,7 +574,7 @@ func (x *place) works(ctx context.Context, room id.RoomID) error {
 	if err := x.paired(ctx, room, x.owner.master()); err != nil {
 		return err
 	}
-	if err := x.status(ctx, true, "the same as at the pairing", "encrypted, with the owner and the bot alone"); err != nil {
+	if err := x.status(ctx, true, "does not count for the exit code", "the same as at the pairing", "encrypted, with the owner and the bot alone"); err != nil {
 		return err
 	}
 	texts, sealed, err := x.owner.reads(ctx, room, x.bot.UserID)
@@ -688,7 +688,7 @@ func (x *place) takeStoreOf(ctx context.Context, e Env) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(x.dir, "crypto.db"), b, 0o600)
+	return os.WriteFile(filepath.Join(x.dir, "crypto.db"), b, 0o600) // #nosec G703 -- a file of this proof
 }
 
 func (e Env) lostInPair(ctx context.Context) error {
@@ -1135,7 +1135,13 @@ func (e Env) invitedTwice(ctx context.Context) error {
 		}
 		for _, room := range invite {
 			state := sub(room.(obj), "invite_state")
-			state["events"] = append(list(state["events"]), list(state["events"])...)
+			events := list(state["events"])
+			for _, one := range events {
+				other := maps.Clone(one.(obj))
+				other["sender"] = "@stranger:example.org"
+				events = append(events, one, other)
+			}
+			state["events"] = events
 			twice++
 		}
 		if again != "" {
@@ -1143,6 +1149,32 @@ func (e Env) invitedTwice(ctx context.Context) error {
 				"state_key": x.bot.UserID, "content": obj{"membership": "invite"}}}}}
 		}
 	})
+	// two rooms at once that are not right. the bot looks at each, one time.
+	for range 2 {
+		if _, err = x.owner.CreateRoom(ctx, &mautrix.ReqCreateRoom{Preset: "trusted_private_chat", IsDirect: true, Invite: []id.UserID{x.bot.UserID}}); err != nil {
+			return err
+		}
+	}
+	first, err := x.pair(ctx, bridge.Options{})
+	if err != nil {
+		return err
+	}
+	defer first.stop()
+	if err = first.sees(waits); err != nil {
+		return err
+	}
+	for end := time.Now().Add(20 * time.Second); strings.Count(first.shown(), "the bot leaves it") < 2; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			return fmt.Errorf("the bot did not look at both rooms:\n%s", first.shown())
+		}
+	}
+	first.stop()
+	if err = first.end(); !errors.Is(err, context.Canceled) {
+		return fmt.Errorf("the first stop: %w", orNil(err))
+	}
+	if n := len(p.calls("/join")) - len(p.calls("/joined_rooms")); n != 2 {
+		return fmt.Errorf("%d joins of two rooms", n)
+	}
 	room, err := x.pairWith(ctx, x.owner.master())
 	if err != nil {
 		return err
@@ -1151,8 +1183,8 @@ func (e Env) invitedTwice(ctx context.Context) error {
 		return err
 	}
 	lock.Lock()
-	if joins != 1 || twice == 0 || len(late) > 0 {
-		err = fmt.Errorf("%d joins of a room, %d answers with two invites, %d rooms that were joined before they were noted", joins, twice, len(late))
+	if joins != 3 || twice == 0 || len(late) > 0 {
+		err = fmt.Errorf("%d joins of three rooms, %d answers with two invites, %d rooms that were joined before they were noted", joins, twice, len(late))
 	}
 	again = room.String()
 	lock.Unlock()
@@ -1535,7 +1567,7 @@ func (e Env) badStore(ctx context.Context) error {
 	if err = named("none", x.status(ctx, false, matrix.ErrLostStore.Error(), "run kali-matrix setup")); err != nil {
 		return err
 	}
-	if err = os.WriteFile(path, good, 0o600); err != nil {
+	if err = os.WriteFile(path, good, 0o600); err != nil { // #nosec G703 -- a file of this proof
 		return err
 	}
 	return named("the right one again", x.status(ctx, true))

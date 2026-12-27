@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -211,6 +212,30 @@ func TestPromptAfterStop(t *testing.T) {
 	if strings.Contains(s.shown(), w.password) || strings.Contains(s.shown(), "half") {
 		t.Errorf("the password is on the screen:\n%s", s.shown())
 	}
+}
+
+// TestStopShowsAgain has a shell that does not repair the terminal after a stop,
+// as one at a prompt does. It is there because a system can drop a ctrl-z for a
+// program that has no shell.
+func TestStopShowsAgain(t *testing.T) {
+	t.Parallel()
+	cmd := newWorld(t).command(t.Context())
+	cmd.Path, cmd.Args = "/bin/sh", []string{"sh", "-mc", `sh -c 'echo "pid=$$."; exec "$PROGRAM" setup'; true`}
+	cmd.Env = append(cmd.Env, "PROGRAM="+os.Args[0])
+	person, s := inTerminal(t, cmd)
+	s.sees(passwordQuestion, 1)
+	_, after, _ := strings.Cut(s.shown(), "pid=")
+	number, _, _ := strings.Cut(after, ".")
+	pid, err := strconv.Atoi(number)
+	if err != nil || pid <= 1 {
+		t.Fatal("the program has no pid:", s.shown())
+	}
+	defer func() { _ = syscall.Kill(pid, syscall.SIGKILL) }()
+	if echoes(t, person) {
+		t.Fatal("the terminal shows the password")
+	}
+	typed(t, person, ctrlZ)
+	eventually(t, "a terminal that shows what is typed", func() bool { return echoes(t, person) }, s.shown)
 }
 
 // TestPairEndsInOrder ends a pairing while the bot is in the room. The bot must
