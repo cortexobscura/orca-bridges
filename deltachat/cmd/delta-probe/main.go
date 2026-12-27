@@ -26,6 +26,8 @@ const usage = `usage:
       sends one message between two of these accounts, to see if the relay works
   delta-probe fetch [-dir folder]
       downloads the pinned core, if it is not there, and prints its path
+  delta-probe peer
+      prints the commands of the probe for a bridge between two bots
 
 -core is the pinned deltachat-rpc-server. without it, the probe downloads it.
 -dir is the folder for the test accounts. without it, the probe makes a new one,
@@ -45,6 +47,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "peer" {
+		return peer(ctx, args[1:])
+	}
 	commands := map[string]func(context.Context, settings) error{
 		"echo": echo, "live": live, "control": control, "fetch": fetch,
 	}
