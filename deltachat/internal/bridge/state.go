@@ -39,6 +39,8 @@ type state struct {
 	// Reactions of the owner go to the bot with the next message.
 	Reactions []ownerEmotion `json:"reactions,omitempty"`
 	Outage    *outage        `json:"outage,omitempty"`
+	// MailWarned is true when the owner knows that the mail check fails.
+	MailWarned bool `json:"mail_warned,omitempty"`
 	// Bot and Chat are where the last question went. The chat is used again as
 	// long as it is open.
 	Bot  string `json:"bot_id,omitempty"`

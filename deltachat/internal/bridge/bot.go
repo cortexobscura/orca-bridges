@@ -19,7 +19,9 @@ const (
 	sayFault   = "I cannot reach the bot. Something is wrong with the bridge or with the chat of the bot in Orca. Your messages wait. Please look at kali-delta status and its log."
 	sayRefused = "Orca did not take your message, so the bot does not have it. Please look at the log of kali-delta."
 	sayUnknown = "I do not know if the bot got your message, and I will not send it again. If no answer comes, please ask again."
-	sayWaiting = "No answer yet. I will send it to you when it comes."
+	sayMail    = "I cannot read the answers of the bot. Something is wrong with the bridge or with Orca. Please look at kali-delta status and its log."
+	sayWaiting = "No answer yet. If it comes within a day, I will send it to you."
+	sayTooLate = "No answer came within a day, and I do not wait for it any more. Please ask again."
 	sayNothing = "The bot ended its turn without an answer."
 	sayFailed  = "The turn of the bot failed before it answered. If an answer still comes within a day, I will send it to you. If you do not want to wait, please ask again."
 	sayLost    = "The bot ended its turn, but I cannot read its answer from here. Please ask again."
@@ -34,6 +36,8 @@ const (
 	// Late answers are accepted for one day.
 	lateAge = 24 * time.Hour
 	maxLate = 20
+	// So many answered questions are in memory, to notice another reply.
+	maxAnswered = 100
 	// Messages that come this close together are one thought, for longest at most.
 	quiet   = 3 * time.Second
 	longest = 15 * time.Second
@@ -79,9 +83,18 @@ type bot struct {
 	// recheck makes the next mail check read old mail too. Mail can be marked as
 	// read and lost: at a restart, after a failed check, or when an answer comes
 	// before the id of its question.
-	recheck    bool
+	recheck bool
+	// began is the start of this run, and mailRead is true after its first good
+	// mail check.
+	began      time.Time
+	mailRead   bool
 	checkAfter time.Time
 	checkFails int
+	// mailSince is the first of the failed mail checks in a row that have another
+	// cause than an Orca that does not run.
+	mailSince time.Time
+	// answered has the newest questions that have their answer.
+	answered []answered
 	// away is true when the last mail check found no Orca. Then a message looks
 	// for Orca also while a question is open.
 	away bool
@@ -435,13 +448,23 @@ func (b *Bridge) readMail(ctx context.Context) {
 				b.log.Warn("the mailbox terminal is gone", "terminal", box)
 				b.bot.deadBox = box
 			case err != nil:
-				b.mailFailed(ctx, err)
+				if err := b.mailFailed(ctx, err); err != nil {
+					return err
+				}
 			case lostErr != nil && !wait:
-				b.mailFailed(ctx, lostErr)
+				if err := b.mailFailed(ctx, lostErr); err != nil {
+					return err
+				}
 			default:
-				b.bot.checkFails, b.bot.away = 0, false
+				b.bot.checkFails, b.bot.away, b.bot.mailSince = 0, false, time.Time{}
 				if lostErr != nil {
 					b.log.Debug("a chat could not be read", "error", lostErr)
+				} else if b.bot.mailRead = true; b.state.MailWarned {
+					b.log.Info("the mail of the bot can be read again")
+					b.state.MailWarned = false
+					if err := b.commit(); err != nil {
+						return err
+					}
 				}
 				if !wait && b.state.Open != nil {
 					b.bot.checkAfter = now.Add(5 * time.Second)
@@ -477,7 +500,7 @@ func (b *Bridge) readMail(ctx context.Context) {
 					}
 					continue
 				}
-				if err := b.deliver(t.q, t.text); err != nil {
+				if err := b.deliver(t.q, t.text, ""); err != nil {
 					return err
 				}
 			}
@@ -589,16 +612,36 @@ func (b *Bridge) readLost(ctx context.Context, boxes []string, lost []question) 
 	return mail, ended, unread, failed
 }
 
-func (b *Bridge) mailFailed(ctx context.Context, err error) {
+// mailFailed plans the next mail check. When only this check fails, a question
+// still goes to the bot and its answer never comes, so the owner is told one time.
+func (b *Bridge) mailFailed(ctx context.Context, err error) error {
 	b.bot.recheck = true
 	b.bot.away = isOffline(err)
 	if ctx.Err() != nil {
-		return
+		return nil
 	}
 	wait := backoff(b.bot.checkFails)
 	b.bot.checkFails++
 	b.bot.checkAfter = b.now().Add(wait)
 	b.log.Warn("mail check failed", "error", err, "retry_in", wait)
+	s, now := &b.state, b.now()
+	if b.bot.away {
+		b.bot.mailSince = time.Time{}
+		return nil
+	}
+	if b.bot.mailSince.IsZero() {
+		b.bot.mailSince = now
+	}
+	// The owner does not wait for a question whose turn has ended.
+	waiting := slices.DeleteFunc(s.sent(), func(q question) bool { return q.Ended })
+	if s.MailWarned || len(waiting) == 0 || now.Sub(b.bot.mailSince) < faultWait {
+		return nil
+	}
+	s.MailWarned = true
+	b.log.Error("the mail of the bot cannot be read for some minutes", "error", err)
+	newest := slices.MaxFunc(waiting, func(a, b question) int { return a.Sent.Compare(b.Sent) })
+	s.enqueue(newest.Reply, now, sayMail)
+	return b.commit()
 }
 
 // answer handles one mail. Only mail from the chat that got the question, with
@@ -606,7 +649,10 @@ func (b *Bridge) mailFailed(ctx context.Context, err error) {
 func (b *Bridge) answer(m orca.Message) error {
 	q := b.state.find(m.ThreadID)
 	if q != nil && orca.AnswerFor(m, q.ID, q.Chat) {
-		return b.deliver(*q, m.Body)
+		return b.deliver(*q, m.Body, m.ID)
+	}
+	if q == nil && b.repeated(m) {
+		return nil
 	}
 	if q == nil || !orca.NoticeFor(m, q.ID, q.Chat) {
 		b.log.Debug("mail for no open question", "mail", m.ID)
@@ -621,6 +667,32 @@ func (b *Bridge) answer(m orca.Message) error {
 		b.bot.noticed[q.ID] = &look{failed: failed}
 	}
 	return nil
+}
+
+// answered is a question that has its answer. mail is the one that had it, or ""
+// when the answer was read in the chat.
+type answered struct {
+	id, chat, mail string
+	reply          uint32
+	warned         bool
+}
+
+// repeated reports whether m is a reply to a question that has its answer. Only
+// the first reply goes to the owner, so the log has one warning for each question
+// with another one. The mail of the answer itself can be read again.
+func (b *Bridge) repeated(m orca.Message) bool {
+	for i := range b.bot.answered {
+		a := &b.bot.answered[i]
+		if !orca.AnswerFor(m, a.id, a.chat) {
+			continue
+		}
+		if m.ID != a.mail && !a.warned {
+			a.warned = true
+			b.log.Warn("another reply to an answered question is not sent", "message", a.reply, "question", a.id, "mail", m.ID, "chars", utf8.RuneCountInString(m.Body))
+		}
+		return true
+	}
+	return false
 }
 
 // look is the state of the looks at a chat after a notice.
@@ -684,7 +756,7 @@ func (b *Bridge) readChats(ctx context.Context) {
 				if !isAnswer(t.Text) {
 					return b.unanswered(*q, sayNothing)
 				}
-				return b.deliver(*q, t.Text)
+				return b.deliver(*q, t.Text, "")
 			}
 		})
 	}
@@ -708,9 +780,11 @@ func isAnswer(text string) bool {
 	return reaction(text) != "" || strings.TrimSpace(text) == silentForm || len(split(text)) > 0
 }
 
-// deliver closes a question and stores its answer in one save.
-func (b *Bridge) deliver(q question, text string) error {
+// deliver closes a question and stores its answer in one save. mail is the id of
+// the mail that had it, or "".
+func (b *Bridge) deliver(q question, text, mail string) error {
 	s, now := &b.state, b.now()
+	b.bot.answered = append(b.bot.answered[max(0, len(b.bot.answered)-maxAnswered+1):], answered{id: q.ID, chat: q.Chat, mail: mail, reply: q.Reply})
 	parts := split(text)
 	if hasSecret(text) {
 		b.log.Warn("a secret was removed from an answer", "message", q.Reply, "question", q.ID)
@@ -733,19 +807,7 @@ func (b *Bridge) deliver(q question, text string) error {
 // question can go, and the wait of a message for the bot.
 func (b *Bridge) expire() error {
 	s, now := &b.state, b.now()
-	changed := false
-	if q := s.Open; q != nil && q.ID != "" && now.Sub(q.Sent) > answerWait {
-		b.log.Warn("no answer in time", "message", q.Reply, "question", q.ID)
-		s.enqueue(q.Reply, now, sayWaiting)
-		s.Late = append(s.Late, *q)
-		s.Open = nil
-		changed = true
-	}
-	n := len(s.Late)
-	s.Late = slices.DeleteFunc(s.Late, func(q question) bool { return now.Sub(q.Sent) > lateAge })
-	s.Late = slices.Delete(s.Late, 0, max(0, len(s.Late)-maxLate))
-	changed = changed || len(s.Late) != n
-
+	changed := b.expireQuestions(now)
 	var old []uint32
 	s.Queue = slices.DeleteFunc(s.Queue, func(m message) bool {
 		tooOld := now.Sub(m.Got) > messageAge
@@ -759,6 +821,48 @@ func (b *Bridge) expire() error {
 		return b.commit()
 	}
 	return nil
+}
+
+// expireQuestions reports whether it changed the state. After a start, an answer
+// can be there that came while the bridge was off. So nothing ends before the
+// first good mail check and the looks at the chats that it asks for, or before 10
+// minutes when that check keeps failing.
+func (b *Bridge) expireQuestions(now time.Time) (changed bool) {
+	if (!b.bot.mailRead || len(b.bot.noticed) > 0) && now.Sub(b.bot.began) < answerWait {
+		return false
+	}
+	s := &b.state
+	if q := s.Open; q != nil && q.ID != "" && now.Sub(q.Sent) > answerWait {
+		b.log.Warn("no answer in time", "message", q.Reply, "question", q.ID)
+		if now.Sub(q.Sent) > lateAge { // the bridge or the machine was off
+			s.enqueue(q.Reply, now, sayTooLate)
+		} else {
+			s.enqueue(q.Reply, now, sayWaiting)
+			s.Late = append(s.Late, *q)
+		}
+		s.Open = nil
+		changed = true
+	}
+	n := len(s.Late)
+	s.Late = slices.DeleteFunc(s.Late, func(q question) bool {
+		tooOld := now.Sub(q.Sent) > lateAge
+		if tooOld {
+			b.log.Info("no answer came within a day, and none is accepted any more", "message", q.Reply, "question", q.ID)
+		}
+		return tooOld
+	})
+	for len(s.Late) > maxLate {
+		b.log.Warn("too many questions wait for a late answer, so none is accepted for the oldest", "message", s.Late[0].Reply, "question", s.Late[0].ID)
+		s.Late = slices.Delete(s.Late, 0, 1)
+	}
+	changed = changed || len(s.Late) != n
+	if len(s.sent()) == 0 {
+		// Nobody reads mail now, so nothing else ends the fault.
+		b.bot.mailSince = time.Time{}
+		changed = changed || s.MailWarned
+		s.MailWarned = false
+	}
+	return changed
 }
 
 // begin brings the record of an earlier run to a safe point.

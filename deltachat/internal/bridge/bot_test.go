@@ -537,6 +537,252 @@ func TestLateAnswer(t *testing.T) {
 	})
 }
 
+// The promise of a late answer has a limit, and its end is in the log.
+func TestNoLateAnswer(t *testing.T) {
+	t.Parallel()
+	const gone = "no answer came within a day"
+	talk(t, func(t *testing.T, x *fixture) {
+		x.orca.reply = nil
+		x.ok(t, func() {
+			x.says("one")
+			nap(23 * time.Hour)
+			if strings.Contains(x.log.String(), gone) || len(x.saved(t).Late) != 1 {
+				t.Error("the question ended too early")
+			}
+			nap(2 * time.Hour)
+		})
+		equal(t, "the phone", x.phone(), []string{sayWaiting})
+		if n := strings.Count(x.log.String(), gone); n != 1 {
+			t.Errorf("the log has the end %d times", n)
+		}
+		// The bridge was off for more than a day, so there is no promise.
+		x.ok(t, func() { x.says("two"); nap(time.Minute) })
+		time.Sleep(25 * time.Hour)
+		x.ok(t, func() { nap(time.Minute) })
+		equal(t, "the phone", x.phone(), []string{sayWaiting, sayTooLate})
+		if s := x.saved(t); s.Open != nil || len(s.Late) != 0 {
+			t.Errorf("the state is %+v", s)
+		}
+	})
+}
+
+// The answer came while the bridge was off for more than a day.
+func TestAnswerWhileTheBridgeWasOff(t *testing.T) {
+	t.Parallel()
+	for _, where := range []string{"by mail", "in the chat", "nowhere"} {
+		for _, wait := range []time.Duration{time.Minute, 15 * time.Minute} { // open or late
+			t.Run(fmt.Sprint(where, wait), func(t *testing.T) {
+				t.Parallel()
+				talk(t, func(t *testing.T, x *fixture) {
+					x.orca.reply = nil
+					x.ok(t, func() { x.says("one"); nap(wait) })
+					before := x.phone()
+					q := x.orca.questions[0]
+					switch where {
+					case "by mail":
+						x.orca.answer(q, "real")
+					case "in the chat":
+						x.orca.turns[q.id] = orca.Turn{Found: true, Done: true, Text: "real"}
+						x.orca.post(q, orca.Message{ID: "msg_n", From: "orca_session_id:" + q.chat, ThreadID: q.id, Payload: `{"botRequestNotice":"` + q.id + `"}`})
+					}
+					time.Sleep(25 * time.Hour)
+					x.orca.at = func(point string) {
+						if point == "before orca All" {
+							time.Sleep(3 * time.Second)
+						}
+					}
+					x.ok(t, func() { nap(time.Minute) })
+					want := append(before, "real")
+					if where == "nowhere" {
+						want = before
+						if len(before) == 0 {
+							want = []string{sayTooLate}
+						}
+					}
+					equal(t, "the phone", x.phone(), want)
+				})
+			})
+		}
+	}
+}
+
+// A mail check that never works does not hold the end of a question.
+func TestOldQuestionAndNoMail(t *testing.T) {
+	t.Parallel()
+	talk(t, func(t *testing.T, x *fixture) {
+		x.orca.reply = nil
+		x.ok(t, func() { x.says("one"); nap(time.Minute) })
+		time.Sleep(25 * time.Hour)
+		x.orca.fail["All"] = errors.New("orca result has no messages field")
+		x.ok(t, func() {
+			nap(9 * time.Minute)
+			equal(t, "the phone", x.phone(), []string{sayMail})
+			nap(2 * time.Minute)
+			equal(t, "the phone", x.phone(), []string{sayMail, sayTooLate})
+			if s := x.saved(t); s.Open != nil || s.MailWarned {
+				t.Errorf("the state is %+v", s)
+			}
+		})
+	})
+}
+
+func TestTooManyLateQuestions(t *testing.T) {
+	t.Parallel()
+	talk(t, func(t *testing.T, x *fixture) {
+		x.edit(t, func(s *state) {
+			for n := range maxLate + 1 {
+				s.Late = append(s.Late, question{Reply: 20, Sent: time.Now(), ID: fmt.Sprint("msg_l", n), Chat: uuidOf(101)})
+			}
+		})
+		x.ok(t, func() { nap(time.Minute) })
+		if s := x.saved(t); len(s.Late) != maxLate || s.Late[0].ID != "msg_l1" || strings.Count(x.log.String(), "too many questions wait") != 1 {
+			t.Errorf("%d are left, and the log is %s", len(s.Late), x.log.String())
+		}
+	})
+}
+
+// The send works and the mail check does not.
+func TestMailCannotBeRead(t *testing.T) {
+	t.Parallel()
+	broken := errors.New("orca result has no messages field")
+	set := func(x *fixture, err error) {
+		x.orca.change(func() {
+			delete(x.orca.fail, "All")
+			delete(x.orca.fail, "Wait")
+			if err != nil {
+				x.orca.fail["All"], x.orca.fail["Wait"] = err, err
+			}
+		})
+	}
+	talk(t, func(t *testing.T, x *fixture) {
+		x.orca.reply = nil
+		x.ok(t, func() {
+			// A short fault is not told, and an Orca that does not run is no fault.
+			set(x, broken)
+			x.says("one")
+			nap(100 * time.Second)
+			set(x, offline())
+			nap(4 * time.Minute)
+			set(x, broken)
+			nap(100 * time.Second)
+			equal(t, "the phone", len(x.phone()), 0)
+			nap(2 * time.Minute)
+			equal(t, "the phone", x.phone(), []string{sayMail})
+			nap(5 * time.Minute)
+			equal(t, "the phone", x.phone(), []string{sayMail, sayWaiting})
+		})
+		// A restart and the next question do not tell it again.
+		x.ok(t, func() {
+			x.says("two")
+			nap(9 * time.Minute)
+			equal(t, "the phone", x.phone(), []string{sayMail, sayWaiting})
+			set(x, nil)
+			x.orca.answer(x.orca.questions[0], "first")
+			x.orca.answer(x.orca.questions[1], "second")
+			nap(2 * time.Minute)
+			equal(t, "the phone", x.phone(), []string{sayMail, sayWaiting, "first", "second"})
+			if x.saved(t).MailWarned {
+				t.Error("the fault did not end")
+			}
+			// The next fault is told again.
+			set(x, broken)
+			x.says("three")
+			nap(5 * time.Minute)
+			equal(t, "the phone", x.phone()[4:], []string{sayMail})
+		})
+	})
+}
+
+// Two short faults with good checks between them are no long one, also when the
+// chat of an older question cannot be read.
+func TestShortMailFaults(t *testing.T) {
+	t.Parallel()
+	broken := errors.New("orca result has no messages field")
+	talk(t, func(t *testing.T, x *fixture) {
+		x.orca.reply = nil
+		x.ok(t, func() {
+			x.says("one")
+			nap(20 * time.Minute)
+			x.orca.change(func() {
+				clear(x.orca.open)
+				x.orca.fail["Turns"] = broken
+			})
+			x.says("two")
+			nap(time.Minute)
+			for range 2 {
+				x.orca.change(func() { x.orca.fail["Wait"], x.orca.fail["All"] = broken, broken })
+				nap(70 * time.Second)
+				x.orca.change(func() { delete(x.orca.fail, "Wait"); delete(x.orca.fail, "All") })
+				nap(3 * time.Minute)
+			}
+		})
+		equal(t, "the phone", x.phone(), []string{sayWaiting})
+	})
+}
+
+// The field of the fault leaves the file with the last question.
+func TestMailFaultEndsWithTheQuestion(t *testing.T) {
+	t.Parallel()
+	talk(t, func(t *testing.T, x *fixture) {
+		x.orca.reply = nil
+		x.ok(t, func() {
+			x.says("one")
+			nap(time.Minute)
+			x.orca.change(func() {
+				x.orca.fail["All"] = errors.New("orca result has no messages field")
+				x.orca.fail["Wait"] = x.orca.fail["All"]
+			})
+			nap(time.Hour)
+			if !x.saved(t).MailWarned {
+				t.Error("there is no fault")
+			}
+			nap(24 * time.Hour)
+			if s := x.saved(t); s.MailWarned || len(s.Late) != 0 {
+				t.Errorf("the state is %+v", s)
+			}
+		})
+	})
+}
+
+func TestAnotherReply(t *testing.T) {
+	t.Parallel()
+	const warning = "another reply to an answered question"
+	for _, first := range []string{"by mail", "in the chat"} {
+		t.Run(first, func(t *testing.T) {
+			t.Parallel()
+			talk(t, func(t *testing.T, x *fixture) {
+				x.orca.reply = nil
+				x.ok(t, func() {
+					x.says("one")
+					nap(10 * time.Second)
+					q := x.orca.questions[0]
+					if first == "by mail" {
+						x.orca.answer(q, "first")
+					} else {
+						x.orca.change(func() { x.orca.turns[q.id] = orca.Turn{Found: true, Done: true, Text: "first"} })
+						x.orca.post(q, orca.Message{ID: "msg_n", From: "orca_session_id:" + q.chat, ThreadID: q.id, Payload: `{"botRequestNotice":"` + q.id + `"}`})
+					}
+					nap(time.Minute)
+					// The next question reads all old mail again.
+					x.says("two")
+					nap(time.Minute)
+					if strings.Contains(x.log.String(), warning) {
+						t.Error("the answer itself gives a warning")
+					}
+					for _, id := range []string{"msg_b", "msg_c"} {
+						x.orca.post(q, orca.Message{ID: id, From: "orca_session_id:" + q.chat, ThreadID: q.id, Body: "private second", Payload: `{"requestId":"` + q.id + `","botAnswer":{}}`})
+					}
+					nap(time.Minute)
+				})
+				equal(t, "the phone", x.phone(), []string{"first"})
+				if log := x.log.String(); strings.Count(log, warning) != 1 || strings.Contains(log, "private second") {
+					t.Errorf("the log is %s", log)
+				}
+			})
+		})
+	}
+}
+
 // A look for the mail of a late question can get the answer to a new one, whose
 // id the bridge does not know yet.
 func TestAnswerBeforeTheID(t *testing.T) {

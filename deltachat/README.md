@@ -93,7 +93,9 @@ now write to the bot. it works until you press ctrl-c. nothing gets lost while i
 - 👀 on your message means that kali-delta has it. what you write within some seconds, or while the bot works, goes to the bot as one question.
 - the bot gets text only. a picture, a file or a voice message is left out, and the bot is told so. for a call you get "I can read text only".
 - a text that you forward goes to the bot as information, not as an order. your reactions too: the bot sees them with your next message, and they start nothing. one that you take back before is forgotten.
-- after 10 minutes with no answer you get a note. the answer still comes when the bot has it within a day.
+- after 10 minutes with no answer you get a note. the answer still comes when the bot has it within a day. after that it is not used, and only the log says so.
+- only the first reply of the bot to a question comes to you. when the bridge sees another one, the log has a warning.
+- when the bridge cannot read the answers of the bot for 2 minutes while orca runs, you are told one time. when nothing waits for an answer any more and a later question meets the same fault, you are told again.
 - when orca says that the turn of the bot failed, you are told so, and you do not get the half text that it left. an answer that still comes within a day is sent to you. kali-delta does not ask again by itself, because the bot may have done a part of the work.
 - when orca does not run, you are told one time, and your messages wait. a message that waited for more than a day is not used, and you are told to send it again.
 - you can order all work from the chat. the bot is told to ask for your confirmation in orca before it deletes something, or changes credentials or access. this is a rule in words: kali-delta cannot enforce it.
@@ -170,6 +172,7 @@ the service runs as you, with launchd on macos and with systemd on linux. it sta
 - when something needs you, such as a new pairing, the service stays off. `status` shows the reason. repair it, then `start`. when core cannot read the key of the owner, or the system does not start core, this can be a short fault: the bridge tries 8 times, for 2 minutes or more, and only then stays off. another key stops it at once.
 - **the log** is `~/Library/Logs/kali-delta/kali-delta.log`, on linux `~/.local/state/kali-delta/kali-delta.log`. at 1 mib it moves to `.log.1`, and three old files stay. the report of a program crash goes to `.log.crash`.
 - **linux:** set `orca_bin` in `config.json`, because the service can have another `PATH` than your terminal. the service ends when you log out. without systemd, let the service manager of the host start `kali-delta run`.
+- **an older version:** it cannot read a state file with `mail_warned`. the bridge writes this field only while it cannot read the answers of the bot. to go back at such a time, `stop`, and remove the field from `state.json`.
 - each data folder has a service of its own. for another folder, use `-dir` on each command. its log has a number in the name.
 
 **two bridges never work with one account at the same time.** a second one in the same folder ends with an error. when you start a bridge in a terminal and the service comes on later, the service waits and takes over within 30 seconds after yours ends. a copy of the folder, such as a backup, is refused while the other one runs. this protects one user on one computer. nothing protects a second computer, see [move](#move-to-another-computer).

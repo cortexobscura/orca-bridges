@@ -196,6 +196,7 @@ func (b *Bridge) run(ctx context.Context) (err error) {
 	ticks := time.NewTicker(tick)
 	defer ticks.Stop()
 	b.lastTick = b.now()
+	b.bot.began = b.lastTick
 	if err := b.begin(); err != nil {
 		return err
 	}
@@ -356,6 +357,7 @@ func (b *Bridge) clock(ctx context.Context) {
 	b.bot.askAfter, b.bot.checkAfter = now, now
 	b.inbox.behind(now)
 	clear(b.bot.refused)
+	b.bot.mailSince = time.Time{}
 	if b.core == nil {
 		return
 	}
