@@ -1,0 +1,35 @@
+# runs the proofs of matrix/ against the pinned tuwunel, in a container that only
+# the runner can reach. it has no secret, no federation and only throwaway accounts.
+name: matrix-live
+
+on:
+  pull_request:
+    paths:
+      - 'matrix/**'
+      - 'core/**'
+      - go.mod
+      - go.sum
+      - .github/workflows/matrix-live.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: matrix-live-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    name: matrix live
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: make live
+        working-directory: matrix
