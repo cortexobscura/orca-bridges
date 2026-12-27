@@ -224,6 +224,38 @@ func TestReplaced(t *testing.T) {
 	}
 }
 
+// TestReplacedDuringALook has a sqlite3 that answers, and then the file is another
+// one.
+func TestReplacedDuringALook(t *testing.T) {
+	db, other := chatdbtest.New(t), chatdbtest.New(t)
+	r := db.Reader()
+	r.Sqlite = filepath.Join(t.TempDir(), "sqlite3")
+	script := fmt.Sprintf("#!/bin/sh\n%s \"$@\" && mv '%s' '%s'\n", chatdb.Program, other.Path, db.Path)
+	if err := os.WriteFile(r.Sqlite, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.Rows(t.Context(), 0); !errors.Is(err, chatdb.ErrReplaced) {
+		t.Errorf("got %v", err)
+	}
+}
+
+// TestCallOfSqlite looks at the arguments. -init keeps the file of the user with
+// more commands out, and no address is in the list of processes.
+func TestCallOfSqlite(t *testing.T) {
+	db := chatdbtest.New(t)
+	r, dir := db.Reader(), t.TempDir()
+	r.Sqlite = filepath.Join(dir, "sqlite3")
+	script := fmt.Sprintf("#!/bin/sh\necho \"$@\" > '%s/args'\nexec %s \"$@\"\n", dir, chatdb.Program)
+	if err := os.WriteFile(r.Sqlite, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = rows(t, r, 0)
+	b, err := os.ReadFile(filepath.Join(dir, "args"))
+	if want := "-init /dev/null -batch -bail -readonly -list " + db.Path + "\n"; err != nil || string(b) != want {
+		t.Errorf("got %q, %v", b, err)
+	}
+}
+
 // TestDeletedRows deletes the newest messages, as a person does in Messages. The
 // database is still the same one.
 func TestDeletedRows(t *testing.T) {

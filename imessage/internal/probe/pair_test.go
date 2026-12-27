@@ -2,14 +2,17 @@ package probe
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/cortexobscura/orca-bridges/imessage/internal/chatdb"
 	"github.com/cortexobscura/orca-bridges/imessage/internal/chatdb/chatdbtest"
 )
 
@@ -17,12 +20,13 @@ var codeForm = regexp.MustCompile(`(?m)^  ([A-Z2-7]{8})$`)
 
 type pairing struct {
 	Pairer
-	t    *testing.T
-	db   chatdbtest.DB
-	out  *screen
-	in   *io.PipeWriter
-	done chan error
-	code string
+	ahead *atomic.Int64 // the clock is so much ahead
+	t     *testing.T
+	db    chatdbtest.DB
+	out   *screen
+	in    *io.PipeWriter
+	done  chan error
+	code  string
 }
 
 // startPairing runs a pairing and waits for its code.
@@ -30,8 +34,10 @@ func startPairing(t *testing.T) *pairing {
 	t.Helper()
 	db, out := chatdbtest.New(t), &screen{}
 	in, w := io.Pipe()
-	p := &pairing{t: t, db: db, out: out, in: w, done: make(chan error, 1), Pairer: Pairer{Dir: filepath.Join(t.TempDir(), "bot"),
-		DB: db.Reader(), Owner: "Owner@example.org", Bot: chatdbtest.Bot, In: in, Out: out, Poll: 10 * time.Millisecond, Now: fast()}}
+	ahead, clock := &atomic.Int64{}, fast()
+	now := func() time.Time { return clock().Add(time.Duration(ahead.Load())) }
+	p := &pairing{ahead: ahead, t: t, db: db, out: out, in: w, done: make(chan error, 1), Pairer: Pairer{Dir: filepath.Join(t.TempDir(), "bot"),
+		DB: db.Reader(), Owner: "Owner@example.org", Bot: chatdbtest.Bot, In: in, Out: out, Poll: 10 * time.Millisecond, Now: now}}
 	go func() { p.done <- p.Run(t.Context()) }()
 	p.until("the code")
 	p.code = codeForm.FindStringSubmatch(out.String())[1]
@@ -71,7 +77,8 @@ func (p *pairing) unpaired() {
 func TestPair(t *testing.T) {
 	t.Parallel()
 	p := startPairing(t)
-	p.db.Add(t, msg{Text: " " + strings.ToLower(p.code) + "\n"})
+	sent := time.Now().Add(-time.Second)
+	p.db.Add(t, msg{Text: " " + strings.ToLower(p.code) + "\n", Time: sent})
 	p.until("type yes")
 	p.db.Add(t, msg{Text: "too early"})
 	p.unpaired()
@@ -84,7 +91,7 @@ func TestPair(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s.Pairing.Owner != chatdbtest.Owner || s.Pairing.Bot != chatdbtest.Bot || s.Pairing.Chat != chatdbtest.Chat ||
-		s.Pairing.Row != 3 || s.After != 3 || s.Pairing.Date == 0 || s.File == "" {
+		s.Pairing.Row != 3 || s.After != 3 || s.Pairing.Date != sent.Sub(time.Unix(978307200, 0)).Nanoseconds() || s.File == "" {
 		t.Errorf("got %+v", s)
 	}
 	b, err := os.ReadFile(statePath(p.Dir))
@@ -169,12 +176,44 @@ func TestPairTakesTenMinutes(t *testing.T) {
 	}
 }
 
+// TestPairYesIsTooLate has the code in time, and the yes after the 10 minutes.
+func TestPairYesIsTooLate(t *testing.T) {
+	t.Parallel()
+	p := startPairing(t)
+	p.db.Add(t, msg{Text: p.code})
+	p.until("type yes")
+	p.ahead.Store(int64(pairTime))
+	_, _ = io.WriteString(p.in, "yes\n")
+	if err := p.end(); err == nil || err.Error() != "not paired" {
+		t.Errorf("got %v", err)
+	}
+	p.unpaired()
+}
+
+func TestPairWithAReplacedDatabase(t *testing.T) {
+	t.Parallel()
+	p := startPairing(t)
+	other := chatdbtest.New(t)
+	other.Add(t, msg{Text: p.code})
+	if err := os.Rename(other.Path, p.db.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.end(); !errors.Is(err, chatdb.ErrReplaced) {
+		t.Errorf("got %v", err)
+	}
+	p.unpaired()
+}
+
 func TestPairNeedsTwoAddresses(t *testing.T) {
 	t.Parallel()
 	for _, c := range [][2]string{{"", chatdbtest.Bot}, {"owner", chatdbtest.Bot}, {chatdbtest.Owner, "Owner@Example.org"}, {"5550100", chatdbtest.Bot}} {
 		p := Pairer{Dir: filepath.Join(t.TempDir(), "bot"), Owner: c[0], Bot: c[1]}
-		if err := p.Run(t.Context()); err == nil {
-			t.Errorf("%q", c)
+		want := "an address is"
+		if strings.EqualFold(c[0], c[1]) {
+			want = "account of its own"
+		}
+		if err := p.Run(t.Context()); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %v", c, err)
 		}
 	}
 }

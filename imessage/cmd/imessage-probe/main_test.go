@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -218,6 +219,31 @@ func TestInstallAndUninstall(t *testing.T) {
 	}
 	if b, _ = os.ReadFile(calls); !strings.Contains(string(b), "bootstrap gui/") || !strings.Contains(string(b), "bootout gui/") {
 		t.Errorf("launchctl got:\n%s", b)
+	}
+}
+
+func TestInstallNeedsABuiltProgram(t *testing.T) {
+	calls, _ := fakeLaunchd(t)
+	inner := newService
+	newService = func(out io.Writer) (*service.Service, error) {
+		s, err := inner(out)
+		s.Bin = "/tmp/go-build123/b001/exe/imessage-probe"
+		return s, err
+	}
+	if err := run(t.Context(), []string{"install", "-dir", t.TempDir()}, nil, io.Discard); err == nil || !strings.Contains(err.Error(), "build the program first") {
+		t.Errorf("got %v", err)
+	}
+	if _, err := os.Stat(calls); err == nil {
+		t.Error("launchd was asked")
+	}
+}
+
+func TestUmask(t *testing.T) {
+	old := syscall.Umask(0)
+	defer syscall.Umask(old)
+	_ = run(t.Context(), nil, nil, io.Discard)
+	if now := syscall.Umask(0); now != 0o077 {
+		t.Errorf("others can read the files: %o", now)
 	}
 }
 
