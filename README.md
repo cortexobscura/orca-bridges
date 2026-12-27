@@ -11,9 +11,11 @@ bridges between chat networks and an [orca](https://github.com/stablyai/orca) bo
 
 each bridge is a program of its own, with its own setup guide, configuration and service. a bridge does not need the other one.
 
-the repository is one go module. only the matrix part has dependencies, everything else uses the standard library alone. [core/](core) has the code that the bridges share: the orca client, the work with launchd and systemd, the log file of a service, the state file and its lock, the filter for secrets, the strict reader of json files, the look at the mailbox terminal and the chat of the bot, and the forms of the texts to and from the bot.
+the repository is one go module. only the matrix part has dependencies, everything else uses the standard library alone. [core/](core) has the code that the bridges share: the orca client, the work with launchd and systemd, the log file of a service, the state file and its lock, the filter for secrets, the strict reader of json files, the look at the mailbox terminal and the chat of the bot, the record of the questions that were sent, and the forms of the texts to and from the bot.
 
-**next:** the matrix bridge. setup, pairing and status are there, and the full loop comes next. the shared core is done: the gates, the delivery, the pairing and the instructions stay in each bridge, because they depend on its network and its users.
+**next:** the matrix bridge. setup, pairing and status are there, and the full loop comes next. the gates, the delivery, the pairing and the instructions stay in each bridge, because they depend on its network and its users.
+
+**the record of a sent question** moved from kallisti and delta chat to `core/mailbox/question.go`: what orca knows about a question, the search for one that is open or late, and the limits for a late answer. the names in the state file did not change, so a new version reads the file of the one before, and the one before reads the file of a new one. these stay in the bridges: the second try of kallisti, its setting for the wait, which late question goes first when there are too many, and all texts.
 
 ## development
 
