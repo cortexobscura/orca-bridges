@@ -203,7 +203,7 @@ A `send_msg` that reaches its deadline can still finish later. So the bridge fir
 - **The bridge or the Mac is down.** The relay keeps messages for 30 days, says its info page. After the start, messages up to 24 hours old go to the bot as one bundle, with their times. For older ones the owner is told to send them again.
 - **Orca is down.** As in kali: the owner is told one time, the messages wait, and then they go as one bundle. When Orca runs but the mailbox or the chat does not work, the owner is told after 2 minutes. A message that waits for more than 24 hours is dropped, and the owner is told.
 - **All messages that wait go as one question**, at most 50 with 100,000 characters. So it is the same after an outage, after a restart, and when the owner writes while the bot works.
-- **The network is away.** The core waits and sends later. **[run]** When the relay answers with errors, `state` 24 comes after 10 to 32 minutes, and the rule above helps. **[read: scheduler.rs:652]**
+- **The network is away.** The core waits and sends later. **[run]** It says nothing about that, so the bridge writes one warning when a message waits in the core and the relay takes none for 10 minutes, and one line when it takes one again or none waits any more. The time with no core and a sleep do not count. `status` shows since when the oldest message for the owner waits. With no message that waits, for example when only a 👀 cannot go out, the bridge does not see it. When the relay answers with errors, `state` 24 comes after 10 to 32 minutes, and the rule above helps. **[read: scheduler.rs:652]**
 
 ### double answers
 

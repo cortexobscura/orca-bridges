@@ -100,6 +100,8 @@ now write to the bot. it works until you press ctrl-c. nothing gets lost while i
 
 to run it without a terminal, see [start at login](#start-at-login).
 
+when the relay takes no message of the bot for 10 minutes, the log has one warning, and one line when the relay takes one again or none waits any more. while nothing waits for you, a relay that is away leaves no line.
+
 the log on the screen has ids and states. it never has the text of a message, an address or a key.
 
 ## name, picture and bio
@@ -118,7 +120,7 @@ change `display_name`, `avatar` or `bio` in `config.json` and start `run` again.
 bin/kali-delta status
 ```
 
-it says if the account is there, and if the owner is paired and still has the same key. after the pairing it also says how many messages wait, and when the last one came and went. then it says if a bridge runs and who started it, if the [service](#start-at-login) is on, and shows the last lines of its log. it shows no text and no secret, and does not go online. the exit code is 1 when something is missing or no bridge runs. it also works while a bridge runs. `setup` and `pair` do not: use `kali-delta stop` first.
+it says if the account is there, and if the owner is paired and still has the same key. after the pairing it also says how many messages wait, since when the oldest one for you waits, and when the last one came and went. then it says if a bridge runs and who started it, if the [service](#start-at-login) is on, and shows the last lines of its log. it shows no text and no secret, and does not go online. the exit code is 1 when something is missing or no bridge runs. it also works while a bridge runs. `setup` and `pair` do not: use `kali-delta stop` first.
 
 each command takes `-dir <folder>` for another data folder.
 

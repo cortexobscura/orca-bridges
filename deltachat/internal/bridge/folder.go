@@ -272,7 +272,11 @@ func (f *Folder) Status(ctx context.Context, out io.Writer) (ready bool, err err
 		say("avatar", "core refused the file at the last start of run")
 	}
 	if s.Owner != nil {
-		say("waiting", "%d for the bot, %d for the owner", len(s.Queue), len(s.Outbox))
+		since := ""
+		if len(s.Outbox) > 0 {
+			since = " since " + when(s.Outbox[0].At)
+		}
+		say("waiting", "%d for the bot, %d for the owner%s", len(s.Queue), len(s.Outbox), since)
 		if s.Open != nil {
 			say("open", "the bot has a question since %s", when(s.Open.Sent))
 		}

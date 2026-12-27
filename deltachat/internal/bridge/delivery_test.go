@@ -475,6 +475,160 @@ func TestMessageThatCoreGaveUp(t *testing.T) {
 	}
 }
 
+// relayLines counts the warnings about the relay, the lines that it takes
+// messages again, and the lines that nothing waits any more.
+func (x *fixture) relayLines() (n [3]int) {
+	x.log.mu.Lock()
+	defer x.log.mu.Unlock()
+	for i, line := range []string{"the relay does not take it", "the relay takes messages again", "no message waits in core any more"} {
+		n[i] = strings.Count(x.log.String(), line)
+	}
+	return n
+}
+
+// sleeps moves the clock of a bridge forward by asleep, which the mutex of the
+// database guards.
+func (x *fixture) sleeps(asleep *time.Duration) func(*Bridge) {
+	return func(b *Bridge) {
+		now := b.now
+		b.now = func() time.Time {
+			x.db.mu.Lock()
+			defer x.db.mu.Unlock()
+			return now().Add(*asleep)
+		}
+	}
+}
+
+// Core was away and not the relay, so the log must not blame the relay.
+func TestNoWarningWhileCoreIsDown(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(t *testing.T, x *fixture) {
+		down, start := false, x.start
+		x.start = func(binary, accounts string) (Core, error) {
+			c, err := start(binary, accounts)
+			x.db.mu.Lock()
+			dead := down
+			x.db.mu.Unlock()
+			if dead {
+				c.Kill()
+			}
+			return c, err
+		}
+		x.db.relay = "away"
+		x.edit(t, func(s *state) { s.enqueue(0, time.Now(), "answer") })
+		x.ok(t, func() {
+			nap(time.Minute)
+			x.change(func(d *database) { down, d.relay = true, "" })
+			x.current().Kill()
+			nap(20 * time.Minute)
+			equal(t, "the phone", len(x.phone()), 0)
+			x.change(func(*database) { down = false })
+			nap(5 * time.Minute)
+		})
+		equal(t, "the phone", x.phone(), []string{"answer"})
+		equal(t, "the lines", x.relayLines(), [3]int{})
+	})
+}
+
+// An event wakes the bridge before the tick that finds the sleep.
+func TestNoWarningAtAnEventAfterASleep(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(t *testing.T, x *fixture) {
+		x.db.relay = "away"
+		x.edit(t, func(s *state) { s.enqueue(0, time.Now(), "answer") })
+		var asleep time.Duration
+		if err := x.running(t, x.sleeps(&asleep), func() {
+			nap(time.Minute + 100*time.Millisecond)
+			x.change(func(*database) { asleep = 8 * time.Hour })
+			x.write(deltachat.Message{Text: "hello"}, true)
+			nap(9 * time.Minute)
+			equal(t, "the queue", len(x.saved(t).Queue), 1)
+			equal(t, "the lines after the sleep", x.relayLines(), [3]int{})
+			nap(2 * time.Minute)
+			equal(t, "the lines after 11 minutes awake", x.relayLines(), [3]int{1})
+		}); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// The relay is still bad when the bridge gives up on the last message.
+func TestLineAtAGiveUp(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(t *testing.T, x *fixture) {
+		x.db.relay = "errors"
+		x.edit(t, func(s *state) { s.enqueue(0, time.Now(), "answer") })
+		x.ok(t, func() { nap(26 * time.Hour) })
+		equal(t, "given up", x.saved(t).GivenUp, 1)
+		equal(t, "the lines", x.relayLines(), [3]int{1, 0, 1})
+	})
+}
+
+// Core says nothing about a relay that is away, so the log must.
+func TestRelayThatIsAway(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(t *testing.T, x *fixture) {
+		check := func(when string, warnings, ends int) {
+			t.Helper()
+			equal(t, "the lines "+when, x.relayLines(), [3]int{warnings, min(ends, 1), max(ends-1, 0)})
+		}
+		away := func(relay string) {
+			x.change(func(d *database) { d.relay = relay; d.work() })
+		}
+		away("away")
+		x.edit(t, func(s *state) { s.enqueue(0, time.Now(), "answer", "part 2") })
+		made := when(time.Now())
+		var asleep time.Duration
+		err := x.running(t, x.sleeps(&asleep), func() {
+			nap(9 * time.Minute)
+			check("after 9 minutes", 0, 0)
+			x.change(func(*database) { asleep = 8 * time.Hour })
+			nap(9 * time.Minute)
+			check("after a sleep", 0, 0)
+			nap(2 * time.Minute)
+			check("after 11 minutes awake", 1, 0)
+			x.current().Kill()
+			nap(72 * time.Hour)
+			x.change(func(*database) { asleep += 8 * time.Hour })
+			nap(time.Hour)
+			check("after three days, a new core and a sleep", 1, 0)
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		x.out.Reset()
+		if _, err := x.Status(t.Context(), &x.out); err != nil || !strings.Contains(x.out.String(), "2 for the owner since "+made+"\n") {
+			t.Errorf("the status is %v, %s", err, x.out.String())
+		}
+		x.ok(t, func() {
+			nap(9 * time.Minute)
+			check("soon after a restart", 1, 0)
+			nap(2 * time.Minute)
+			check("after a restart", 2, 0)
+			away("")
+			nap(time.Minute)
+			check("when the relay is back", 2, 1)
+			nap(time.Hour)
+			check("with nothing that waits", 2, 1)
+
+			// A second fault is a new warning.
+			away("away")
+			x.write(deltachat.Message{ViewType: "Image"}, true) // it gets an answer of the bridge
+			nap(11 * time.Minute)
+			check("in the second fault", 3, 1)
+			x.change(func(d *database) { d.list = d.list[:1] }) // a timer of the chat removes the messages
+			nap(time.Minute)
+			check("when the message is gone", 3, 2)
+		})
+		equal(t, "the phone", x.phone(), []string{"answer", "part 2"})
+		x.out.Reset()
+		if _, err := x.Status(t.Context(), &x.out); err != nil || !strings.Contains(x.out.String(), "0 for the owner\n") {
+			t.Errorf("the status is %v, %s", err, x.out.String())
+		}
+		x.quiet(t)
+	})
+}
+
 func TestSentMessageThatIsGone(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {

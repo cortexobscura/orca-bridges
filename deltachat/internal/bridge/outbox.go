@@ -18,6 +18,8 @@ const (
 	againFor  = 24 * time.Hour
 	// The relay mostly has a message after this time.
 	settleTime = 3 * time.Second
+	// After this time with nothing taken, the relay is probably away.
+	waitLong = 10 * time.Minute
 	// Core can refuse a message so many times.
 	maxRefusals = 5
 )
@@ -36,6 +38,12 @@ type outbox struct {
 	// the owner gets the parts of an answer in their order.
 	again []uint32
 	ready bool
+	// waits is since when core has a message and the relay takes none, and warned
+	// is true when the log has that. A new core changes neither. looked is the
+	// last look.
+	waits  time.Time
+	looked time.Time
+	warned bool
 }
 
 // give hands one thing to core: a message to send again, or the next reaction or
@@ -246,7 +254,7 @@ func (b *Bridge) giveUp(key, why string) {
 // delivered moves each message that core has forward by its state. It reports
 // whether something changed.
 func (b *Bridge) delivered(f found, asked []uint32, now time.Time) bool {
-	changed := false
+	changed, took := false, false
 	for _, i := range slices.Clone(b.state.Outbox) {
 		if i.ID == 0 || !slices.Contains(asked, i.ID) {
 			continue
@@ -264,7 +272,7 @@ func (b *Bridge) delivered(f found, asked []uint32, now time.Time) bool {
 			is.ID = 0
 		case m.State >= deltachat.StateDelivered:
 			b.state.remove(i.Key)
-			b.state.LastDelivery = now
+			b.state.LastDelivery, took = now, true
 			b.log.Info("the relay has a message", "message", i.ID)
 		case m.State == deltachat.StateFailed && i.Failed.IsZero():
 			is.Failed, is.Again = now, now
@@ -282,5 +290,42 @@ func (b *Bridge) delivered(f found, asked []uint32, now time.Time) bool {
 		}
 		changed = true
 	}
+	b.waiting(took, now)
 	return changed
+}
+
+// waiting writes one warning when the relay takes nothing for a long time, and
+// one line when it takes something again or nothing waits any more. Core says nothing about it by itself.
+func (b *Bridge) waiting(took bool, now time.Time) {
+	o := &b.outbox
+	n := slices.IndexFunc(b.state.Outbox, func(i item) bool { return i.ID != 0 })
+	// With no core, or in a sleep, nobody looked and the relay had no chance. The
+	// clock can also go back.
+	if gap := now.Sub(o.looked); gap < 0 || gap > 2*lookEach {
+		o.waits = time.Time{}
+	}
+	o.looked = now
+	if took || n < 0 {
+		switch {
+		case !o.warned:
+		case took:
+			b.log.Info("the relay takes messages again")
+		default:
+			// It can be given up, so this says nothing about the relay.
+			b.log.Info("no message waits in core any more")
+		}
+		o.waits, o.warned = time.Time{}, false
+	}
+	if n < 0 {
+		return
+	}
+	if o.waits.IsZero() {
+		o.waits = now
+	}
+	if !o.warned && now.Sub(o.waits) >= waitLong {
+		o.warned = true
+		i := b.state.Outbox[n]
+		b.log.Warn("a message for the owner waits in core, and the relay does not take it. look at the network and the relay",
+			"message", i.ID, "since", i.At.Format(time.RFC3339))
+	}
 }
