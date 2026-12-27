@@ -195,9 +195,9 @@ func TestDeadline(t *testing.T) {
 func TestEventsHaveNoDeadline(t *testing.T) {
 	c := startFake(t, "never answers")
 	c.callDeadline = time.Millisecond
+	begin := time.Now() // before the context, whose time starts when it is made
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
-	begin := time.Now()
 	if _, err := c.Events(ctx, 1); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("got %v", err)
 	}
