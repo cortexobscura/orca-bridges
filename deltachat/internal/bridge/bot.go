@@ -113,8 +113,9 @@ type bot struct {
 	// noticed has the questions with a notice of Orca, by their Orca id.
 	noticed map[string]*look
 	// unread has the questions with a lost mailbox whose chat does not work and
-	// shows no good end of their turn. The time is of the first look.
-	unread map[silent]time.Time
+	// shows no good end of their turn, by their Orca id. The time is of the first
+	// look.
+	unread map[string]time.Time
 	// reacted counts the events for the reaction on a message, by its id. Only
 	// the last one counts, and an earlier one can still read the message.
 	reacted map[uint32]int
@@ -528,52 +529,31 @@ func (b *Bridge) readMail(ctx context.Context) {
 	})
 }
 
-// silent is a question with a lost mailbox whose chat does not work. shown is
-// true when the chat has the question, and Orca does not say that its turn ended
-// well.
-type silent struct {
-	id    string
-	shown bool
-}
-
-// loseAnswers ends the wait for an answer that nobody can read: no mail can come,
-// and two looks with a pause found that the chat does not work. When the chat no
-// longer shows the question, the newest text there can belong to another one, and
-// the question is closed. When it does, the text can be the rest of a turn that
-// failed. But a mailbox and a state can also be away for a moment, while Orca
-// starts. So the pause is longer, and the question stays for a late answer.
-func (b *Bridge) loseAnswers(ids []silent, now time.Time) error {
-	maps.DeleteFunc(b.bot.unread, func(u silent, _ time.Time) bool { return !slices.Contains(ids, u) })
-	for _, u := range ids {
-		id, wait := u.id, 5*time.Second
-		if u.shown {
-			wait = faultWait
-		}
+// loseAnswers tells the owner that nobody can read an answer: no mail can come, and
+// for some minutes the chat does not work and shows no good end of the turn. Its
+// newest text can be the rest of a turn that failed. When the chat does not show
+// the question, that text can belong to another one. That is no sign of an end,
+// because a long turn pushes its own question out. A mailbox and a state can also
+// be away for a moment, while Orca starts. So the question stays for a late answer.
+func (b *Bridge) loseAnswers(ids []string, now time.Time) error {
+	maps.DeleteFunc(b.bot.unread, func(id string, _ time.Time) bool { return !slices.Contains(ids, id) })
+	for _, id := range ids {
 		q := b.state.find(id)
-		// A question that was just sent can still be on its way to the chat.
-		if q == nil || now.Sub(q.Sent) < time.Minute || u.shown && q.Ended {
+		// A question that was just sent can still be on its way to the chat. The
+		// owner knows already about one whose turn has ended.
+		if q == nil || now.Sub(q.Sent) < time.Minute || q.Ended {
 			continue
 		}
-		first, seen := b.bot.unread[u]
+		first, seen := b.bot.unread[id]
 		if !seen {
-			b.bot.unread[u] = now
+			b.bot.unread[id] = now
 		}
-		if !seen || now.Sub(first) < wait {
+		if !seen || now.Sub(first) < faultWait {
 			continue
 		}
-		delete(b.bot.unread, u)
+		delete(b.bot.unread, id)
 		b.log.Warn("the answer cannot be read", "message", q.Reply, "question", id)
-		if u.shown {
-			if err := b.unanswered(*q, sayLost); err != nil {
-				return err
-			}
-			continue
-		}
-		if !q.Ended {
-			b.state.enqueue(q.Reply, now, sayLost)
-		}
-		b.state.settle(id)
-		if err := b.commit(); err != nil {
+		if err := b.unanswered(*q, sayLost); err != nil {
 			return err
 		}
 	}
@@ -589,8 +569,8 @@ type turn struct {
 // readLost looks for answers to questions whose mailbox is gone. One failure
 // does not hide the other results, and one read that hangs leaves time for the
 // others. It reads each chat one time, because most questions share one. unread
-// has the ones whose chat does not work and shows no good end of their turn.
-func (b *Bridge) readLost(ctx context.Context, boxes []string, lost []question) (mail []orca.Message, ended []turn, unread []silent, failed error) {
+// has the ids whose chat does not work and shows no good end of their turn.
+func (b *Bridge) readLost(ctx context.Context, boxes []string, lost []question) (mail []orca.Message, ended []turn, unread []string, failed error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for _, box := range boxes {
@@ -625,7 +605,7 @@ func (b *Bridge) readLost(ctx context.Context, boxes []string, lost []question) 
 		case t.Done:
 			ended = append(ended, turn{q, t.Text})
 		case read && !t.Working:
-			unread = append(unread, silent{q.ID, t.Found})
+			unread = append(unread, q.ID)
 		}
 	}
 	return mail, ended, unread, failed

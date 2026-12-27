@@ -1194,11 +1194,14 @@ func TestFailedTurn(t *testing.T) {
 }
 
 // The mailbox and the state of the chat are away. That can be a restart of Orca,
-// so a short time changes nothing, and after a long one an answer still counts.
+// so a short time changes nothing, and after a long one an answer still counts. A
+// long turn has pushed its question out of the chat.
 func TestMailboxIsAway(t *testing.T) {
 	t.Parallel()
-	for _, away := range []time.Duration{6 * time.Second, 35 * time.Second, 71 * time.Second, 5 * time.Minute} {
-		t.Run(away.String(), func(t *testing.T) {
+	for n := range 16 {
+		away := []time.Duration{6 * time.Second, 35 * time.Second, 100 * time.Second, 5 * time.Minute}[n%4]
+		shown, told := n&4 != 0, n&8 != 0 // told: the owner heard before that the turn failed
+		t.Run(fmt.Sprint(away, shown, told), func(t *testing.T) {
 			t.Parallel()
 			talk(t, func(t *testing.T, x *fixture) {
 				x.orca.reply = nil
@@ -1206,9 +1209,15 @@ func TestMailboxIsAway(t *testing.T) {
 					x.says("hello")
 					nap(2 * time.Minute)
 					q := x.orca.questions[0]
+					if told {
+						x.orca.change(func() { x.orca.turns[q.id] = orca.Turn{Found: true} })
+						x.orca.post(q, orca.Message{ID: "msg_n", From: "orca_session_id:" + q.chat, ThreadID: q.id,
+							Body: "Kali's turn failed: a limit. Your question hasn't been handled yet.", Payload: `{"botRequestNotice":"` + q.id + `"}`})
+						nap(time.Minute)
+					}
 					x.orca.change(func() {
 						x.orca.open[q.box] = false
-						x.orca.turns[q.id] = orca.Turn{Found: true, Text: "let me look"}
+						x.orca.turns[q.id] = orca.Turn{Found: shown, Text: "let me look"}
 					})
 					nap(away)
 					x.orca.change(func() {
@@ -1220,7 +1229,9 @@ func TestMailboxIsAway(t *testing.T) {
 					nap(2 * time.Minute)
 				})
 				want := []string{"real"}
-				if away > faultWait {
+				if told {
+					want = []string{sayFailed, "real"}
+				} else if away > faultWait {
 					want = []string{sayLost, "real"}
 				}
 				equal(t, "the phone", x.phone(), want)
@@ -1277,7 +1288,7 @@ func TestMailboxIsGone(t *testing.T) {
 					nap(3 * time.Minute)
 					equal(t, "the phone while the bot works", len(x.phone()), 0)
 					x.orca.change(func() { x.orca.turns["msg_q1"] = c.turn })
-					nap(2 * time.Minute)
+					nap(3 * time.Minute)
 					equal(t, "the phone", x.phone(), []string{c.want})
 					x.orca.change(func() { x.orca.reply = func(int, string) (string, bool) { return "new mailbox", true } })
 					x.says("next")

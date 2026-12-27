@@ -137,7 +137,7 @@ func newBridge(f *Folder, log *slog.Logger) (*Bridge, error) {
 		now:     func() time.Time { return time.Now().Round(0) },
 		results: make(chan func() error),
 		orca:    orca.New(f.config.OrcaBin),
-		bot:     bot{recheck: true, noticed: map[string]*look{}, unread: map[silent]time.Time{}, reacted: map[uint32]int{}, refused: map[uint32]time.Time{}},
+		bot:     bot{recheck: true, noticed: map[string]*look{}, unread: map[string]time.Time{}, reacted: map[uint32]int{}, refused: map[uint32]time.Time{}},
 		inbox:   inbox{fails: map[uint32]int{}, since: map[uint32]time.Time{}},
 	}, nil
 }
