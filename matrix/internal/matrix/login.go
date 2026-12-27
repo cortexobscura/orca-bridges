@@ -210,6 +210,10 @@ func storedDevice(ctx context.Context, path string) (name string, err error) {
 		return "", err
 	}
 	defer func() { _ = db.Close() }()
+	return deviceIn(ctx, db)
+}
+
+func deviceIn(ctx context.Context, db *sql.DB) (name string, err error) {
 	made := false
 	err = db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='crypto_account')").Scan(&made)
 	if err != nil || !made {

@@ -217,6 +217,9 @@ The proofs with 7 and 8 at the front run the commands of the real program, in th
 | Why not take the signature of the bot for that | The bot also signed each older key of the owner. A homeserver could show such a key again after the loss of `state.json`, and a thief can have it. | Checked, "8 an old key comes back when the state file is lost" |
 | What if the bot is killed after a join | The room is in `state.json` before the join. The next `setup` or `pair` leaves it. | Checked, at 5 steps |
 
+| How can `status` look at the key store with no lock and no change | It reads `crypto.db` and its `-wal` into the memory until both stay the same over two rounds, and sqlite works on that copy. With `mode=ro` sqlite would write to the `-shm`, and with `immutable=1` it would not see the `-wal`, where all is after a kill. It checks the pages, the name of the device, that the pickle key opens the account, and that the master key is the one in `login.json`. | Checked, also beside a process that writes all the time |
+| Which devices of the owner does `status` count | Those that the paired master key stands behind, as in the answer of the homeserver now, without those in `orca_removed_key`. With none, `Send` would refuse. | Checked |
+
 ## Not tested
 
 - More than the steps of [hand-test.md](hand-test.md) with a real client. All owners in the proofs are the same library as the bot. A fault that both sides share would not show there. The test by hand was with `matrix-probe`; `kali-matrix` itself was not used with a real client yet.

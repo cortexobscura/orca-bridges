@@ -24,8 +24,8 @@ const usage = `usage:
                                     reads it from a file with mode 600
   kali-matrix pair   [-dir folder]  wait for a chat with the owner, and pair the bot with
                                     the master key that the owner pastes
-  kali-matrix status [-dir folder]  say what is there; exit code 1 when something is
-                                    missing or wrong
+  kali-matrix status [-dir folder]  say what is there; exit code 1 when something of the
+                                    setup or the pairing is missing or wrong
 the folder must have a config.json, see README.md. the default is ~/.config/kali-matrix
 there is no bridge yet: these commands prepare it.`
 

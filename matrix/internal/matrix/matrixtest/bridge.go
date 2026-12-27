@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,6 +41,9 @@ func (e Env) bridgeProofs() []Proof {
 		{Name: "8 a changed master key", Run: e.changedKey},
 		{Name: "8 an old key comes back when the state file is lost", Run: e.oldKeyAgain},
 		{Name: "8 two processes at once", Run: e.twoAtOnce},
+		{Name: "8 the status sees a key store that is not right", Run: e.badStore},
+		{Name: "8 the status sees what the homeserver says", Run: e.badAnswers},
+		{Name: "8 another bot, homeserver or owner in config.json", Run: e.otherConfig},
 	}
 	for _, what := range []string{"crypto.db", "an empty crypto.db", "login.json", "both"} {
 		list = append(list, Proof{Name: "7 a lost store: " + what, Run: func(ctx context.Context) error { return e.lostStore(ctx, what, "") }})
@@ -86,11 +90,15 @@ func (e Env) place(ctx context.Context) (_ *place, err error) {
 	if err = os.Mkdir(x.dir, 0o700); err != nil {
 		return nil, err
 	}
-	b, err := json.Marshal(obj{"homeserver": e.URL, "bot": x.bot.UserID, "owner": x.owner.UserID})
-	if err == nil {
-		err = os.WriteFile(filepath.Join(x.dir, "config.json"), b, 0o600)
+	return x, x.config(e.URL, x.bot.UserID, x.owner.UserID)
+}
+
+func (x *place) config(homeserver string, bot, owner id.UserID) error {
+	b, err := json.Marshal(obj{"homeserver": homeserver, "bot": bot, "owner": owner})
+	if err != nil {
+		return err
 	}
-	return x, err
+	return os.WriteFile(filepath.Join(x.dir, "config.json"), b, 0o600)
 }
 
 func (x *place) end() { _ = os.RemoveAll(filepath.Dir(x.dir)) }
@@ -131,15 +139,50 @@ func (x *place) setup(ctx context.Context, password string) (string, error) {
 	return out.String(), err
 }
 
-// status runs it, and checks that it tells no name.
+// files returns all that is in the folder, with the time of each change.
+func (x *place) files() (map[string]string, error) {
+	got := map[string]string{}
+	err := filepath.WalkDir(x.dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		var b []byte
+		if !d.IsDir() {
+			if b, err = os.ReadFile(path); err != nil { // #nosec G122 G304 -- a file of this proof
+				return err
+			}
+		}
+		got[path] = fmt.Sprint(info.Mode(), info.ModTime().UnixNano(), " ", string(b))
+		return nil
+	})
+	return got, err
+}
+
+// status runs it, and checks that it tells no name. It must change nothing in the
+// folder, which this can see when no other process works there.
 func (x *place) status(ctx context.Context, ready bool, want ...string) error {
 	f, err := x.open(bridge.Options{})
+	if err != nil {
+		return err
+	}
+	busy, err := bridge.Running(x.dir)
+	if err != nil {
+		return err
+	}
+	before, err := x.files()
 	if err != nil {
 		return err
 	}
 	var out bytes.Buffer
 	got, err := f.Status(ctx, &out)
 	text := out.String()
+	if after, err := x.files(); err != nil || !busy.Held && !maps.Equal(before, after) {
+		return fmt.Errorf("the status has changed the folder: %w", orNil(err))
+	}
 	if err != nil || got != ready {
 		return fmt.Errorf("the status: ready is %v, not %v, %w:\n%s", got, ready, orNil(err), text)
 	}
@@ -1192,4 +1235,234 @@ func (e Env) twoAtOnce(ctx context.Context) error {
 	_ = cmd.Wait()
 	_, err = x.setup(ctx, "")
 	return named("after a kill of the first process", err)
+}
+
+// badStore puts something else in the place of the key store. The homeserver
+// still finds all right, so only a look at the file tells.
+func (e Env) badStore(ctx context.Context) error {
+	x, err := e.ready(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	if _, err = x.pairWith(ctx, x.owner.master()); err != nil {
+		return err
+	}
+	if err = x.status(ctx, true, "the ones of this login"); err != nil {
+		return err
+	}
+	other, err := e.ready(ctx)
+	if other != nil {
+		defer other.end()
+	}
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(x.dir, "crypto.db")
+	good, err := os.ReadFile(path) // #nosec G304 -- a file of this proof
+	if err != nil {
+		return err
+	}
+	foreign, err := os.ReadFile(filepath.Join(other.dir, "crypto.db"))
+	if err != nil {
+		return err
+	}
+	pages := bytes.Clone(good)
+	for i := 4096; i < len(pages); i++ {
+		pages[i] = 'x'
+	}
+	for _, c := range []struct {
+		what, want string
+		data       []byte
+	}{
+		{"an empty one", matrix.ErrLostStore.Error(), []byte{}},
+		{"the one of another device", matrix.ErrLostStore.Error(), foreign},
+		{"garbage", matrix.ErrDamaged.Error(), []byte("this is no database, and it is longer than one header of sqlite is, which has 100 bytes, so that it looks at it")},
+		{"the first page alone", matrix.ErrDamaged.Error(), good[:4096]},
+		{"garbage after the first page", matrix.ErrDamaged.Error(), pages},
+	} {
+		if err = os.WriteFile(path, c.data, 0o600); err != nil {
+			return err
+		}
+		if err = named(c.what, x.status(ctx, false, c.want, "the same as at the pairing")); err != nil {
+			return err
+		}
+	}
+	if err = os.Remove(path); err != nil {
+		return err
+	}
+	if err = named("none", x.status(ctx, false, matrix.ErrLostStore.Error(), "run kali-matrix setup")); err != nil {
+		return err
+	}
+	if err = os.WriteFile(path, good, 0o600); err != nil {
+		return err
+	}
+	return named("the right one again", x.status(ctx, true))
+}
+
+// badAnswers is what the status must hear from the homeserver.
+func (e Env) badAnswers(ctx context.Context) error {
+	p := newProxy(e.URL)
+	defer p.Close()
+	e.URL = p.URL
+	x, err := e.ready(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	room, err := x.pairWith(ctx, x.owner.master())
+	if err != nil {
+		return err
+	}
+	if err = x.status(ctx, true, "with 1 signed device"); err != nil {
+		return err
+	}
+	// the bot has a device that its own identity did not sign.
+	name := x.bot.UserID.String()
+	p.lie("/keys/query", func(o obj) {
+		for _, device := range sub(sub(o, "device_keys"), name) {
+			for key := range sub(sub(device.(obj), "signatures"), name) {
+				if key != "ed25519:"+str(device.(obj), "device_id") {
+					delete(sub(sub(device.(obj), "signatures"), name), key)
+				}
+			}
+		}
+	})
+	if err = named("the device of the bot is not signed", x.status(ctx, false, "no signed device")); err != nil {
+		return err
+	}
+	p.lie("/keys/query", func(obj) {})
+
+	// the bot knows that the one device of the owner was removed, so it cannot
+	// come back with its old signature.
+	b := &bot{dir: x.dir}
+	if err = b.sql(ctx, "INSERT INTO orca_removed_key VALUES (?, ?)", x.owner.UserID, x.owner.mach.OwnIdentity().SigningKey); err != nil {
+		return err
+	}
+	if err = named("a removed device", x.status(ctx, false, "no device that is signed")); err != nil {
+		return err
+	}
+	if err = b.sql(ctx, "DELETE FROM orca_removed_key"); err != nil {
+		return err
+	}
+
+	fresh, err := e.another(ctx, x.owner)
+	if err != nil {
+		return err
+	}
+	if err = named("one device of two is signed", x.status(ctx, true, "with 1 signed device")); err != nil {
+		return err
+	}
+	if _, err = x.owner.Logout(ctx); err != nil {
+		return err
+	}
+	x.owner.AccessToken = fresh.AccessToken
+	if err = named("the last device is not signed", x.status(ctx, false, "no device that is signed")); err != nil {
+		return err
+	}
+	if err = x.owner.sign(ctx, fresh); err != nil {
+		return err
+	}
+	if err = named("it is signed now", x.status(ctx, true, "with 1 signed device")); err != nil {
+		return err
+	}
+
+	stranger, err := e.person(ctx, "stranger")
+	if err != nil {
+		return err
+	}
+	if _, err = x.owner.InviteUser(ctx, room, inviteOf(stranger)); err != nil {
+		return err
+	}
+	if err = named("a third member", x.status(ctx, false, "it has 3 members")); err != nil {
+		return err
+	}
+	c, err := x.client()
+	if err != nil {
+		return err
+	}
+	if _, err = c.LeaveRoom(ctx, room); err != nil {
+		return err
+	}
+	return named("the bot has left", x.status(ctx, false, "the bot is not in it any more"))
+}
+
+// otherConfig changes config.json under a folder that is complete.
+func (e Env) otherConfig(ctx context.Context) error {
+	x, err := e.ready(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	if _, err = x.pairWith(ctx, x.owner.master()); err != nil {
+		return err
+	}
+	stranger, err := e.person(ctx, "stranger")
+	if err != nil {
+		return err
+	}
+	again := newProxy(e.URL)
+	defer again.Close()
+	for what, c := range map[string]struct {
+		homeserver string
+		bot        id.UserID
+	}{
+		"another bot":        {e.URL, stranger.UserID},
+		"another homeserver": {again.URL, x.bot.UserID},
+	} {
+		if err = x.config(c.homeserver, c.bot, x.owner.UserID); err != nil {
+			return err
+		}
+		before, err := x.login()
+		if err != nil {
+			return err
+		}
+		if err = named(what, x.status(ctx, false, matrix.ErrOther.Error())); err != nil {
+			return err
+		}
+		if _, err = x.setup(ctx, x.bot.password); !errors.Is(err, matrix.ErrOther) {
+			return fmt.Errorf("%s, setup: %w", what, orNil(err))
+		}
+		s, err := x.pair(ctx, bridge.Options{})
+		if err != nil {
+			return err
+		}
+		defer s.stop()
+		if err = s.end(); !errors.Is(err, matrix.ErrOther) {
+			return fmt.Errorf("%s, pair: %w", what, orNil(err))
+		}
+		if after, err := x.login(); err != nil || fmt.Sprint(before) != fmt.Sprint(after) {
+			return fmt.Errorf("%s, and the login has changed: %w", what, orNil(err))
+		}
+		// also with no store, where the login would start anew.
+		path := filepath.Join(x.dir, "crypto.db")
+		if err = os.Rename(path, path+".away"); err != nil {
+			return err
+		}
+		if _, err = x.setup(ctx, x.bot.password); !errors.Is(err, matrix.ErrOther) {
+			return fmt.Errorf("%s, setup with no store: %w", what, orNil(err))
+		}
+		if err = os.Rename(path+".away", path); err != nil {
+			return err
+		}
+	}
+	if n := len(again.calls("")); n != 0 {
+		return fmt.Errorf("the other homeserver got %d requests", n)
+	}
+	if err = x.config(e.URL, x.bot.UserID, stranger.UserID); err != nil {
+		return err
+	}
+	if err = named("another owner", x.status(ctx, false, "paired with another owner than config.json says")); err != nil {
+		return err
+	}
+	if err = x.config(e.URL, x.bot.UserID, x.owner.UserID); err != nil {
+		return err
+	}
+	return named("the right config.json again", x.status(ctx, true))
 }

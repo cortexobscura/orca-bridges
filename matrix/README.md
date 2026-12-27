@@ -75,7 +75,9 @@ you can pair again at any time, always with a new chat. the old pairing stays un
 bin/kali-matrix status
 ```
 
-it says what is there, and asks the homeserver if it still takes the login, if your key is the same and who is in the room. it changes nothing, and works while another kali-matrix runs. it shows no secret, no matrix id and no text. the exit code is 1 when something is missing or wrong.
+it says what is there. it checks that `crypto.db` is whole and has the keys of this login, and asks the homeserver if it still takes the login, if your key is the same, if you have a signed device and who is in the room. it changes nothing, and works while another kali-matrix runs. it shows no secret, no matrix id and no text.
+
+the exit code is 0 when the setup and the pairing are complete and right, and 1 when something of them is missing or wrong. until the bridge is there, the settings that only the bridge needs, such as `bot_id`, do not count.
 
 ## when something is lost
 

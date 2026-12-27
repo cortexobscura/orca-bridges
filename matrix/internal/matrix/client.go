@@ -412,12 +412,7 @@ func (c *Client) seeds(ctx context.Context) (*crypto.CrossSigningKeysCache, erro
 	if err != nil {
 		return nil, err
 	}
-	var seeds crypto.CrossSigningSeeds
-	if err = json.Unmarshal([]byte(text), &seeds); err != nil {
-		return nil, errors.New("the cross-signing keys are damaged")
-	}
-	keys, err := seeds.Decode()
-	return &keys, err
+	return decodeSeeds(text)
 }
 
 func (c *Client) queryOwn(ctx context.Context) (*mautrix.RespQueryKeys, error) {

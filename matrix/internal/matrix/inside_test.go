@@ -5,12 +5,15 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"maunium.net/go/mautrix/id"
 )
@@ -286,5 +289,93 @@ func TestRemovedKeys(t *testing.T) {
 	devices, err2 := c.store.GetDevices(ctx, c.owner)
 	if err == nil || err2 != nil || len(devices) != 3 || !errors.Is(c.check(), ErrStore) {
 		t.Fatal("the memory failed:", err, err2, len(devices), c.check())
+	}
+}
+
+// TestReadKeysBesideAWriter reads the key store while a Client writes to it all
+// the time, and lets sqlite move the -wal into the database. No moment of that
+// may look like damage, and a look changes no file.
+func TestReadKeysBesideAWriter(t *testing.T) {
+	ctx := t.Context()
+	c := openTest(t, "http://127.0.0.1:1")
+	look := func() error { _, err := ReadKeys(ctx, c.dir); return err }
+	files := func() map[string]string {
+		got := map[string]string{}
+		for _, name := range []string{"", loginFile, lockFile, cryptoFile, cryptoFile + "-wal", cryptoFile + "-shm"} {
+			path := filepath.Join(c.dir, name)
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var b []byte
+			if name != "" {
+				if b, err = os.ReadFile(path); err != nil { // #nosec G304 -- a file of this test
+					t.Fatal(err)
+				}
+			}
+			got[name] = info.ModTime().String() + string(b)
+		}
+		return got
+	}
+	write := func(n int) error {
+		if err := c.store.setProved(ctx, c.owner, strings.Repeat("x", 5000+n)); err != nil {
+			return err
+		}
+		if n%3 == 0 {
+			_, err := c.db.Exec(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+			return err
+		}
+		return nil
+	}
+	if err := write(1); err != nil {
+		t.Fatal(err)
+	}
+	before := files()
+	if err := look(); err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(before, files()) {
+		t.Error("a look has changed the folder")
+	}
+
+	stop, ended := make(chan bool), make(chan error, 1)
+	go func() {
+		for n := 0; ; n++ {
+			select {
+			case <-stop:
+				ended <- nil
+				return
+			case <-time.After(time.Duration(n%4) * 3 * time.Millisecond):
+			}
+			if err := write(n); err != nil {
+				ended <- err
+				return
+			}
+		}
+	}()
+	good := 0
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); {
+		if err := look(); err == nil {
+			good++
+		} else if !errors.Is(err, ErrChanging) {
+			t.Fatal(err)
+		}
+	}
+	close(stop)
+	if err := <-ended; err != nil || good == 0 {
+		t.Fatalf("%d good looks, and the writer says %v", good, err)
+	}
+}
+
+// TestReadKeysFromTheWal is a store after a kill, whose last saves are only in
+// the -wal.
+func TestReadKeysFromTheWal(t *testing.T) {
+	c := openTest(t, "http://127.0.0.1:1")
+	if _, err := c.db.Exec(t.Context(), "INSERT INTO orca_removed_key VALUES ($1, 'one')", c.owner); err != nil {
+		t.Fatal(err)
+	}
+	k, err := ReadKeys(t.Context(), c.dir)
+	if err != nil || !k.removed[removedKey{c.owner, "one"}] {
+		t.Fatal("the last save is not there:", err)
 	}
 }
