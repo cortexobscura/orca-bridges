@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cortexobscura/orca-bridges/core/logfile"
 	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
 )
 
@@ -533,7 +534,7 @@ func TestStatusShowsALogThatCannotBeOpened(t *testing.T) {
 				t.Error("status made the log")
 			}
 			// The service agrees.
-			if l, err := OpenLog(s.Log); (err != nil) != c.bad {
+			if l, err := logfile.Open(s.Log); (err != nil) != c.bad {
 				t.Errorf("open: %v", err)
 			} else if err == nil {
 				_ = l.Close()
