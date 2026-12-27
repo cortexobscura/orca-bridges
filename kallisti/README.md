@@ -21,6 +21,8 @@ you need go 1.27.5, a running orca, and a kallisti account for the bridge that s
 1. build it:
 
    ```
+   git clone https://github.com/cortexobscura/orca-bridges
+   cd orca-bridges/kallisti
    go build -o bin/kali ./cmd/kali
    ```
 
@@ -372,7 +374,7 @@ logs have ids, sizes, times and error codes, and no message text. each decision 
 make check
 ```
 
-this runs `build`, `test`, `lint`, `gosec` and `vuln`, the same targets as ci. the last two need the tools and versions that `.github/workflows/check.yml`, at the top of this repository, installs.
+in this folder, this runs `build`, `test`, `lint`, `gosec` and `vuln`, the same targets as ci. the last two need the tools and versions that `.github/workflows/check.yml`, at the top of this repository, installs.
 
 the release workflow is turned off. `.github/workflows/release.yml`, also at the top, says how to turn it on.
 

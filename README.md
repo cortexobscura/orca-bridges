@@ -9,17 +9,19 @@ bridges between chat networks and an [orca](https://github.com/stablyai/orca) bo
 | | matrix | planned |
 | | xmpp | planned |
 
-each bridge is a program and a go module of its own, with its own setup guide, configuration and service. a bridge does not need the other one.
+each bridge is a program of its own, with its own setup guide, configuration and service. a bridge does not need the other one.
 
-**next:** the two bridges share a part of their code as copies, such as the orca client and the filter for secrets. this part moves to a shared core, before the next bridge.
+the repository is one go module. [core/](core) has the code that the bridges share: the orca client, the log file of a service, the filter for secrets and the strict reader of json files.
+
+**next:** the bridges still have copies of some code, such as the service, the reading of the mailbox and the state files. more of it moves to the core before the next bridge.
 
 ## development
-
-go into the folder of a bridge and run:
 
 ```
 make check
 ```
+
+this runs the checks of `core/` and of both bridges. in one of these folders, it runs only the checks of that folder. it needs `gosec` and `govulncheck`, in the versions that `.github/workflows/check.yml` installs.
 
 ci runs the same targets for each folder, see `.github/workflows/`.
 

@@ -18,7 +18,7 @@ There are two processes. `kali-delta` is the bridge, in Go. launchd or systemd s
 | --- | --- |
 | `cmd/kali-delta` | the commands `run`, `setup`, `pair`, `status` and the service commands |
 | `internal/deltachat` | starts the child, makes the rpc calls, has the contract |
-| `internal/orca` | the Orca CLI, copied from kali |
+| `core/orca`, at the top of the repository | the Orca CLI, shared with kali |
 | `internal/bridge` | the gate, the queue, the state, the texts, the filter for secrets |
 | `internal/service` | the native service, copied from kali |
 
@@ -254,7 +254,7 @@ A message that waits has no timer, so its end cannot look like a delete by the o
 
 ## 6. what comes from kali
 
-We copy from a version of kali that has the fixes for outages and deadlines.
+We copy from a version of kali that has the fixes for outages and deadlines. This was the plan for the first version. The two bridges now share the orca client, the log file, the filter for secrets and the strict reader in `core/`.
 
 | from kali | what we do |
 | --- | --- |

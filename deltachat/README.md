@@ -19,8 +19,8 @@ you need no delta chat core: setup downloads the official `deltachat-rpc-server`
 build the program:
 
 ```sh
-git clone https://github.com/cortexobscura/kali-delta
-cd kali-delta
+git clone https://github.com/cortexobscura/orca-bridges
+cd orca-bridges/deltachat
 go build -o bin/kali-delta ./cmd/kali-delta
 ```
 
@@ -231,7 +231,7 @@ never run two copies of the folder at the same time, see [move](#move-to-another
 
 ## for developers
 
-- `make check` runs what ci runs. it needs `gosec` and `govulncheck`, and downloads the pinned core into `bin/`.
+- `make check`, in this folder, runs what ci runs for this bridge. the code that the bridges share is in `../core`, with checks of its own. it needs `gosec` and `govulncheck`, and downloads the pinned core into `bin/`.
 - `docs/interop.md` is the list to do by hand with a real delta chat app.
 - `make live` makes three test accounts and tests the pinned core with them. the variable `TEST_RELAY` names the relay. without it, it is cm.dctui.me.
 - `make pin VERSION=v2.x.y` writes a new pin. it needs `gh` and `jq`.
