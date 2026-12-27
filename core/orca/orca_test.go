@@ -168,22 +168,28 @@ func TestNoticeOf(t *testing.T) {
 	}
 }
 
-// The texts are those of Orca 1.4.323.
+// The texts are those of Orca 1.4.323. The two bridges differ in what they do at
+// a usage limit.
 func TestTurnFailed(t *testing.T) {
 	const notice, end = `{"botRequestNotice":"msg_1"}`, ", so do it yourself or tell your owner that Kali couldn't take it."
 	for _, c := range []struct {
-		body, payload string
-		want          bool
+		body, payload    string
+		failed, orPaused bool
 	}{
-		{"Kali's turn failed with an error. It ended without answering your question" + end, notice, true},
-		{"Kali's turn failed: no\nnetwork. It ended without answering your question" + end, notice, true},
-		{"Kali's turn failed with an error. It ended without answering your question" + end, "", false},
-		{"Kali ended its turn without answering your question" + end, notice, false},
-		{"Kali's turn failed: a limit. Your question hasn't been handled yet; Kali continues on its own when the limit resets, so don't redo it.", notice, false},
-		{"Kali's chat was deleted before it read your question" + end, notice, false},
+		{"Kali's turn failed with an error. It ended without answering your question" + end, notice, true, true},
+		{"Kali's turn failed: no\nnetwork. It ended without answering your question" + end, notice, true, true},
+		{"Kali's turn failed with an error. It ended without answering your question" + end, "", false, false},
+		{"Kali ended its turn without answering your question" + end, notice, false, false},
+		{"Kali ended its turn without answering your question" + end + "\nA's turn failed: x", notice, false, false},
+		{"Kali's turn failed: a limit. Your question hasn't been handled yet; Kali continues on its own when the limit resets, so don't redo it.", notice, false, true},
+		{"Kali's chat was deleted before it read your question" + end, notice, false, false},
 	} {
-		if got := TurnFailed(Message{Body: c.body, Payload: c.payload}); got != c.want {
-			t.Errorf("%q, %q: got %v", c.body, c.payload, got)
+		m := Message{Body: c.body, Payload: c.payload}
+		if got := TurnFailed(m); got != c.failed {
+			t.Errorf("%q, %q: failed is %v", c.body, c.payload, got)
+		}
+		if got := TurnFailedOrPaused(m); got != c.orPaused {
+			t.Errorf("%q, %q: failed or paused is %v", c.body, c.payload, got)
 		}
 	}
 }

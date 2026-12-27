@@ -10,8 +10,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cortexobscura/orca-bridges/core/orca"
 	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
-	"github.com/cortexobscura/orca-bridges/deltachat/internal/orca"
 )
 
 // What the bridge itself says to the owner.
@@ -669,7 +669,7 @@ func (b *Bridge) answer(m orca.Message) error {
 	// When more questions come into a running turn, that is before the bot
 	// answers, and the answer follows. So a notice never closes a question.
 	if !q.Ended && b.bot.noticed[q.ID] == nil {
-		failed := orca.TurnFailed(m)
+		failed := orca.TurnFailedOrPaused(m) // The owner hears of a usage limit too.
 		b.log.Info("orca says that a turn ended with no answer", "message", q.Reply, "question", q.ID, "failed", failed)
 		b.bot.noticed[q.ID] = &look{failed: failed}
 	}

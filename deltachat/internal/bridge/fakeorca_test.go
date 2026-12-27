@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cortexobscura/orca-bridges/deltachat/internal/orca"
+	"github.com/cortexobscura/orca-bridges/core/orca"
 )
 
 const (
