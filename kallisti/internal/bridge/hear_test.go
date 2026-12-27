@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cortexobscura/orca-bridges/core/bottext"
 )
 
 // natural gives a world whose bridge also takes messages with no address.
@@ -222,7 +224,7 @@ func TestFormsAreNeverPosted(t *testing.T) {
 	w.server.say(message(12, owner, "@kali two"))
 	w.expect(sayNothing, "Done.   👍")
 	for _, text := range []string{"kali_KALI_SILENTsilent", "KALI_\x00REACT x", "KALI_SILENTLY yours"} {
-		if got := strings.Join(split(text, 100), ""); formWord.MatchString(got) {
+		if got := strings.Join(split(text, 100), ""); bottext.FormWord.MatchString(got) {
 			t.Errorf("%q: got %q", text, got)
 		}
 	}

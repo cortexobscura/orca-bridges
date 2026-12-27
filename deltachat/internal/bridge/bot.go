@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cortexobscura/orca-bridges/core/bottext"
 	"github.com/cortexobscura/orca-bridges/core/mailbox"
 	"github.com/cortexobscura/orca-bridges/core/orca"
 	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
@@ -671,7 +672,7 @@ func (b *Bridge) unanswered(q question, say string) error {
 // isAnswer reports whether a text of the bot gives the owner something, or is
 // its word that it says nothing.
 func isAnswer(text string) bool {
-	return reaction(text) != "" || strings.TrimSpace(text) == silentForm || len(split(text)) > 0
+	return bottext.Reaction(text) != "" || strings.TrimSpace(text) == silentForm || len(split(text)) > 0
 }
 
 // deliver closes a question and stores its answer in one save. mail is the id of
@@ -685,7 +686,7 @@ func (b *Bridge) deliver(q question, text, mail string) error {
 	}
 	b.log.Info("answer", "message", q.Reply, "question", q.ID, "chars", utf8.RuneCountInString(text), "parts", len(parts), "seconds", int(now.Sub(q.Sent).Seconds()))
 	s.settle(q.ID)
-	switch emoji := reaction(text); {
+	switch emoji := bottext.Reaction(text); {
 	case emoji != "":
 		s.react(q.Reply, now, emoji)
 	case strings.TrimSpace(text) == silentForm:

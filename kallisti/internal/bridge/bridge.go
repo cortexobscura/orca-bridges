@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cortexobscura/orca-bridges/core/bottext"
 	"github.com/cortexobscura/orca-bridges/core/mailbox"
 	"github.com/cortexobscura/orca-bridges/core/orca"
 	"github.com/cortexobscura/orca-bridges/core/secret"
@@ -1160,7 +1161,7 @@ func (b *Bridge) readChats(ctx context.Context) {
 					return b.unanswered(*q, sayUnread)
 				}
 				// The bot may have answered in its chat and not by mail.
-				if reaction(t.Text) == "" && len(split(t.Text, b.cfg.Limits.AnswerChars)) == 0 {
+				if bottext.Reaction(t.Text) == "" && len(split(t.Text, b.cfg.Limits.AnswerChars)) == 0 {
 					return b.unanswered(*q, sayNothing)
 				}
 				b.hasAnswer(*q, "")
@@ -1211,11 +1212,11 @@ func (b *Bridge) deliver(q question, text string) error {
 		return nil // It has its answer.
 	}
 	silent := strings.Contains(strings.ToUpper(secret.Clean(text)), silentForm)
-	if emoji := reaction(text); emoji != "" {
+	if emoji := bottext.Reaction(text); emoji != "" {
 		b.react(q, emoji)
 		return nil
 	}
-	if q.Unsure && (strings.TrimSpace(text) == "NO_REPLY" || formWord.MatchString(secret.Clean(text))) {
+	if q.Unsure && (strings.TrimSpace(text) == "NO_REPLY" || bottext.FormWord.MatchString(secret.Clean(text))) {
 		text = ""
 	}
 	parts := split(text, b.cfg.Limits.AnswerChars)
@@ -1224,7 +1225,7 @@ func (b *Bridge) deliver(q question, text string) error {
 	}
 	b.log.Info("answer", "message", q.Message, "question", q.ID, "chars", utf8.RuneCountInString(text), "parts", len(parts), "seconds", int(time.Since(q.Sent).Seconds()))
 	// The bot can find that nothing from an outage needs an answer any more.
-	if len(parts) == 0 && (q.Unsure || q.CatchUp && formWord.MatchString(secret.Clean(text))) {
+	if len(parts) == 0 && (q.Unsure || q.CatchUp && bottext.FormWord.MatchString(secret.Clean(text))) {
 		what := "nothing to post"
 		if silent {
 			what = "the bot stays silent"

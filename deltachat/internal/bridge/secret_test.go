@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cortexobscura/orca-bridges/core/bottext"
 	"github.com/cortexobscura/orca-bridges/core/secret"
 	"github.com/cortexobscura/orca-bridges/core/secret/secrettest"
 )
@@ -58,7 +59,7 @@ func TestSecretsAreRemoved(t *testing.T) {
 	if got := split("a family 👨\u200d👩\u200d👧"); !strings.Contains(got[0], "\u200d") {
 		t.Errorf("got %q", got)
 	}
-	if got := split("KALI_\u200bSILENT " + goodPAT); len(got) != 1 || formWord.MatchString(got[0]) {
+	if got := split("KALI_\u200bSILENT " + goodPAT); len(got) != 1 || bottext.FormWord.MatchString(got[0]) {
 		t.Errorf("got %q", got)
 	}
 }

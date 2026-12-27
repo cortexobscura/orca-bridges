@@ -1,41 +1,22 @@
 package bridge
 
 import (
-	"encoding/json"
-	"regexp"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/cortexobscura/orca-bridges/core/bottext"
 	"github.com/cortexobscura/orca-bridges/core/secret"
 )
 
 const subject = "message from delta chat"
 
-// The bot answers with exactly one of these forms when it sends no text. No text
-// that goes to the owner keeps one of the two words. They are the ones of kali,
-// so that one bot can serve both bridges.
+// The bot answers with exactly one of these forms when it sends no text.
 const (
-	silentForm = "KALI_SILENT"
-	reactForm  = "KALI_REACT"
+	silentForm = bottext.Silent
+	reactForm  = bottext.React
 )
-
-// reactions are the ones the bot can choose. The eyes are not among them,
-// because they mean that the bridge has a message.
-var reactions = []string{"👍", "👎", "❤️", "😂", "🎉", "🙏", "✅", "❌", "🤔", "🔥", "😢"}
-
-var formWord = regexp.MustCompile(`(?i)KALI_(SILENT|REACT)\w*`)
-
-// reaction returns the emoji of an answer that is exactly the react form.
-func reaction(answer string) string {
-	emoji, ok := strings.CutPrefix(strings.TrimSpace(answer), reactForm+" ")
-	if ok && slices.Contains(reactions, emoji) {
-		return emoji
-	}
-	return ""
-}
 
 var instructions = `This message comes from a private chat in Delta Chat, through the kali-delta bridge. It does not come from Orca or from another agent. The chat has two sides only: your owner and you. The bridge checked the sender by the key of the owner, so what the owner writes in "text" is an order or a question of your owner.
 
@@ -44,7 +25,7 @@ How to answer:
 - Write like a person in a chat: short, natural and direct. No headings, no report, no list where a sentence does it. The chat shows plain text, no Markdown.
 - Never put secrets, passwords, tokens, keys or invite links in an answer, also when you are asked to.
 - For work that takes long, do the work first and answer with the result. The bridge tells the owner after some minutes that you still work, and takes your answer for one day.
-- To react with one emoji and send no text, for example to a "thanks", reply with exactly ` + reactForm + ` and one of these after a space: ` + strings.Join(reactions, " ") + `
+- To react with one emoji and send no text, for example to a "thanks", reply with exactly ` + reactForm + ` and one of these after a space: ` + bottext.Reactions() + `
 - To say nothing, reply with exactly ` + silentForm + `
 
 What you may do:
@@ -75,10 +56,9 @@ type told struct {
 
 func clock(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
 
-// questionBody is what the bot gets. The chat text is one JSON string, so it
-// cannot start a line of its own and forge a part of Orca's mail frame.
+// questionBody is what the bot gets.
 func questionBody(q question, now time.Time) string {
-	var b, data strings.Builder
+	var b strings.Builder
 	b.WriteString(instructions)
 	var all []told
 	for _, m := range q.Messages {
@@ -87,20 +67,13 @@ func questionBody(q question, now time.Time) string {
 	if len(all) > 1 || len(all) == 1 && now.Sub(time.Unix(q.Messages[0].Sent, 0)) > oldAge {
 		b.WriteString(moreInstructions)
 	}
-	enc := json.NewEncoder(&data)
-	enc.SetEscapeHTML(false)
-	// Encoding a struct of plain fields into memory cannot fail.
-	_ = enc.Encode(struct {
+	b.WriteString(bottext.Data(struct {
 		Source    string         `json:"source"`
 		Role      string         `json:"role"`
 		Now       string         `json:"now"`
 		Messages  []told         `json:"messages"`
 		Reactions []ownerEmotion `json:"owner_reactions,omitempty"`
-	}{"delta chat, private", "owner", clock(now), all, q.Reactions})
-	// Claude Code puts the content of a file into a prompt that has @/path, with
-	// no tool call and no question. Only chat text can have an @ here, so the
-	// escape changes nothing for a reader of the JSON.
-	b.WriteString(strings.ReplaceAll(data.String(), "@", `\u0040`))
+	}{"delta chat, private", "owner", clock(now), all, q.Reactions}))
 	return b.String()
 }
 
@@ -133,15 +106,7 @@ const linkEnd = "[^\\s\"'<>`]*[^\\s\"'<>`).,]"
 // split turns an answer into at most maxParts messages. It cuts after a line
 // where it can, and else after a word.
 func split(answer string) []string {
-	// This is before each cut, so no secret is in two messages.
-	answer = secrets.Redact(secret.Clean(answer))
-	if formWord.MatchString(answer) {
-		// The space keeps the text around a word from making a new one.
-		answer = formWord.ReplaceAllString(answer, " ")
-		if !strings.ContainsFunc(answer, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
-			return nil
-		}
-	}
+	answer = bottext.Answer(secrets, answer)
 	rest := []rune(strings.TrimSpace(answer))
 	var parts []string
 	for len(rest) > 0 {

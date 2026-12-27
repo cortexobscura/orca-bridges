@@ -6,6 +6,8 @@ import (
 	"testing"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/cortexobscura/orca-bridges/core/bottext"
 )
 
 // A chat user writes this text. A quote or code must never address the bridge.
@@ -97,7 +99,7 @@ func checkSplit(t *testing.T, answer string, limit int) {
 		if strings.ContainsFunc(p, func(r rune) bool { return r != '\n' && r != '\t' && unicode.IsControl(r) }) {
 			t.Errorf("a control character is left: %q", p)
 		}
-		if formWord.MatchString(p) {
+		if bottext.FormWord.MatchString(p) {
 			t.Errorf("a part has a word of the forms: %q", p)
 		}
 		if pingAll.MatchString(p) {

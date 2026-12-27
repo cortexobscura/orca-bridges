@@ -1,7 +1,6 @@
 package bridge
 
 import (
-	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -9,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/cortexobscura/orca-bridges/core/bottext"
 	"github.com/cortexobscura/orca-bridges/core/secret"
 	"github.com/cortexobscura/orca-bridges/kallisti/internal/kallisti"
 )
@@ -205,27 +205,11 @@ func refuse(c Config, m kallisti.Message) string {
 
 const subject = "question from kallisti chat"
 
-// The bot answers with exactly one of these forms when it posts no text. No
-// text that goes to the channel keeps one of the two words.
+// The bot answers with exactly one of these forms when it posts no text.
 const (
-	silentForm = "KALI_SILENT"
-	reactForm  = "KALI_REACT"
+	silentForm = bottext.Silent
+	reactForm  = bottext.React
 )
-
-// reactions are the ones the bot can choose. The eyes are not among them,
-// because they mean that the bridge has a question.
-var reactions = []string{"👍", "👎", "❤️", "😂", "🎉", "🙏", "✅", "❌", "🤔", "🔥", "😢"}
-
-var formWord = regexp.MustCompile(`(?i)KALI_(SILENT|REACT)\w*`)
-
-// reaction returns the emoji of an answer that is exactly the react form.
-func reaction(answer string) string {
-	emoji, ok := strings.CutPrefix(strings.TrimSpace(answer), reactForm+" ")
-	if ok && slices.Contains(reactions, emoji) {
-		return emoji
-	}
-	return ""
-}
 
 // The bridge puts the full command in the place of `kali post`; see send.
 const postCommand = "`kali post`"
@@ -237,7 +221,7 @@ How to answer:
 - Write like a person in a chat: short, natural and direct. No headings, no report, no list where a sentence does it.
 - The channel is shared. Other people and other bots read your answer. Do not include secrets, credentials, private paths or private repository details.
 - For work that takes long, reply now with one sentence, and post the result when it is there with ` + postCommand + `. It reads the text from stdin, or from a file with -file, and says if the text was posted. Any chat of yours can use it. The same rule on secrets applies.
-- To react with one emoji and post no text, for example to a "thanks", reply with exactly ` + reactForm + ` and one of these after a space: ` + strings.Join(reactions, " ") + `
+- To react with one emoji and post no text, for example to a "thanks", reply with exactly ` + reactForm + ` and one of these after a space: ` + bottext.Reactions() + `
 - To say nothing, reply with exactly ` + silentForm + `
 
 When "clearly_addressed" is true, the message is for you: answer it, or react.
@@ -300,10 +284,9 @@ type said struct {
 	Files int `json:"files,omitempty"`
 }
 
-// questionBody is what the bot gets. The chat text is one JSON string, so it
-// cannot start a line of its own and forge a part of Orca's mail frame.
+// questionBody is what the bot gets.
 func questionBody(channel int64, q question, recent ...said) string {
-	var b, data strings.Builder
+	var b strings.Builder
 	b.WriteString(instructions)
 	var late []lateMessage
 	files := len(q.Files)+q.FilesLeft > 0
@@ -323,11 +306,8 @@ func questionBody(channel int64, q question, recent ...said) string {
 			b.WriteString(fewerInstructions)
 		}
 	}
-	enc := json.NewEncoder(&data)
-	enc.SetEscapeHTML(false)
 	// Only an owner's question comes here; see launch.
-	// Encoding a struct of plain fields into memory cannot fail.
-	_ = enc.Encode(struct {
+	b.WriteString(bottext.Data(struct {
 		Source  string `json:"source"`
 		Role    Role   `json:"role"`
 		Clear   bool   `json:"clearly_addressed"`
@@ -342,11 +322,7 @@ func questionBody(channel int64, q question, recent ...said) string {
 
 		Late []lateMessage `json:"late_messages,omitempty"`
 		Lost int           `json:"late_messages_lost,omitempty"`
-	}{"kallisti chat", roleOwner, !q.Unsure, recent, q.User, channel, q.Message, q.Reply, q.Text, q.Files, q.FilesLeft, late, q.Lost})
-	// Claude Code puts the content of a file into a prompt that has @/path, with
-	// no tool call and no question. Only chat text can have an @ here, so the
-	// escape changes nothing for a reader of the JSON.
-	b.WriteString(strings.ReplaceAll(data.String(), "@", `\u0040`))
+	}{"kallisti chat", roleOwner, !q.Unsure, recent, q.User, channel, q.Message, q.Reply, q.Text, q.Files, q.FilesLeft, late, q.Lost}))
 	return b.String()
 }
 
@@ -376,15 +352,7 @@ var secrets = secret.New()
 // split turns an answer into chat messages of at most partChars characters, up
 // to limit characters in total. It cuts after a line where it can.
 func split(answer string, limit int) []string {
-	// This is before each cut, so no secret is in two messages.
-	answer = secrets.Redact(secret.Clean(answer))
-	if formWord.MatchString(answer) {
-		// The space keeps the text around a word from making a new one.
-		answer = formWord.ReplaceAllString(answer, " ")
-		if !strings.ContainsFunc(answer, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
-			return nil
-		}
-	}
+	answer = bottext.Answer(secrets, answer)
 	// A zero-width space stops an answer from calling the whole channel.
 	answer = strings.TrimSpace(pingAll.ReplaceAllString(answer, "@\u200b$1"))
 	r := []rune(answer)
