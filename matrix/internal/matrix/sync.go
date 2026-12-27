@@ -13,9 +13,20 @@ import (
 	"maunium.net/go/mautrix/id"
 )
 
-// askAgain is the time between two questions for the owner's devices that an
-// event of an unknown device starts.
-const askAgain = 30 * time.Second
+// An event of a device that the owner did not sign can mean that the homeserver
+// has not told of a new signature. So the bot asks for the devices of the owner,
+// and one answer that came after a batch decides about all of the batch. No
+// token is saved before that.
+//
+// A device that nobody signed must not start a question for each event:
+const (
+	// askAgain is how long a device stays refused after an answer. In this time
+	// only the homeserver can say that it was signed.
+	askAgain = 30 * time.Second
+	// askGap is the time between two questions about different devices. The batch
+	// waits for it, so a flood of new devices slows the bot down, and no more.
+	askGap = 2 * time.Second
+)
 
 // Batch is what one answer of the homeserver has for the bridge.
 type Batch struct {
@@ -53,10 +64,12 @@ func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) 
 		return errors.New("sync: the homeserver sent no token")
 	}
 	dropEmpty(resp)
+	fresh := false // the devices of the owner are newer than the batch
 	if slices.Contains(resp.DeviceLists.Changed, c.owner) {
 		if err = c.fetchOwner(ctx); err != nil {
 			return err
 		}
+		fresh = true
 	}
 	if err = c.saveKeys(ctx, resp); err != nil {
 		return err
@@ -68,7 +81,7 @@ func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) 
 	}
 	c.step("refill")
 
-	batch, err := c.read(ctx, resp)
+	batch, err := c.read(ctx, resp, fresh)
 	if err != nil {
 		return err
 	}
@@ -117,8 +130,9 @@ func (c *Client) fetchOwner(ctx context.Context) error {
 // saveKeys lets the library work on the messages to this device, in one
 // transaction: it saves that it knows a message before it saves the key in it.
 //
-// It makes no request here, see guard. Only encrypted messages get in, so no request for a
-// key or a secret is answered, and the goroutine for that is never started.
+// It makes no request here, see guard. Only encrypted messages get in, so no
+// request for a key or a secret is answered, and the goroutine for that is
+// never started.
 func (c *Client) saveKeys(ctx context.Context, resp *mautrix.RespSync) error {
 	err := c.db.DoTxn(ctx, nil, func(ctx context.Context) error {
 		c.saving.Store(true)
@@ -180,6 +194,11 @@ func (c *Client) mendWedged(ctx context.Context) {
 	c.wedged = nil
 	c.wedgedLock.Unlock()
 	for _, w := range list {
+		// for a key that it does not know, the library would ask the homeserver.
+		device, err := c.store.FindDeviceByKey(ctx, w.user, w.key)
+		if err != nil || device == nil || device.Deleted {
+			continue
+		}
 		c.mach.UnwedgeDevice(ctx, w.user, w.key)
 	}
 }
@@ -196,7 +215,39 @@ func (c *Client) refill(ctx context.Context, left int) error {
 	return c.check()
 }
 
-func (c *Client) read(ctx context.Context, resp *mautrix.RespSync) (b Batch, err error) {
+// judge is the gate, and the question that it can start, see askAgain. fresh
+// says that the devices of the owner are newer than the event.
+func (c *Client) judge(ctx context.Context, evt *event.Event, fresh *bool) (Message, Reason, error) {
+	m, reason, err := c.gate(ctx, evt)
+	if err == nil && (reason == UnknownDevice || reason == NotSigned) {
+		session, err := c.store.GetGroupSession(ctx, evt.RoomID, evt.Content.AsEncrypted().SessionID)
+		if err != nil || session == nil {
+			return m, "", errors.Join(c.check(), err, errors.New("the key of an event is gone"))
+		}
+		writer := session.SenderKey
+		maps.DeleteFunc(c.denied, func(_ id.SenderKey, at time.Time) bool { return time.Since(at) > askAgain })
+		if _, known := c.denied[writer]; !known && !*fresh {
+			select {
+			case <-time.After(askGap - time.Since(c.asked)):
+			case <-ctx.Done():
+				return m, "", ctx.Err()
+			}
+			if err = c.fetchOwner(ctx); err != nil {
+				return m, "", err
+			}
+			c.asked, *fresh = time.Now(), true
+			m, reason, err = c.gate(ctx, evt)
+		}
+		if err == nil && reason != "" && *fresh {
+			c.denied[writer] = time.Now()
+		}
+		return m, reason, errors.Join(err, ctx.Err())
+	}
+	// when ctx has ended, the library can take that for a fault of the event.
+	return m, reason, errors.Join(err, ctx.Err())
+}
+
+func (c *Client) read(ctx context.Context, resp *mautrix.RespSync, fresh bool) (b Batch, err error) {
 	for roomID, room := range resp.Rooms.Invite {
 		for _, evt := range room.State.Events {
 			if evt != nil && evt.Type.Type == event.StateMember.Type && evt.GetStateKey() == c.http.UserID.String() {
@@ -213,14 +264,7 @@ func (c *Client) read(ctx context.Context, resp *mautrix.RespSync) (b Batch, err
 				continue
 			}
 			evt.RoomID = roomID
-			m, reason, err := c.gate(ctx, evt)
-			if err == nil && (reason == UnknownDevice || reason == NotSigned) && time.Since(c.asked) > askAgain {
-				// the homeserver may have said nothing about a new device.
-				c.asked = time.Now()
-				if err = c.fetchOwner(ctx); err == nil {
-					m, reason, err = c.gate(ctx, evt)
-				}
-			}
+			m, reason, err := c.judge(ctx, evt, &fresh)
 			if err != nil {
 				return b, err
 			}
@@ -252,5 +296,5 @@ func (c *Client) Read(ctx context.Context, event string) (Message, Reason, error
 		return Message{}, "", errors.New("ask for an event: the homeserver sent another one")
 	}
 	evt.RoomID = id.RoomID(c.pairing.Room) // the encryption has the room too
-	return c.gate(ctx, evt)
+	return c.judge(ctx, evt, new(bool))
 }

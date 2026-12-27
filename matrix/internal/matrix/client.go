@@ -76,8 +76,9 @@ type Client struct {
 	lock    *os.File
 	pairing *Pairing
 	broken  error
-	asked   time.Time   // see askAgain
-	saving  atomic.Bool // the transaction of saveKeys is open
+	asked   time.Time                  // the last good answer that askGap counts from
+	denied  map[id.SenderKey]time.Time // see askAgain
+	saving  atomic.Bool                // the transaction of saveKeys is open
 
 	wedgedLock sync.Mutex
 	wedged     []wedged
@@ -147,7 +148,7 @@ func Open(ctx context.Context, dir string, o Options) (_ *Client, err error) {
 	if info.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("others can open the folder %s: run chmod 700 on it", dir)
 	}
-	c := &Client{owner: id.UserID(o.Owner), step: o.Step}
+	c := &Client{owner: id.UserID(o.Owner), step: o.Step, denied: map[id.SenderKey]time.Time{}}
 	if c.step == nil {
 		c.step = func(string) {}
 	}
