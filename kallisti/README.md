@@ -52,7 +52,7 @@ you need:
    - it lists the channels that the account sees, your bots and your workspaces, and you choose by number. **choose a channel that you trust,** see below. in the workspace, the bridge later opens a terminal for the answers of the bot.
    - **it posts one message in the channel, after your yes.** the stored message tells it the name and the id of its own account, and that the token may post there. the server has no other way to ask for this.
    - it shows a code. post it in the channel, as the account that will be the owner. the message must have only the code. then it shows a second code: post that too, as the same account.
-   - it shows the registered id that posted both codes, and its name. this id gets full control of the bot. only a whole `yes` counts.
+   - it shows the registered id that posted both codes, and its name. this id gets full control of the bot. only a whole `yes` counts. see [how to compare the id](#how-to-compare-the-id).
    - it checks the configuration, writes it with mode 0600, and on macos offers [the start at each login](#start-at-login). for that, build the program at a path that stays, before you run the setup.
 
    | a code | |
@@ -82,6 +82,12 @@ you need:
    ```
 
 members and the other optional fields are added in the file by hand; see [roles](#roles).
+
+### how to compare the id
+
+the chat app shows a registered id in one place only: server settings (the gear next to the name of the server), "registered users". there it is the number after the name, such as `#1001`. only an admin of the server sees this list. this was read in the source of kallisti, version `811bcaf`, and not tried in the app.
+
+**an account that is no admin cannot see its own id anywhere in the app.** then ask an admin for the number, or look that both of your messages with the codes are still in the channel: another person can only take your place by deleting them.
 
 ### setup by hand
 
@@ -420,7 +426,7 @@ when the mailbox terminal is gone:
 
 when a fixed `chat_id` closes, each new question is refused too. change `chat_id` to `new` or to an open chat, and start the bridge again. with `new` the bridge starts another chat by itself.
 
-logs have ids, sizes, times and error codes, and no message text. each decision has the user id, the role and `access=allow` or `access=refuse`. `-v` also logs dropped messages from the channel, such as those of users with no role. the log never has the url of a file. the state file has the text and the files, with their urls, of waiting questions, also those that wait for orca, of questions that the bot has and that can need a second attempt (for one day at most), and of answers that are not posted yet.
+logs have ids, sizes, times and error codes, and no message text. each decision has the user id, the role and `access=allow` or `access=refuse`. `-v` also logs dropped messages from the channel, such as those of users with no role. the log never has the url of a file. the state file has the text and the files, with their urls, of waiting questions, also those that wait for orca, of questions that the bot has and that can need a second attempt (for one day at most), and of answers that are not posted yet. a message that is only a code of `kali setup`, such as `kali-AB2CD-EF3GH`, never goes to the bot: the log says so, without the code.
 
 ## development
 
