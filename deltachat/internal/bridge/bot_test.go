@@ -212,6 +212,58 @@ func TestReactionsOfTheOwner(t *testing.T) {
 	})
 }
 
+// The owner changes a reaction while its question is on the way, and the question
+// comes back.
+func TestReactionDuringTheSend(t *testing.T) {
+	t.Parallel()
+	for _, second := range []string{"", "👎"} {
+		t.Run("then "+second, func(t *testing.T) {
+			t.Parallel()
+			talk(t, func(t *testing.T, x *fixture) {
+				var a, b uint32
+				react := func(id uint32, emoji string) {
+					x.current().events <- deltachat.Event{Kind: deltachat.ReactionsChanged, ContactID: 11, ChatID: 111, MsgID: id}
+					if emoji != "" {
+						x.current().events <- deltachat.Event{Kind: deltachat.IncomingReaction, ContactID: 11, ChatID: 111, MsgID: id, Reaction: emoji}
+					}
+				}
+				x.ok(t, func() {
+					x.change(func(d *database) {
+						own := deltachat.Message{ChatID: 111, FromID: deltachat.SelfID, Text: "answer", State: deltachat.StateDelivered}
+						a, b = d.add(own), d.add(own)
+					})
+					react(a, "👍")
+					react(b, "🔥")
+					nap(time.Second)
+					x.orca.change(func() {
+						x.orca.fail["Send"] = offline()
+						x.orca.at = func(point string) {
+							if point == "before orca Send" {
+								x.orca.change(func() { x.orca.at = nil })
+								react(a, second)
+								time.Sleep(2 * time.Second)
+							}
+						}
+					})
+					x.says("next")
+					nap(7 * time.Second)
+					x.orca.change(func() { delete(x.orca.fail, "Send") })
+					nap(time.Minute)
+				})
+				got := map[uint32]string{}
+				for _, r := range x.bodies(t)[0].Reactions {
+					got[r.ID] += r.Emoji
+				}
+				want := map[uint32]string{b: "🔥"}
+				if second != "" {
+					want[a] = second
+				}
+				equal(t, "the reactions", got, want)
+			})
+		})
+	}
+}
+
 func TestFormsOfAnAnswer(t *testing.T) {
 	t.Parallel()
 	for answer, want := range map[string]struct {

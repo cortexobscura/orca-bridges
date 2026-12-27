@@ -317,7 +317,9 @@ func (s *state) take(now time.Time, limit int) question {
 }
 
 // giveBack puts a question that surely did not reach the bot in the queue again.
+// The open one has only the reactions that the owner did not change since.
 func (s *state) giveBack(q question) {
+	q.Reactions = s.Open.Reactions
 	s.Open = nil
 	s.Queue = append(q.Messages, s.Queue...)
 	s.Reactions = append(q.Reactions, s.Reactions...)
@@ -757,10 +759,15 @@ func (b *Bridge) reacted(ctx context.Context, id uint32, emoji string) {
 			if err != nil || m.ChatID != owner.Chat {
 				emoji = ""
 			}
-			if emoji == "" && !slices.ContainsFunc(s.Reactions, func(r ownerEmotion) bool { return r.ID == id }) {
+			same := func(r ownerEmotion) bool { return r.ID == id }
+			if s.Open != nil {
+				// The question can come back when Orca ends during the send.
+				s.Open.Reactions = slices.DeleteFunc(slices.Clone(s.Open.Reactions), same)
+			}
+			if emoji == "" && !slices.ContainsFunc(s.Reactions, same) {
 				return nil
 			}
-			s.Reactions = slices.DeleteFunc(s.Reactions, func(r ownerEmotion) bool { return r.ID == id })
+			s.Reactions = slices.DeleteFunc(s.Reactions, same)
 			if emoji != "" {
 				s.Reactions = append(s.Reactions, ownerEmotion{id, begin(emoji, 40), begin(m.Text, 200), m.FromID != owner.Contact})
 			}
