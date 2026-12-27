@@ -8,7 +8,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/cortexobscura/kali-delta/internal/deltachat"
+	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
 )
 
 const (

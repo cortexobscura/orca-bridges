@@ -18,9 +18,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/cortexobscura/kali/internal/github"
-	"github.com/cortexobscura/kali/internal/kallisti"
-	"github.com/cortexobscura/kali/internal/orca"
+	"github.com/cortexobscura/orca-bridges/kallisti/internal/github"
+	"github.com/cortexobscura/orca-bridges/kallisti/internal/kallisti"
+	"github.com/cortexobscura/orca-bridges/kallisti/internal/orca"
 )
 
 // Config is the whole configuration. It names the token file and never holds

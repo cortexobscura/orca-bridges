@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cortexobscura/kali/internal/bridge"
-	"github.com/cortexobscura/kali/internal/service"
+	"github.com/cortexobscura/orca-bridges/kallisti/internal/bridge"
+	"github.com/cortexobscura/orca-bridges/kallisti/internal/service"
 )
 
 // TestMain lets the test binary be the program itself.

@@ -15,8 +15,8 @@ import (
 	"slices"
 	"syscall"
 
-	"github.com/cortexobscura/kali-delta/internal/bridge"
-	"github.com/cortexobscura/kali-delta/internal/service"
+	"github.com/cortexobscura/orca-bridges/deltachat/internal/bridge"
+	"github.com/cortexobscura/orca-bridges/deltachat/internal/service"
 )
 
 const usage = `usage:

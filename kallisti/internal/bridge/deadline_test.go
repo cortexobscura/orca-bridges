@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cortexobscura/kali/internal/orca"
+	"github.com/cortexobscura/orca-bridges/kallisti/internal/orca"
 )
 
 // A mail check that hangs must not stop all later answers.

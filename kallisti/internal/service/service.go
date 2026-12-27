@@ -21,7 +21,7 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/cortexobscura/kali/internal/bridge"
+	"github.com/cortexobscura/orca-bridges/kallisti/internal/bridge"
 )
 
 // Label names the agent in launchd.

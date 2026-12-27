@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/cortexobscura/kali/internal/github"
+	"github.com/cortexobscura/orca-bridges/kallisti/internal/github"
 )
 
 const (

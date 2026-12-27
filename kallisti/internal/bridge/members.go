@@ -12,8 +12,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/cortexobscura/kali/internal/github"
-	"github.com/cortexobscura/kali/internal/kallisti"
+	"github.com/cortexobscura/orca-bridges/kallisti/internal/github"
+	"github.com/cortexobscura/orca-bridges/kallisti/internal/kallisti"
 )
 
 // A member's message becomes one of these values at once, and nothing after

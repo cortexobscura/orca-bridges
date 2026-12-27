@@ -25,7 +25,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/cortexobscura/kali-delta/internal/bridge"
+	"github.com/cortexobscura/orca-bridges/deltachat/internal/bridge"
 )
 
 const (
