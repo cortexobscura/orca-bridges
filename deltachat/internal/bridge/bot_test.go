@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -421,6 +422,268 @@ func TestOutage(t *testing.T) {
 		equal(t, "the phone", x.phone(), []string{sayOffline, "answer 1", sayOffline, "done"})
 		equal(t, "the last question", x.questions(t)[2], []string{"are you there?"})
 	})
+}
+
+// Orca comes back while nobody writes.
+func TestOutageEndsWithNoMessage(t *testing.T) {
+	t.Parallel()
+	fault := errors.New("orca output is not a result")
+	talk(t, func(t *testing.T, x *fixture) {
+		// The bridge starts at login before Orca does.
+		x.orca.offline = true
+		err := x.running(t, func(b *Bridge) { b.state.Outage = nil }, func() {
+			nap(10 * time.Minute)
+			if x.saved(t).Outage == nil {
+				t.Error("there is no outage")
+			}
+			x.orca.change(func() { x.orca.offline = false })
+			nap(idleWait + 2*time.Second)
+			if x.saved(t).Outage != nil {
+				t.Error("the outage did not end")
+			}
+			equal(t, "the number of questions", len(x.orca.questions), 0)
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		equal(t, "the phone", len(x.phone()), 0)
+
+		// Told, and the message is gone after a day. The next outage is told again.
+		x.orca.offline = true
+		err = x.running(t, func(b *Bridge) { b.state.Outage = nil }, func() {
+			x.says("a")
+			nap(25 * time.Hour)
+			equal(t, "the phone", x.phone(), []string{sayOffline, sayOld})
+			x.orca.change(func() { x.orca.offline = false })
+			nap(2 * time.Minute)
+			x.orca.change(func() { x.orca.offline = true })
+			x.says("b")
+			nap(time.Minute)
+			equal(t, "the phone", x.phone(), []string{sayOffline, sayOld, sayOffline})
+
+			// Another error while Orca starts is a fault only after 2 minutes.
+			nap(time.Hour)
+			x.orca.change(func() { x.orca.offline, x.orca.fail["Chats"] = false, fault })
+			nap(faultWait - 20*time.Second)
+			equal(t, "the phone", len(x.phone()), 3)
+			nap(time.Minute)
+			equal(t, "the phone", x.phone()[3:], []string{sayFault})
+			x.orca.change(func() { delete(x.orca.fail, "Chats") })
+			nap(time.Minute)
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		equal(t, "the phone at the end", x.phone(), []string{sayOffline, sayOld, sayOffline, sayFault, "answer 1"})
+	})
+}
+
+// While a message waits, a look that finds Orca does not end the outage: only the
+// send does.
+func TestOnlyASendEndsAnOutage(t *testing.T) {
+	t.Parallel()
+	talk(t, func(t *testing.T, x *fixture) {
+		x.orca.fail["Send"] = offline()
+		x.ok(t, func() {
+			for n := range 40 { // messages also come in the middle of a look
+				x.says(fmt.Sprint(n))
+				nap(7300 * time.Millisecond)
+			}
+			equal(t, "the phone", x.phone(), []string{sayOffline})
+			if x.saved(t).Outage == nil {
+				t.Error("the outage ended with no send")
+			}
+		})
+	})
+	talk(t, func(t *testing.T, x *fixture) {
+		x.orca.offline = true
+		err := x.running(t, func(b *Bridge) {
+			b.state.Outage = &outage{Since: b.now(), Told: true}
+		}, func() {
+			nap(10 * time.Second)
+			x.orca.change(func() {
+				x.orca.offline, x.orca.fail["Send"] = false, offline()
+				wrote := false
+				x.orca.at = func(point string) {
+					if point == "before orca Chats" && !wrote {
+						wrote = true
+						x.says("in the middle of the look")
+						time.Sleep(time.Second)
+					}
+				}
+			})
+			nap(5 * time.Minute)
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		equal(t, "the phone", len(x.phone()), 0)
+	})
+}
+
+// The first start is before Orca, so there is no mailbox yet. Orca is back when the
+// owner writes.
+func TestNoMailboxAfterAnOutage(t *testing.T) {
+	t.Parallel()
+	for wait := time.Duration(0); wait < 70*time.Second; wait += 3500 * time.Millisecond {
+		talk(t, func(t *testing.T, x *fixture) {
+			x.orca.offline = true
+			err := x.running(t, func(b *Bridge) { b.state.Outage = nil }, func() {
+				nap(3 * time.Minute)
+				x.orca.change(func() { x.orca.offline = false })
+				nap(wait)
+				x.says("hello")
+				nap(20 * time.Second)
+			})
+			if err != nil {
+				t.Error(err)
+			}
+			equal(t, fmt.Sprint("the phone after ", wait), x.phone(), []string{"answer 1"})
+		})
+	}
+}
+
+// A failed try to make a mailbox while Orca was off does not hold the next one.
+func TestMessageAtTheEndOfAnOutage(t *testing.T) {
+	t.Parallel()
+	talk(t, func(t *testing.T, x *fixture) {
+		x.orca.offline = true
+		err := x.running(t, func(b *Bridge) { b.state.Outage = nil }, func() {
+			x.says("hello")
+			nap(20 * time.Second)
+			equal(t, "the phone", x.phone(), []string{sayOffline})
+			x.orca.change(func() { x.orca.offline = false })
+			nap(20 * time.Second)
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		equal(t, "the phone at the end", x.phone(), []string{sayOffline, "answer 1"})
+	})
+}
+
+// A look with no message makes no terminal, and still ends the outage.
+func TestIdleLookMakesNoMailbox(t *testing.T) {
+	t.Parallel()
+	talk(t, func(t *testing.T, x *fixture) {
+		x.orca.offline = true
+		x.ok(t, func() {
+			nap(5 * time.Minute)
+			x.orca.change(func() { x.orca.offline, x.orca.fail["Chats"] = false, errors.New("orca output is not a result") })
+			nap(time.Hour)
+			if len(x.orca.titles) != 0 || x.saved(t).Outage == nil {
+				t.Errorf("%d terminals", len(x.orca.titles))
+			}
+			x.orca.change(func() { delete(x.orca.fail, "Chats") })
+			nap(2 * time.Minute)
+			if len(x.orca.titles) != 0 || x.saved(t).Outage != nil {
+				t.Errorf("%d terminals", len(x.orca.titles))
+			}
+			x.says("hello")
+			nap(10 * time.Second)
+			equal(t, "the phone", x.phone(), []string{"answer 1"})
+			equal(t, "the terminals", len(x.orca.titles), 1)
+		})
+	})
+}
+
+// A message that comes in a slow look with no mailbox waits for a real one.
+func TestMessageInAnIdleLook(t *testing.T) {
+	t.Parallel()
+	talk(t, func(t *testing.T, x *fixture) {
+		x.orca.offline = true
+		x.ok(t, func() {
+			nap(5 * time.Minute)
+			var once sync.Once
+			x.orca.change(func() {
+				x.orca.offline = false
+				x.orca.at = func(point string) {
+					if point == "before orca Chats" {
+						once.Do(func() {
+							x.says("hello")
+							time.Sleep(10 * time.Second)
+						})
+					}
+				}
+			})
+			nap(2 * time.Minute)
+		})
+		equal(t, "the phone", x.phone(), []string{"answer 1"})
+		equal(t, "the terminals", len(x.orca.titles), 1)
+	})
+}
+
+// A long outage with an open question is one warning, and the next one another.
+func TestOneWarningForAnOutage(t *testing.T) {
+	t.Parallel()
+	talk(t, func(t *testing.T, x *fixture) {
+		x.orca.reply = nil
+		x.ok(t, func() {
+			x.says("work")
+			nap(time.Minute)
+			for n := range 2 {
+				x.orca.change(func() { x.orca.offline = true })
+				nap(2 * time.Hour)
+				equal(t, "the warnings", strings.Count(x.log.String(), `level=WARN msg="mail check failed"`), n+1)
+				x.orca.change(func() { x.orca.offline = false })
+				nap(2 * time.Minute)
+			}
+		})
+	})
+}
+
+// A short fault before a sleep and one after it are no long one.
+func TestFaultAndSleep(t *testing.T) {
+	t.Parallel()
+	talk(t, func(t *testing.T, x *fixture) {
+		var asleep time.Duration
+		err := x.running(t, func(b *Bridge) {
+			now := b.now
+			b.now = func() (at time.Time) {
+				x.change(func(*database) { at = now().Add(asleep) })
+				return at
+			}
+		}, func() {
+			nap(time.Minute)
+			x.orca.change(func() { x.orca.fail["Chats"] = errors.New("orca output is not a result") })
+			x.says("hello")
+			nap(10 * time.Second)
+			x.change(func(*database) { asleep = 8 * time.Hour })
+			nap(100 * time.Second) // the first look waits until core is up to date
+			x.orca.change(func() { delete(x.orca.fail, "Chats") })
+			nap(time.Minute)
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		equal(t, "the phone", x.phone(), []string{"answer 1"})
+	})
+}
+
+// An answer that is ready when Orca is back does not wait for an old timer.
+func TestAnswerSoonAfterAnOutage(t *testing.T) {
+	t.Parallel()
+	for _, away := range []time.Duration{50 * time.Second, 70 * time.Second, 87 * time.Second, 5 * time.Minute} {
+		t.Run(away.String(), func(t *testing.T) {
+			t.Parallel()
+			talk(t, func(t *testing.T, x *fixture) {
+				x.orca.reply = nil
+				x.ok(t, func() {
+					x.says("work")
+					nap(time.Minute)
+					x.orca.change(func() { x.orca.offline = true })
+					nap(away) // the look that began before the outage has ended
+					equal(t, "the phone in the outage", slices.Contains(x.phone(), "done"), false)
+					x.orca.answer(x.orca.questions[0], "done")
+					x.orca.change(func() { x.orca.offline = false })
+					nap(askMax + 3*time.Second)
+					if p := x.phone(); len(p) == 0 || p[len(p)-1] != "done" {
+						t.Errorf("the phone has %q", p)
+					}
+				})
+			})
+		})
+	}
 }
 
 // Orca can also end between the check and the send.

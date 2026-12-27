@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -52,6 +53,7 @@ const (
 	makeWait  = time.Minute
 	faultWait = 2 * time.Minute
 	askMax    = 15 * time.Second
+	idleWait  = time.Minute
 
 	maxReactions = 20
 	quoteChars   = 1000
@@ -80,6 +82,11 @@ type bot struct {
 	// refused has the waiting messages that core refuses to read, by their id, with
 	// the time of the first refusal in a row.
 	refused map[uint32]time.Time
+	// idleAfter is the next look for Orca in an outage while no message waits.
+	idleAfter time.Time
+	// faultSince is the first of the failures in a row with another cause than an
+	// Orca that does not run.
+	faultSince time.Time
 	// recheck makes the next mail check read old mail too. Mail can be marked as
 	// read and lost: at a restart, after a failed check, or when an answer comes
 	// before the id of its question.
@@ -122,7 +129,9 @@ func isOffline(err error) bool {
 // work starts the calls to Orca that the state asks for.
 func (b *Bridge) work(ctx context.Context) {
 	s, now := &b.state, b.now()
-	if !b.bot.asking && !now.Before(b.bot.askAfter) && (!b.bot.ready || (s.Open == nil || b.bot.away) && b.thoughtEnds(now) && b.upToDate(now)) {
+	// An outage must also end while nobody writes.
+	idle := s.Outage != nil && len(s.Queue) == 0 && !now.Before(b.bot.idleAfter)
+	if !b.bot.asking && !now.Before(b.bot.askAfter) && (!b.bot.ready || idle || (s.Open == nil || b.bot.away) && b.thoughtEnds(now) && b.upToDate(now)) {
 		b.ask(ctx)
 	}
 	if !b.bot.checking && !now.Before(b.bot.checkAfter) && len(s.sent()) > 0 {
@@ -155,9 +164,9 @@ type place struct {
 }
 
 // target prepares a check of the mailbox and the choice of the chat for the next
-// question, which is never the bot's Home Chat. The function it returns touches
-// no state. Its place holds the mailbox to keep, also when it returns an error.
-func (b *Bridge) target(ctx context.Context) func() (place, error) {
+// question, which is never the bot's Home Chat. An idle look is one with no
+// message, and makes no mailbox. The function it returns touches no state. Its place holds the mailbox to keep, also when it returns an error.
+func (b *Bridge) target(ctx context.Context, idle bool) func() (place, error) {
 	p, c := place{mailbox: b.mailbox()}, b.folder.config
 	bot, chat := b.state.Bot, b.state.Chat
 	mayMake, makeErr := c.Workspace != "" && b.now().Sub(b.bot.madeAt) >= makeWait, b.bot.makeErr
@@ -168,7 +177,9 @@ func (b *Bridge) target(ctx context.Context) func() (place, error) {
 		if p.mailbox != "" {
 			err = b.orca.CheckTerminal(ctx, p.mailbox)
 		}
-		if orca.Gone(err) && mayMake {
+		if orca.Gone(err) && idle && c.Workspace != "" {
+			err = nil // the next message makes one
+		} else if orca.Gone(err) && mayMake {
 			p.tried = true
 			var made string
 			if made, err = b.orca.CreateTerminal(ctx, c.Workspace, mailboxTitle); err == nil {
@@ -200,7 +211,8 @@ func (b *Bridge) target(ctx context.Context) func() (place, error) {
 
 // moved notes a new mailbox and reports whether there is one.
 func (b *Bridge) moved(p place) bool {
-	if p.tried {
+	// An Orca that did not run says nothing about the next try.
+	if p.tried && !isOffline(p.makeErr) {
 		b.bot.madeAt, b.bot.makeErr = b.now(), p.makeErr
 	}
 	if p.mailbox == b.mailbox() {
@@ -215,7 +227,7 @@ func (b *Bridge) moved(p place) bool {
 // of them as one question. So it is the same after a restart, an outage, and a
 // long turn of the bot.
 func (b *Bridge) ask(ctx context.Context) {
-	find := b.target(ctx)
+	find := b.target(ctx, b.bot.ready && len(b.state.Queue) == 0)
 	c, account, chat := b.core, b.account, b.state.Owner.Chat
 	var queue []message
 	if b.state.Open == nil && b.upToDate(b.now()) {
@@ -253,7 +265,9 @@ func (b *Bridge) ask(ctx context.Context) {
 			}
 			b.bot.ready, b.bot.away = true, false
 			if s.Open != nil || !b.thoughtEnds(now) {
-				if b.reached() || changed {
+				// A message that came during this look is sent soon, and its send
+				// says if the outage ends.
+				if (s.Open != nil || len(s.Queue) == 0) && b.reached() || changed {
 					return b.commit()
 				}
 				return nil
@@ -306,7 +320,7 @@ func (b *Bridge) ask(ctx context.Context) {
 // reached ends an outage, and reports whether there was one. When a question
 // waits, only its send proves that Orca works again.
 func (b *Bridge) reached() bool {
-	b.bot.askFails = 0
+	b.bot.askFails, b.bot.faultSince = 0, time.Time{}
 	if b.state.Outage == nil {
 		return false
 	}
@@ -345,8 +359,13 @@ func (b *Bridge) unreachable(err error, now time.Time) {
 	s := &b.state
 	wait := min(backoff(b.bot.askFails), askMax)
 	b.bot.askFails++
-	b.bot.askAfter = now.Add(wait)
+	b.bot.askAfter, b.bot.idleAfter = now.Add(wait), now.Add(idleWait)
 	b.bot.ready = true
+	if isOffline(err) {
+		b.bot.faultSince = time.Time{}
+	} else if b.bot.faultSince.IsZero() {
+		b.bot.faultSince = now
+	}
 	if s.Outage == nil {
 		s.Outage = &outage{Since: now}
 	}
@@ -363,7 +382,7 @@ func (b *Bridge) unreachable(err error, now time.Time) {
 	case isOffline(err) && !o.Told:
 		o.Told = true
 		s.enqueue(last, now, sayOffline)
-	case !isOffline(err) && !o.Warned && now.Sub(o.Since) >= faultWait:
+	case !isOffline(err) && !o.Warned && now.Sub(b.bot.faultSince) >= faultWait:
 		o.Warned = true
 		b.log.Error("the bot cannot be reached for some minutes", "error", err)
 		s.enqueue(last, now, sayFault)
@@ -616,14 +635,22 @@ func (b *Bridge) readLost(ctx context.Context, boxes []string, lost []question) 
 // still goes to the bot and its answer never comes, so the owner is told one time.
 func (b *Bridge) mailFailed(ctx context.Context, err error) error {
 	b.bot.recheck = true
+	known := b.bot.away
 	b.bot.away = isOffline(err)
 	if ctx.Err() != nil {
 		return nil
 	}
 	wait := backoff(b.bot.checkFails)
+	if b.bot.away {
+		wait = min(wait, askMax) // as the look for Orca itself
+	}
 	b.bot.checkFails++
 	b.bot.checkAfter = b.now().Add(wait)
-	b.log.Warn("mail check failed", "error", err, "retry_in", wait)
+	level := slog.LevelWarn
+	if known && b.bot.away {
+		level = slog.LevelDebug // one warning for each outage
+	}
+	b.log.Log(ctx, level, "mail check failed", "error", err, "retry_in", wait)
 	s, now := &b.state, b.now()
 	if b.bot.away {
 		b.bot.mailSince = time.Time{}

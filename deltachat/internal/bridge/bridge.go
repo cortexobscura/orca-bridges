@@ -354,10 +354,10 @@ func (b *Bridge) clock(ctx context.Context) {
 	}
 	// A clock that was set back would make each wait longer.
 	b.connectAfter, b.inbox.after, b.outbox.after = now, now, now
-	b.bot.askAfter, b.bot.checkAfter = now, now
+	b.bot.askAfter, b.bot.idleAfter, b.bot.checkAfter = now, now, now
 	b.inbox.behind(now)
 	clear(b.bot.refused)
-	b.bot.mailSince = time.Time{}
+	b.bot.mailSince, b.bot.faultSince = time.Time{}, time.Time{}
 	if b.core == nil {
 		return
 	}
