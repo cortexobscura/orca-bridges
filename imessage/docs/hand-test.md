@@ -25,7 +25,7 @@ You need: a Mac with macOS 15 or newer and an administrator, your iPhone, a seco
 
 **Setup B.** In System Settings, Users & Groups, add a **standard** user, for example `imessagebot`. Log in as this user with fast user switching, so that your own user stays logged in. When the Mac asks for an Apple Account at the first login, choose to set it up later.
 
-**Setup A.** In your own user, open Messages, Settings, iMessage, and sign out.
+**Setup A.** In your own user, first write down what is there now, for the end: is "Enable Messages in iCloud" on, and is Messages in the login items? Then open Messages, Settings, iMessage, and sign out.
 
 Then, in both setups, in the user of the bot:
 
@@ -67,13 +67,13 @@ All commands from here on are for this folder and for the user of the bot.
 ./imessage-probe check
 ```
 
-**You must see:** `full disk access is missing`, and a question of macOS if Terminal can control Messages. Allow that. Then turn on Terminal in System Settings, Privacy & Security, Full Disk Access, and open Terminal again. macOS can want an administrator for that. It can count for the Terminal of all users of the Mac.
+**You must see:** `full disk access is missing`, and a question of macOS if Terminal can control Messages. Allow that. **Write down** if Terminal is on or off now in Full Disk Access. Then turn it on in System Settings, Privacy & Security, Full Disk Access, and open Terminal again. macOS can want an administrator for that. It can count for the Terminal of all users of the Mac.
 
 ```sh
 cd ~/imessage-probe && ./imessage-probe check
 ```
 
-**You must see:** the database can be read and has the known columns, the services have only `iMessage`, Messages can be controlled, and one iMessage account is on. **Write down** each other service and account in the list. If it says that a column is missing, stop here: this is a result.
+**You must see:** the database can be read and has the known columns, Messages can be controlled, and one iMessage account is on. In **setup B**, the services have only `iMessage`. In setup A, your own old messages are in this database too, so `SMS` and `RCS` can be there and say nothing. **Write down** each other service and account in the list. If it says that a column is missing, stop here: this is a result.
 
 ## 5. The pairing
 
@@ -96,7 +96,7 @@ If it says that a message does not count, write the reason down. `it was not sen
 tail -f ~/Library/Logs/imessage-probe/imessage-probe.log
 ```
 
-1. **You must see:** `full disk access is missing`. Ctrl-c ends the look at the log, not the bot. In System Settings, Privacy & Security, Full Disk Access, add `~/imessage-probe/imessage-probe` with the plus button. Turn Terminal **off** there: only `pair` and `check` needed it.
+1. **You must see:** `full disk access is missing`. Ctrl-c ends the look at the log, not the bot. In System Settings, Privacy & Security, Full Disk Access, add `~/imessage-probe/imessage-probe` with the plus button. Turn Terminal **off** there for the test, also if it was on before: only `pair` and `check` needed it.
 2. Start the bot again:
 
 ```sh
@@ -109,7 +109,7 @@ tail -f ~/Library/Logs/imessage-probe/imessage-probe.log
 ## 7. A stranger and an SMS
 
 1. The second person writes to the address of the bot. **You must see:** `refused` with `it is not from the paired address` in the log, and no answer.
-2. On the iPhone, turn iMessage off in the settings of Messages. Write to the address of the bot as a text message. **You must see:** nothing at all in the log, or `refused` with `its service is not iMessage`. **Never an answer.** The message can also land in the mailbox of the bot.
+2. On the iPhone, turn iMessage off in the settings of Messages. Write to the address of the bot as a text message. **You must see:** nothing at all in the log, or `refused` with `its service is not iMessage`. **Never an answer.** The message can also land in the mailbox of the bot. **With nothing in the log, this step does not test the rule for SMS**: no SMS came to the gate. That is likely, because the bot has only an email address. Then only the tests with invented databases prove the rule. Write down which of the two it was.
 3. Turn iMessage on again. Write "back". **You must see:** one answer. If the log refuses it, look at Send & Receive: your address must be the paired one.
 4. React to an answer with a heart, and edit one of your messages. **You must see:** no answer to either.
 
@@ -124,13 +124,15 @@ For each state, first say in the terminal of the bot's user what comes. Then sen
 | after sleep | `./imessage-probe mark -dir bot after-sleep 20` | Choose Sleep in the Apple menu. Wait 10 minutes. Send 5. Wake the Mac and log in. Send 15. |
 | background | `caffeinate -i -t 7200 & ./imessage-probe mark -dir bot background 20` | Go to another macOS user with fast user switching. Wait **one hour**. Send 20. Look at the iPhone **before** you go back. |
 
+`caffeinate -i` keeps the Mac from going to sleep by itself for two hours. So a pass for "locked" and "background" is only for a Mac that is **kept awake**. A Mac that sleeps is the state "after sleep".
+
 After each state, and once more at the end, say `./imessage-probe mark -dir bot pause`, so that other messages do not count. Then:
 
 ```sh
 ./imessage-probe report -dir bot
 ```
 
-**You must see:** `ok` for each state. After sleep, 5 can be late. In all other states, late ones are a result too.
+**You must see:** `ok` for each state. `LATE` means that all came, but a message or a delivery took more than a minute. Only "after sleep" may have it, and only for the 5 messages that you sent in the sleep. In each other state, `LATE` is **not** a pass: the state itself can have held the messages back.
 
 ## 9. A new start of the Mac
 
@@ -172,7 +174,7 @@ cp /Users/Shared/imessage-probe/new new && mv new imessage-probe
 
 ## 12. Contact Key Verification
 
-Only if you want to: turn it on for your account and for the one of the bot, and write 3 more messages. **Write down** if the numbers of `is_kt_verified` in the report change.
+Only if you want to: turn it on for your account and for the one of the bot, and write 3 more messages. **Write down** if it was on before, and if the numbers of `is_kt_verified` in the report change.
 
 ## The end: undo everything
 
@@ -184,12 +186,12 @@ In the user of the bot:
 rm -r ~/imessage-probe ~/Library/Logs/imessage-probe
 ```
 
-1. System Settings, Privacy & Security: take `imessage-probe` out of Full Disk Access with the minus button. Turn Terminal off there. In Automation, turn Messages off for `imessage-probe` and Terminal.
-2. In Messages, Settings, iMessage: sign the bot out. Take Messages out of the login items.
+1. System Settings, Privacy & Security: take `imessage-probe` out of Full Disk Access with the minus button. Set Terminal there to what you wrote down in step 4. In Automation, turn Messages off for `imessage-probe` and Terminal.
+2. In Messages, Settings, iMessage: delete the chat with your address, then sign the bot out. Take Messages out of the login items, but in setup A only if it was not there before.
 3. **Setup B:** log this user out. In your own user, delete it in Users & Groups, with its home folder.
-   **Setup A:** sign in to Messages with your own account again.
+   **Setup A:** sign in to Messages with your own account again, and turn "Enable Messages in iCloud" on again if it was on. Look that the chat with the bot is gone here too.
 4. In your own user: `rm -r /Users/Shared/imessage-probe`, and `rm dist/imessage-probe` in the repository. Delete the certificate `imessage-probe` **and its key** in Keychain Access.
-5. On the iPhone, delete the chat with the bot.
+5. On the iPhone, delete the chat with the bot. If you turned Contact Key Verification on in step 12, and it was off before, turn it off again.
 6. If you do not need the account any more, delete it at [privacy.apple.com](https://privacy.apple.com), and then the mailbox.
 
 To do the test again, start with a new folder for `-dir`. A paired folder cannot be paired again.
@@ -218,4 +220,4 @@ Setup: ____  macOS: ____  Mac: ____  Date: ____
 
 Add the report below. It has no text and no address in it.
 
-**What it decides:** B is good when all states are `ok` in setup B. If only "background" fails there, setup A or a separate Mac are left. If "locked" or "after sleep" fail in both setups, we stop here and look at another way.
+**What it decides:** B is good when all states are `ok` in setup B, where "after sleep" may be `LATE`. `LATE` in another state counts as a fail. If only "background" fails there, setup A or a separate Mac are left. If "locked" or "after sleep" fail in both setups, we stop here and look at another way.

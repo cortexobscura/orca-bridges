@@ -97,10 +97,12 @@ func (p period) result() string {
 		return ""
 	case p.open > 0:
 		return "not over yet"
-	case p.arrived == p.Expect && p.delivered == p.Expect:
-		return "ok"
+	case p.arrived != p.Expect || p.delivered != p.Expect:
+		return "NOT OK"
+	case p.late+p.slow > 0:
+		return "LATE"
 	}
-	return "NOT OK"
+	return "ok"
 }
 
 func count(s state, marks []mark, now time.Time) []period {

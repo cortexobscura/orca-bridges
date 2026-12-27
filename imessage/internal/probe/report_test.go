@@ -85,6 +85,27 @@ func TestReport(t *testing.T) {
 	}
 }
 
+func TestResult(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		want string
+		p    period
+	}{
+		{"ok", period{arrived: 20, delivered: 20}},
+		{"LATE", period{arrived: 20, delivered: 20, late: 1}},
+		{"LATE", period{arrived: 20, delivered: 20, slow: 1}},
+		{"NOT OK", period{arrived: 19, delivered: 19}},
+		{"NOT OK", period{arrived: 21, delivered: 20, lost: 1}},
+		{"NOT OK", period{arrived: 20, delivered: 19, late: 20}},
+		{"not over yet", period{arrived: 20, delivered: 19, open: 1}},
+	} {
+		c.p.mark = mark{State: "locked", Expect: 20}
+		if got := c.p.result(); got != c.want {
+			t.Errorf("%+v: got %q, want %q", c.p, got, c.want)
+		}
+	}
+}
+
 func TestMarkAndLoadRefuse(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
