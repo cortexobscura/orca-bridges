@@ -13,7 +13,7 @@ each bridge is a program of its own, with its own setup guide, configuration and
 
 the repository is one go module. only the matrix part has dependencies, everything else uses the standard library alone. [core/](core) has the code that the bridges share: the orca client, the work with launchd and systemd, the log file of a service, the state file and its lock, the filter for secrets, the strict reader of json files, the look at the mailbox terminal and the chat of the bot, and the forms of the texts to and from the bot.
 
-**next:** the rounds of the mail check are still in kallisti and delta chat and can move to the core. the gates, the delivery, the pairing and the instructions stay in each bridge, because they depend on its network and its users.
+**next:** the matrix bridge. the way is proved, and the setup, the pairing and the full loop come now. the shared core is done: the gates, the delivery, the pairing and the instructions stay in each bridge, because they depend on its network and its users.
 
 ## development
 
