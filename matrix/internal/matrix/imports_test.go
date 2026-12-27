@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -27,15 +28,16 @@ func TestOnlyThisPackageHasTheLibrary(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules") {
-			return filepath.SkipDir
-		}
-		if d.IsDir() || filepath.Ext(path) != ".go" {
-			return nil
-		}
 		name, err := filepath.Rel(root, path)
 		if err != nil {
 			return err
+		}
+		name = filepath.ToSlash(name)
+		if d.IsDir() && (name == ".git" || name == "site/node_modules") {
+			return fs.SkipDir
+		}
+		if d.IsDir() || filepath.Ext(path) != ".go" {
+			return nil
 		}
 		folder := filepath.ToSlash(filepath.Dir(name))
 		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
@@ -43,14 +45,17 @@ func TestOnlyThisPackageHasTheLibrary(t *testing.T) {
 			return err
 		}
 		for _, i := range file.Imports {
-			one := strings.Trim(i.Path.Value, "`\"")
+			one, err := strconv.Unquote(i.Path.Value)
+			if err != nil {
+				return err
+			}
 			first, _, _ := strings.Cut(one, "/")
 			if !strings.Contains(first, ".") || strings.HasPrefix(one, module) {
 				continue
 			}
 			seen[folder] = true
 			if !slices.Contains(allowed, folder) {
-				t.Errorf("%s imports %s", filepath.ToSlash(name), one)
+				t.Errorf("%s imports %s", name, one)
 			}
 		}
 		return nil
