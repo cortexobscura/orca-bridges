@@ -21,6 +21,9 @@ import (
 )
 
 const usage = `usage:
+  kali setup     [-config <file>] [-server <address>] [-token-file <file>] [-orca-bin <file>]
+                                    find the channel, the bot and the owner, and write
+                                    the configuration
   kali -config <file> [-check-config | -dry-run] [-v]   run here
   kali install   [-config <file>]   start at login, and now
   kali uninstall                    end that
@@ -137,6 +140,9 @@ func post(config, file string, in io.Reader, out io.Writer) error {
 }
 
 func command(name string, args []string, out io.Writer) error {
+	if name == "setup" {
+		return makeConfig(args)
+	}
 	fs := flag.NewFlagSet("kali "+name, flag.ContinueOnError)
 	config := fs.String("config", "", "path of the configuration file")
 	logPath := fs.String("log", "", "path of the log file, only for kali service")

@@ -134,6 +134,9 @@ func LoadConfig(path string) (Config, error) {
 
 var username = regexp.MustCompile(`^[\p{L}\p{N}_-]{1,64}$`)
 
+// ValidUsername reports whether name can be the chat name of the bridge.
+func ValidUsername(name string) bool { return username.MatchString(name) }
+
 // Validate checks all values that need no network.
 func (c Config) Validate() error {
 	if err := kallisti.CheckServer(c.Server); err != nil {

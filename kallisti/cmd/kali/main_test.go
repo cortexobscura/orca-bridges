@@ -12,7 +12,7 @@ func TestRunRefuses(t *testing.T) {
 		"no such file": {"-config", "/nonexistent"},
 		"the example":  {"-config", "../../config.example.json", "-check-config"},
 	} {
-		if err := run(args); err == nil || strings.Contains(err.Error(), "ok") {
+		if err := run(args); err == nil || strings.Contains(err.Error(), "configuration ok") {
 			t.Errorf("%s: got %v", name, err)
 		}
 	}
