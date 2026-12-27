@@ -286,6 +286,7 @@ func (b *Bridge) connect(ctx context.Context) {
 			b.core, b.account, b.events, b.born = c, account, events, now
 			b.inbox.after, b.inbox.compare, b.inbox.misses = now, true, 0
 			b.inbox.behind(now)
+			b.inbox.unnoticed = true
 			b.outbox.after, b.outbox.kept, b.outbox.again, b.outbox.ready = now, map[uint32]bool{}, nil, false
 			b.log.Info("core runs")
 			for _, note := range notes {

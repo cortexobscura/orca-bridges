@@ -117,6 +117,10 @@ kali-delta reads your message again just before the bot gets it. **a message tha
 - the delete must reach your computer first. after a start or a sleep, a question waits until core has read the relay, for a minute at most. with no network, kali-delta cannot know of a delete, and the message goes to the bot.
 - the text of a deleted message stays in `state.json` until its turn comes, for a day at most.
 
+## disappearing messages
+
+when you set a timer in the chat, your messages also go away on the computer. the time starts there when the bot has your message, and not while it waits, so it can end some time later than on your phone. **the chat of the bot in orca keeps the text.** kali-delta cannot change that. a backup of the folder keeps what was there at that time.
+
 ## name, picture and bio
 
 change `display_name`, `avatar` or `bio` in `config.json` and start `run` again. the account, the chat and the pairing stay the same. kali-delta changes only what is different.

@@ -44,7 +44,7 @@ func (b *Bridge) upToDate(now time.Time) bool {
 
 // reread looks at waiting messages again, just before the bot gets them. No event
 // is used: one that came while the bridge was down never comes again.
-func reread(ctx context.Context, c Core, account, chat uint32, queue []message) (map[message]fate, error) {
+func reread(ctx context.Context, c Core, account, chat uint32, queue []message, clock func() time.Time) (map[message]fate, error) {
 	ids, err := c.MessageIDs(ctx, account, chat)
 	if err != nil {
 		return nil, err
@@ -53,6 +53,9 @@ func reread(ctx context.Context, c Core, account, chat uint32, queue []message) 
 	for _, m := range queue {
 		fates[m] = gone
 		if !slices.Contains(ids, m.ID) {
+			if m.Expires != 0 && clock().Unix() >= m.Expires {
+				fates[m] = kept // its timer removed it, and not the owner
+			}
 			continue
 		}
 		now, err := c.Message(ctx, account, m.ID)

@@ -77,6 +77,9 @@ type message struct {
 	Forwarded bool      `json:"forwarded,omitempty"`
 	// Partial is true when it has more than its text, such as a file.
 	Partial bool `json:"partial,omitempty"`
+	// Expires is when core deletes it by its timer, in unix seconds, if that is
+	// known to run.
+	Expires int64 `json:"expires,omitempty"`
 }
 
 // question is one or more messages of the owner that go to the bot together. It

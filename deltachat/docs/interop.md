@@ -18,6 +18,7 @@ Write down the date, the app with its version and system, and the version that `
 | 10 | Write from a second device with the same profile | The bot answers, and both devices show it |
 | 11 | Ask something long. While the bot works, `kali-delta stop`, wait a minute, `kali-delta start` | The answer comes one time |
 | 12 | Log out of the computer and in again, wait a minute, and write | The bot answers, and you started nothing |
+| 13 | Set disappearing messages to one minute. Write "hello", and wait three minutes after the answer. Then set it back | Both messages are gone in the app, and the app shows no read receipt for yours |
 
 A step that fails is an issue in the repository, with the lines of the log from that time. The log has no text of a message.
 

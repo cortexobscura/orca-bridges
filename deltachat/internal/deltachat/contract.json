@@ -7,10 +7,12 @@
     "get_chat_securejoin_qr_code": {"params": ["accountId uint32", "chatId uint32?"], "result": "string"},
     "get_contact_encryption_info": {"params": ["accountId uint32", "contactId uint32"], "result": "string"},
     "get_message": {"params": ["accountId uint32", "msgId uint32"], "result": "Message"},
+    "get_message_info_object": {"params": ["accountId uint32", "messageId uint32"], "result": "MessageInfo"},
     "get_config": {"params": ["accountId uint32", "key string"], "result": "string?"},
     "get_message_ids": {"params": ["accountId uint32", "chatId uint32", "infoOnly boolean", "addDaymarker boolean"], "result": "[]uint32"},
     "get_next_event_batch": {"params": [], "result": "[]Event"},
     "is_configured": {"params": ["accountId uint32"], "result": "boolean"},
+    "marknoticed_chat": {"params": ["accountId uint32", "chatId uint32"], "result": "null"},
     "maybe_network": {"params": [], "result": "null"},
     "resend_messages": {"params": ["accountId uint32", "messageIds []uint32"], "result": "null"},
     "secure_join": {"params": ["accountId uint32", "qr string"], "result": "uint32"},
@@ -35,6 +37,7 @@
       "timestamp": "int64",
       "viewType": "Viewtype"
     },
+    "MessageInfo": {"ephemeralTimestamp": "int64?"},
     "MessageQuote": {"text": "string"}
   },
   "sent": {

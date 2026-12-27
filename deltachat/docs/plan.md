@@ -2,7 +2,7 @@
 
 The owner writes in Delta Chat. The Orca bot "kali" answers there. This plan needs the owner's approval before anyone writes code.
 
-The main idea against upstream changes: **use few calls, trust no event, and let CI find a change before we take it.** The bridge uses 18 methods and 11 message fields. All of them are the same in core v2.49.0, v2.56.0, v2.65.0 and v2.73.0.
+The main idea against upstream changes: **use few calls, trust no event, and let CI find a change before we take it.** The bridge uses 20 methods and 11 message fields, and one more of the message info. All of them are the same in core v2.49.0, v2.56.0, v2.65.0 and v2.73.0.
 
 Marks for each claim about Delta Chat:
 
@@ -46,6 +46,7 @@ The types of all parameters and results are equal in the four releases. Paramete
 | `resend_messages` | repair an answer that the core keeps or gave up | no upgrade |
 | `get_chat_securejoin_qr_code`, `set_config_from_qr` | make and withdraw the invite link | no upgrade |
 | `maybe_network` | wake the connection after sleep | works, but can be deaf for 5 minutes |
+| `marknoticed_chat`, `get_message_info_object` | disappearing messages, see section 5 | works, but the messages of the owner do not disappear on the computer |
 | `send_reaction` | 👀 and the bot's reactions | works with no reactions |
 | `get_next_event_batch` | wake up at once | works, but looks only each 30 seconds |
 | `add_account`, `add_transport_from_qr` | setup only | the running bridge does not care |
@@ -69,6 +70,7 @@ This also avoids `get_next_msgs` and `wait_next_msgs`, which are deprecated. **[
 ### fields
 
 - `Message`: `chatId`, `fromId`, `text`, `viewType`, `isInfo`, `isForwarded`, `isEdited`, `downloadState`, `timestamp`, `state`, and `quote.text`.
+- `MessageInfo`: `ephemeralTimestamp`.
 - `MessageData`, to send: `text`, `quotedMessageId`.
 
 The types are equal in the four releases. **[run]** A missing required field is never read as a zero value: the bridge stops with a clear text. Only `quote` may be empty. Unknown fields, events and enum values are ignored.
@@ -224,6 +226,12 @@ The owner decided on 2026-12-27: a message that is edited while it waits is drop
 - **A look counts only while core is up to date.** When the machine slept or core ended during the calls to Orca, the look is made again.
 - **An owner who writes without a pause** does not hold the send: after 15 seconds the messages that were looked at go, and the later ones go with the next question.
 - **Known limits.** A change between the look and the send, or one that did not reach the computer, is not seen. The bridge believes the list of core: with a list that is cut, all waiting messages that are missing in it are dropped, with one word to the owner. We know no way to such a list but a power cut.
+
+### disappearing messages
+
+Core starts the timer of a message that came in only when it is noticed or seen. **[read: receive_imf.rs:1848, ephemeral.rs:297]** So a look calls `marknoticed_chat` at its end, when it found nothing new, nothing waits for the bot, and no question is on its way to Orca. This also starts the timers of the messages from before. It sends no read receipt. **[read: chat.rs:2996]**
+
+A message that waits has no timer, so its end cannot look like a delete by the owner. One case is left: a message that comes between the list and the call. Its `state` is not 10 then. For such a one the bridge saves the end of the timer (`expires` in the queue). When it is gone after that time, the bot still gets it, and when it is gone before, the owner deleted it.
 
 ### double answers
 

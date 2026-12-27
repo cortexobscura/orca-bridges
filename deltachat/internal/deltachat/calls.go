@@ -12,6 +12,7 @@ import (
 const (
 	SelfID = 1 // the contact id of the account itself
 
+	StateFresh     = 10 // it came in, and no timer of it runs
 	StatePending   = 20 // core has the message, the relay does not
 	StateFailed    = 24 // core gave up
 	StateDelivered = 26 // the relay has it. 28 is read by the other person
@@ -194,6 +195,24 @@ func (c *Client) Message(ctx context.Context, account, id uint32) (Message, erro
 		return Message{}, fmt.Errorf("%s: %w", method, err)
 	}
 	return m, nil
+}
+
+// messageInfo is what core says about a message besides the message.
+type messageInfo struct {
+	EphemeralTimestamp int64 `json:"ephemeralTimestamp"` // null with no timer
+}
+
+// Expiry returns when core deletes a message that disappears, in unix seconds. It
+// is 0 when the message has no timer, or one that did not start.
+func (c *Client) Expiry(ctx context.Context, account, id uint32) (int64, error) {
+	info, err := get[messageInfo](ctx, c, "get_message_info_object", account, id)
+	return info.EphemeralTimestamp, err
+}
+
+// Notice marks all messages of a chat as noticed. This starts the timers of the
+// ones that disappear, and sends no read receipt.
+func (c *Client) Notice(ctx context.Context, account, chat uint32) error {
+	return c.do(ctx, "marknoticed_chat", account, chat)
 }
 
 // Send gives a text to core, as a reply when quoted is not 0, and returns the

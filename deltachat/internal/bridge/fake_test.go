@@ -42,6 +42,10 @@ type world struct {
 	// calls has the names of all calls. at runs at both sides of each one.
 	calls []string
 	at    func(point string)
+	// timer is the one of the chat, for messages that disappear, and ends has the
+	// time of the ones whose timer runs.
+	timer time.Duration
+	ends  map[uint32]int64
 	// strip is what core does to the text of a message that it sends.
 	strip func(string) string
 }
@@ -50,6 +54,12 @@ type world struct {
 func (f *fakeCore) enter(ctx context.Context, method string) error {
 	f.db.mu.Lock()
 	f.db.calls = append(f.db.calls, method)
+	for id, end := range f.db.ends {
+		if time.Now().Unix() >= end {
+			f.db.erase(id)
+			delete(f.db.ends, id)
+		}
+	}
 	at, hangs := f.db.at, f.db.hang == method
 	f.db.mu.Unlock()
 	if at != nil {
@@ -105,6 +115,36 @@ func (f *fakeCore) MessageIDs(ctx context.Context, _, chat uint32) ([]uint32, er
 		f.t.Errorf("the chat %d was read", chat)
 	}
 	return slices.Clone(f.db.list), nil
+}
+
+func (f *fakeCore) Notice(ctx context.Context, _, chat uint32) error {
+	if err := f.enter(ctx, "Notice"); err != nil {
+		return err
+	}
+	f.db.mu.Lock()
+	defer f.db.mu.Unlock()
+	if err := f.err("Notice"); err != nil {
+		return err
+	}
+	for id, m := range f.db.messages {
+		if m.ChatID == chat && m.State == deltachat.StateFresh {
+			m.State = 13
+			f.db.messages[id] = m
+			if f.db.timer != 0 {
+				f.db.ends[id] = time.Now().Add(f.db.timer).Unix()
+			}
+		}
+	}
+	return nil
+}
+
+func (f *fakeCore) Expiry(ctx context.Context, _, id uint32) (int64, error) {
+	if err := f.enter(ctx, "Expiry"); err != nil {
+		return 0, err
+	}
+	f.db.mu.Lock()
+	defer f.db.mu.Unlock()
+	return f.db.ends[id], nil
 }
 
 func (f *fakeCore) Send(ctx context.Context, _, chat uint32, text string, quoted uint32) (uint32, error) {
@@ -189,6 +229,9 @@ func (d *database) add(m deltachat.Message) uint32 {
 	}
 	if m.ViewType == "" {
 		m.ViewType = "Text"
+	}
+	if m.State == 0 {
+		m.State = deltachat.StateFresh
 	}
 	d.messages[d.last] = m
 	if m.ChatID == 111 {
@@ -277,6 +320,7 @@ func paired(t *testing.T) *fixture {
 	x.config.Bot, x.config.Workspace, x.config.OrcaBin = botID, workspace, "/bin/false"
 	d := x.db
 	d.seen, d.emoji, d.broken = map[uint32]bool{}, map[uint32]string{}, map[uint32]error{}
+	d.ends = map[uint32]int64{}
 	d.config = nil
 	d.last = 19
 	d.add(deltachat.Message{ChatID: 111, FromID: 11, Text: "the code"})

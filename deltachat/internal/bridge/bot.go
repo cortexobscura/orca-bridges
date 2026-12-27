@@ -242,7 +242,7 @@ func (b *Bridge) ask(ctx context.Context) {
 		if err == nil && len(queue) > 0 {
 			// This is the last step before the send, because the owner can take a
 			// message back until then.
-			fates, unread = reread(ctx, c, account, chat, queue)
+			fates, unread = reread(ctx, c, account, chat, queue, b.now)
 		}
 		return func() error {
 			b.bot.asking = false

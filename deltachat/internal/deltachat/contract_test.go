@@ -283,6 +283,8 @@ var calls = map[string]func(context.Context, *Client) error{
 	"MaybeNetwork":    func(x context.Context, c *Client) error { return c.MaybeNetwork(x) },
 	"MessageIDs":      func(x context.Context, c *Client) error { _, err := c.MessageIDs(x, 1, 2); return err },
 	"Message":         func(x context.Context, c *Client) error { _, err := c.Message(x, 1, 2); return err },
+	"Expiry":          func(x context.Context, c *Client) error { _, err := c.Expiry(x, 1, 2); return err },
+	"Notice":          func(x context.Context, c *Client) error { return c.Notice(x, 1, 2) },
 	"Send":            func(x context.Context, c *Client) error { _, err := c.Send(x, 1, 2, "x", 3); return err },
 	"Resend":          func(x context.Context, c *Client) error { return c.Resend(x, 1, 2) },
 	"React":           func(x context.Context, c *Client) error { return c.React(x, 1, 2, "x") },
@@ -377,7 +379,7 @@ func TestContractFitsClient(t *testing.T) {
 	}
 
 	// The Go types have the same fields as the contract.
-	for name, v := range map[string]any{"Message": Message{}, "MessageQuote": Quote{}} {
+	for name, v := range map[string]any{"Message": Message{}, "MessageQuote": Quote{}, "MessageInfo": messageInfo{}} {
 		if got := goFields(v); !maps.Equal(got, goTypes(want.Read[name])) {
 			t.Errorf("%s: the client has %v, the contract has %v", name, got, want.Read[name])
 		}
@@ -421,7 +423,7 @@ func goFields(v any) map[string]string {
 
 // goTypes turns types of the contract into the kinds that Go has for them.
 func goTypes(fields map[string]string) map[string]string {
-	kinds := map[string]string{"uint32": "uint32", "int64": "int64", "string": "string", "boolean": "bool",
+	kinds := map[string]string{"uint32": "uint32", "int64": "int64", "int64?": "int64", "string": "string", "boolean": "bool",
 		"MessageQuote?": "ptr", "DownloadState": "string", "Viewtype": "string"}
 	out := map[string]string{}
 	for name, t := range fields {

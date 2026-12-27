@@ -38,7 +38,9 @@ type inbox struct {
 	// synced is true when core has read the relay since its start, or since a
 	// sleep of the machine. After syncBy nothing waits for it any more.
 	synced bool
-	syncBy time.Time
+	// unnoticed is true when the chat can have messages whose timer did not start.
+	unnoticed bool
+	syncBy    time.Time
 	// fails counts the errors for a message, and since has the first look that
 	// found one which is not fully there.
 	fails map[uint32]int
@@ -54,11 +56,15 @@ type found struct {
 	own   map[uint32]deltachat.Message
 	// slow is true when core gave no answer in time for a message.
 	slow bool
+	// noticed is true when the timers of the messages were started, or refused.
+	noticed   bool
+	noticeErr error
 }
 
 type numbered struct {
 	id uint32
 	deltachat.Message
+	expires int64
 }
 
 // look reads the chat of the owner. The list is the only source for what is
@@ -79,9 +85,16 @@ func (b *Bridge) look(ctx context.Context) {
 			own = append(own, i.ID)
 		}
 	}
+	// The timer of a message starts only when the bot has it, or its end would look
+	// like a delete by the owner. Only a look fills the queue, or a send that fails,
+	// so no message starts to wait before the call ends.
+	notice := b.inbox.unnoticed && len(s.Queue) == 0 && (s.Open == nil || s.Open.ID != "")
 	c, account, chat := b.core, b.account, s.Owner.Chat
 	b.start(func() func() error {
 		f, err := readChat(ctx, c, account, chat, floor, known, own, compare)
+		if notice && err == nil && len(f.fresh)+len(f.bad) == 0 && !f.slow {
+			f.noticed, f.noticeErr = true, c.Notice(ctx, account, chat)
+		}
 		return func() error {
 			b.looking = false
 			if b.core != c || ctx.Err() != nil {
@@ -93,6 +106,12 @@ func (b *Bridge) look(ctx context.Context) {
 				return nil
 			}
 			b.inbox.misses, b.outbox.ready = 0, true
+			if f.noticed {
+				b.inbox.unnoticed = false // after an error the next message tries it again
+			}
+			if f.noticeErr != nil {
+				b.log.Warn("the timers of disappearing messages did not start", "reason", reason(f.noticeErr))
+			}
 			return b.looked(f, own)
 		}
 	})
@@ -118,10 +137,15 @@ func readChat(ctx context.Context, c Core, account, chat, floor uint32, known ma
 		return f, err
 	}
 	// read returns false when the rest of this look has no sense.
-	read := func(id uint32, use func(deltachat.Message), failed func()) bool {
+	read := func(id uint32, use func(deltachat.Message, int64), failed func()) bool {
 		var m deltachat.Message
-		if m, err = c.Message(ctx, account, id); err == nil {
-			use(m)
+		var expires int64
+		if m, err = c.Message(ctx, account, id); err == nil && m.FromID != deltachat.SelfID && m.State != deltachat.StateFresh {
+			// It came between a look and the call that starts the timers.
+			expires, err = c.Expiry(ctx, account, id)
+		}
+		if err == nil {
+			use(m, expires)
 			return true
 		}
 		select {
@@ -142,9 +166,9 @@ func readChat(ctx context.Context, c Core, account, chat, floor uint32, known ma
 		if id <= floor || isKnown && (!compare || at == 0) {
 			continue
 		}
-		if !read(id, func(m deltachat.Message) {
+		if !read(id, func(m deltachat.Message, expires int64) {
 			if !isKnown || m.Timestamp != at {
-				f.fresh = append(f.fresh, numbered{id, m})
+				f.fresh = append(f.fresh, numbered{id, m, expires})
 			}
 		}, func() {
 			if !isKnown {
@@ -155,7 +179,7 @@ func readChat(ctx context.Context, c Core, account, chat, floor uint32, known ma
 		}
 	}
 	for _, id := range own {
-		if slices.Contains(f.ids, id) && !read(id, func(m deltachat.Message) { f.own[id] = m }, func() {}) {
+		if slices.Contains(f.ids, id) && !read(id, func(m deltachat.Message, _ int64) { f.own[id] = m }, func() {}) {
 			return f, err
 		}
 	}
@@ -174,6 +198,7 @@ func (b *Bridge) looked(f found, own []uint32) error {
 		}
 	}
 	var old []uint32
+	b.inbox.unnoticed = b.inbox.unnoticed || len(f.fresh) > 0
 	for _, m := range f.fresh {
 		delete(b.inbox.fails, m.id)
 		partial := m.DownloadState != deltachat.DownloadDone
@@ -204,7 +229,7 @@ func (b *Bridge) looked(f found, own []uint32) error {
 		case utf8.RuneCountInString(text) > maxChars:
 			s.enqueue(m.id, now, sayLong)
 		default:
-			q := message{ID: m.id, Text: text, Sent: m.Timestamp, Got: now, Forwarded: m.IsForwarded, Partial: partial || m.ViewType != "Text"}
+			q := message{ID: m.id, Text: text, Sent: m.Timestamp, Got: now, Forwarded: m.IsForwarded, Partial: partial || m.ViewType != "Text", Expires: m.expires}
 			if m.Quote != nil {
 				q.Quote = begin(m.Quote.Text, quoteChars)
 			}

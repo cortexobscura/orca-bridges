@@ -41,6 +41,8 @@ type Core interface {
 	StartIO(ctx context.Context, account uint32) error
 	Events(ctx context.Context, account uint32) ([]deltachat.Event, error)
 	Message(ctx context.Context, account, id uint32) (deltachat.Message, error)
+	Expiry(ctx context.Context, account, id uint32) (int64, error)
+	Notice(ctx context.Context, account, chat uint32) error
 	Chat(ctx context.Context, account, contact uint32) (uint32, error)
 	Fingerprints(ctx context.Context, account, contact uint32) ([2]string, error)
 	InviteLink(ctx context.Context, account uint32) (string, error)

@@ -159,6 +159,7 @@ Also: I found no downgrade path for `dc.db` in `src/sql/migrations.rs` (Source).
 | Can an id come back? | After a power cut, yes: core does not sync each write. | `src/sql.rs:765` | Source |
 | Does an edit change `timestamp`? | No. | `src/chat.rs:2801` | Source |
 | Are the calls the same in 2.49.0, 2.56.0, 2.65.0 and 2.73.0? | Yes, for all methods and fields that the plan names. | E, `--openrpc` | Checked |
+| Does the timer of a received message start by itself? | No. It starts when the message is noticed or seen. `marknoticed_chat` starts it, and sends no read receipt for a message. | `src/receive_imf.rs:1848`; `src/ephemeral.rs:297`; `src/chat.rs:2996` | Source |
 
 Not proven: the real send limits of the relay, `state` 24 in a live run, the Linux and Intel binaries, a move to another machine, and that a second device of the owner has the same key.
 
