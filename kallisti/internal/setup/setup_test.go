@@ -452,3 +452,23 @@ func TestWordAboutTheMessagesThatStay(t *testing.T) {
 		})
 	}
 }
+
+// A replacement that does not happen leaves the old bridge as it was.
+func TestStopAtTheWriteKeepsTheState(t *testing.T) {
+	w := newWorld(t)
+	state := filepath.Join(filepath.Dir(w.s.Config), "state.json")
+	text := `{"version":1,"server":"` + w.server.URL + `","channel_id":9,"started":true,"floor":7}`
+	if err := os.WriteFile(state, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.cancel()
+	w.s.last = 103
+	c := file{Server: w.s.Server, TokenFile: w.s.TokenFile, Username: "kali", Channel: channel, Users: []bridge.User{{ID: person, Role: "owner"}},
+		Bot: botID, Chat: orca.NewChat, Workspace: "/a/main", StateFile: state, OrcaBin: w.s.OrcaBin}
+	if err := w.s.write(w.ctx, c, false); !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v", err)
+	}
+	if b, err := os.ReadFile(state); err != nil || string(b) != text { // #nosec G304 -- a path of the test.
+		t.Errorf("the state is %s, %v", b, err)
+	}
+}

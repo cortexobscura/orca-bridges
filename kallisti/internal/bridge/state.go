@@ -282,19 +282,28 @@ func Running(stateFile string) (pid int, running bool, err error) {
 // SkipTo makes the bridge treat all messages up to an id as older than its first
 // start, and calls then while no bridge can start with this state file. A state
 // file that is not there stays away: the first start skips old messages itself.
+// When then fails, the state file has its old floor again.
 func SkipTo(c Config, id int64, then func() error) error {
 	s, err := openStore(c)
 	if err != nil {
 		return err
 	}
 	defer s.close()
-	if s.Started && s.Floor < id {
-		s.Floor = id
-		if err = s.save(); err != nil {
-			return err
+	old := s.Floor
+	if !s.Started || old >= id {
+		return then()
+	}
+	s.Floor = id
+	if err = s.save(); err == nil {
+		err = then()
+	}
+	if err != nil {
+		s.Floor = old
+		if back := s.save(); back != nil {
+			err = errors.Join(err, fmt.Errorf("the bridge can skip messages up to id %d, because its state file did not get the old value back: %w", id, back))
 		}
 	}
-	return then()
+	return err
 }
 
 // Work counts what a state file holds, for a status command.

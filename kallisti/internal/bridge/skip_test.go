@@ -100,3 +100,44 @@ func TestOnlyCodesAreDropped(t *testing.T) {
 		}
 	}
 }
+
+// When the step after the new floor fails, the bridge that stays must not skip
+// messages.
+func TestSkipToPutsTheFloorBack(t *testing.T) {
+	errThen, errDisk := errors.New("then"), errors.New("disk")
+	c := Config{Server: "https://chat.example.org", Channel: channel, StateFile: filepath.Join(t.TempDir(), "state.json")}
+	s, err := openStore(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Started, s.Floor = true, 20
+	if err = s.save(); err != nil {
+		t.Fatal(err)
+	}
+	s.close()
+	floor := func() int64 {
+		got, err := loadState(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Floor
+	}
+	err = SkipTo(c, 50, func() error {
+		if got := floor(); got != 50 {
+			t.Errorf("floor %d before the step", got)
+		}
+		return errThen
+	})
+	if !errors.Is(err, errThen) || floor() != 20 {
+		t.Errorf("floor %d, %v", floor(), err)
+	}
+	// A folder that takes no file keeps the new floor, and the error says it.
+	dir := filepath.Dir(c.StateFile)
+	err = SkipTo(c, 50, func() error { return errors.Join(errDisk, os.Chmod(dir, 0o500)) }) // #nosec G302 -- a folder.
+	if back := os.Chmod(dir, 0o700); back != nil {                                          // #nosec G302 -- a folder.
+		t.Fatal(back)
+	}
+	if os.Geteuid() != 0 && (!errors.Is(err, errDisk) || !strings.Contains(err.Error(), "up to id 50")) {
+		t.Errorf("got %v", err)
+	}
+}
