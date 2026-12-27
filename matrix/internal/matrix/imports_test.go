@@ -1,37 +1,66 @@
 package matrix_test
 
 import (
-	"os/exec"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
 // TestOnlyThisPackageHasTheLibrary keeps the dependencies of this bridge out of
-// the rest of the repository, which has the standard library alone.
+// the rest of the repository, which has the standard library alone. It reads
+// each go file, so no build tag and no name of a system hides an import, and a
+// saved result of the test does not count after a change of any of them.
 func TestOnlyThisPackageHasTheLibrary(t *testing.T) {
 	const module = "github.com/cortexobscura/orca-bridges/"
-	out, err := exec.CommandContext(t.Context(), "go", "list", "-f",
-		`{{.ImportPath}}|{{join .Imports " "}} {{join .TestImports " "}} {{join .XTestImports " "}}`, module+"...").CombinedOutput()
-	if err != nil {
-		t.Fatalf("%v: %s", err, out)
+	allowed := []string{"matrix/internal/matrix", "matrix/internal/matrix/matrixtest"}
+	root := filepath.Join("..", "..", "..")
+	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+		t.Fatal("this is not the top of the repository:", err)
 	}
-	seen := false
-	for line := range strings.Lines(string(out)) {
-		name, imports, _ := strings.Cut(strings.TrimSpace(line), "|")
-		if strings.Contains(name, ".test") {
-			continue // a package that go builds for a test; its imports are in the lists of the real one
+	seen := map[string]bool{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-		inside := strings.HasPrefix(name, module+"matrix/internal/matrix")
-		for one := range strings.FieldsSeq(imports) {
+		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules") {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || filepath.Ext(path) != ".go" {
+			return nil
+		}
+		name, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		folder := filepath.ToSlash(filepath.Dir(name))
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		for _, i := range file.Imports {
+			one := strings.Trim(i.Path.Value, "`\"")
 			first, _, _ := strings.Cut(one, "/")
-			foreign := strings.Contains(first, ".") && !strings.HasPrefix(one, module)
-			seen = seen || (foreign && inside)
-			if foreign && !inside {
-				t.Errorf("%s imports %s", name, one)
+			if !strings.Contains(first, ".") || strings.HasPrefix(one, module) {
+				continue
+			}
+			seen[folder] = true
+			if !slices.Contains(allowed, folder) {
+				t.Errorf("%s imports %s", filepath.ToSlash(name), one)
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !seen {
-		t.Error("the test does not see the imports of this package")
+	for _, folder := range allowed {
+		if !seen[folder] {
+			t.Errorf("the test does not see the imports of %s", folder)
+		}
 	}
 }
