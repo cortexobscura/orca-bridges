@@ -1,7 +1,7 @@
 // Package mailbox has what each bridge does with its mailbox terminal in Orca:
-// it finds the place for the next question, and it finds out what became of a
-// question whose answer did not come by mail. What a bridge says about that, and
-// when, is its own work.
+// it finds the place for the next question, it keeps the record of the questions
+// that were sent, and it finds out what became of one whose answer did not come by
+// mail. What a bridge says about that, and when, is its own work.
 package mailbox
 
 import (
