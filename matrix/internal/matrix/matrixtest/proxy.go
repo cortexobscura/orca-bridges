@@ -1,0 +1,105 @@
+package matrixtest
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// proxy stands between the bot and its homeserver. It is the homeserver that
+// lies, and it sees each request.
+type proxy struct {
+	*httptest.Server
+	target string
+
+	lock sync.Mutex
+	seen []call
+	lies map[string]func(obj) // by the end of the path
+}
+
+type call struct {
+	path  string
+	query url.Values
+	body  obj
+}
+
+func newProxy(target string) *proxy {
+	p := &proxy{target: target, lies: map[string]func(obj){}}
+	p.Server = httptest.NewServer(p)
+	return p
+}
+
+// lie changes each answer to a request whose path ends like this.
+func (p *proxy) lie(end string, change func(obj)) {
+	p.lock.Lock()
+	defer p.lock.Unlock()
+	p.lies[end] = change
+}
+
+// calls returns the requests whose path has this part.
+func (p *proxy) calls(part string) (list []call) {
+	p.lock.Lock()
+	defer p.lock.Unlock()
+	for _, c := range p.seen {
+		if strings.Contains(c.path, part) {
+			list = append(list, c)
+		}
+	}
+	return list
+}
+
+// query returns one value of the address of each of these requests.
+func (p *proxy) query(part, name string) (list []string) {
+	for _, c := range p.calls(part) {
+		list = append(list, c.query.Get(name))
+	}
+	return list
+}
+
+func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	in, _ := io.ReadAll(r.Body)
+	c := call{path: r.URL.Path, query: r.URL.Query()}
+	_ = json.Unmarshal(in, &c.body)
+	var change func(obj)
+	p.lock.Lock()
+	p.seen = append(p.seen, c)
+	for end, f := range p.lies {
+		if strings.HasSuffix(r.URL.Path, end) {
+			change = f
+		}
+	}
+	p.lock.Unlock()
+
+	// #nosec G704 -- the target is the test server that the caller named.
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, p.target+r.URL.RequestURI(), bytes.NewReader(in))
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	req.Header.Set("Authorization", r.Header.Get("Authorization"))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req) // #nosec G704 -- see above
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	out, _ := io.ReadAll(resp.Body)
+	if change != nil {
+		var o obj
+		if json.Unmarshal(out, &o) == nil {
+			change(o)
+			out, _ = json.Marshal(o)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(out)))
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(out) // #nosec G705 -- json between two test programs
+}
