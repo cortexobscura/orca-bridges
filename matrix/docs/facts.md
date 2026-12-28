@@ -374,11 +374,11 @@ The proofs with 5 and 9 kill at 10 and 8 smaller steps of the way in, such as be
 
 ## Not tested
 
-- More than the steps of [hand-test.md](hand-test.md) with a real client. All owners in the proofs are the same library as the bot. A fault that both sides share would not show there. That test was with `matrix-probe`. `kali-matrix` itself was used one time, on 2026-12-28, in Sable v2 with a real homeserver and a real Orca bot: the setup, the pairing, one question and one answer worked. The list for the rest is [interop.md](interop.md), and it has no results yet.
+- More than the steps of [hand-test.md](hand-test.md) with a real client. All owners in the proofs are the same library as the bot. A fault that both sides share would not show there. That test was with `matrix-probe`. `kali-matrix` itself was first used on 2026-12-28, in Sable v2 with a real homeserver and a real Orca bot: the setup, the pairing, one question and one answer worked. Later that day it ran as the service on macOS, real questions got their answers through it, and the owner did steps 3 to 8, 10 and 11 of [interop.md](interop.md#results). Steps 9 and 12 are not done, and steps 1 and 2 were not done again on that version.
 - A server with federation, a proxy with TLS, or real delays.
 - Loss of power. A `kill -9` does not lose what the system has not yet written to the disk. The database syncs at each commit.
 - What a real client does after a room upgrade: if it still lets the owner write in the old room, and if it invites the bot into the newer one.
-- A real Orca bot with more than one question, and how Sable shows a reply, a reaction and a notice of the bot.
+- How a notice of the bot looks in Sable beside a normal message: nobody wrote it down.
 - The service with a real login at macOS. That launchd starts it when the file is loaded is checked, and launchd does this at each login. With systemd, a new start of the systemd of the user was checked one time by hand. A shutdown of the computer was not tried.
 - A disk that is really full or broken. The proofs make them up.
 - Whether goolm is right in itself. We know of no audit.

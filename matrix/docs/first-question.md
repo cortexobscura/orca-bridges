@@ -4,7 +4,7 @@ the steps from `config.json` to the answer in your client. all names here are ma
 
 **live** marks a step that changes the real account of the bot on the homeserver, or gives work to the real bot. all other steps only read, or change files on this computer.
 
-one owner has done this one time, on 2026-12-28, with sable v2 and a real homeserver: setup, the pairing, one question and one answer worked. nothing else was seen with a real client. so take a harmless question, and stop at the first thing that is not as it says here.
+one owner has done this one time, on 2026-12-28, with sable v2 and a real homeserver: setup, the pairing, one question and one answer worked. what was seen later with the service is in [the results of the list by hand](interop.md#results). so take a harmless question, and stop at the first thing that is not as it says here.
 
 ## before
 

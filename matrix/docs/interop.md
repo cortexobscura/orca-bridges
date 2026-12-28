@@ -35,20 +35,22 @@ After the list, the bridge runs for a week. Write down each message that got no 
 
 ## results
 
-Date: . Sable: . Homeserver: . Commit: .
+Date: 2026-12-28. Sable: v2. Homeserver: . Commit: a0b0891.
+
+On macOS, with the service and a real bot.
 
 | step | right? | what was seen |
 | --- | --- | --- |
-| 1 | | |
-| 2 | | |
-| 3 | | |
-| 4 | | |
-| 5 | | |
-| 6 | | |
-| 7 | | |
-| 8 | | |
-| 9 | | |
-| 10 | | |
-| 11 | | |
-| 12 | | |
-| a week | | |
+| 1 | | Not done again on this version |
+| 2 | | Not done again on this version |
+| 3 | yes | The owner says that it worked, and the log agrees |
+| 4 | yes | The owner says that it worked, and the log agrees |
+| 5 | yes | The owner says that it worked, and the log agrees |
+| 6 | yes | The owner says that it worked |
+| 7 | yes | The owner says that it worked. The log shows that the changed message did not reach the bot |
+| 8 | yes | The owner says that it worked. The log shows that the deleted message did not reach the bot |
+| 9 | | Not done yet |
+| 10 | yes | The owner says that it worked, and the log agrees |
+| 11 | yes | The owner says that it worked, and the log agrees |
+| 12 | | Not done yet |
+| a week | | Runs until 2027-01-04 |

@@ -1,6 +1,6 @@
 # matrix
 
-a bridge between one person on matrix and an orca bot, in encrypted rooms. you write to the bot, it gets your message in orca, and its answer comes back as a reply. **it is new:** on 2026-12-28 one real owner paired it in sable v2, and one real question got one answer from a real bot. no more than that was seen with a real client. all the rest was tested with made up accounts and a fake orca. it works in a terminal and as a service that starts at login, and nobody has used the service with a real bot yet. [the first real question](docs/first-question.md) is a list of all steps, and says which ones change the account of the bot.
+a bridge between one person on matrix and an orca bot, in encrypted rooms. you write to the bot, it gets your message in orca, and its answer comes back as a reply. **it is new:** it is in its first week of real use, which runs until 2027-01-04. on 2026-12-28 the service ran on macos with a real bot, one owner used it in sable v2, and real questions got their answers through it. part of [the list by hand](docs/interop.md#results) is done. the rest was tested with made up accounts and a fake orca. it works in a terminal and as a service that starts at login. [the first real question](docs/first-question.md) is a list of all steps, and says which ones change the account of the bot.
 
 ## what you need
 
@@ -131,7 +131,7 @@ the bridge can end at any moment, also in the middle of a send.
 
 ### what is not tested
 
-with a real client, a real bot and a real orca: all but the pairing, one question and its answer. also federation, a loss of power, weeks of work without a stop, and two computers with the same folder. all of it is in [docs/facts.md](docs/facts.md#not-tested), and [docs/interop.md](docs/interop.md) is the list to do by hand.
+with a real client, a real bot and a real orca: a device that you have not verified, and a new login to the computer, which are steps 9 and 12 of [the list by hand](docs/interop.md). also federation, a loss of power, weeks of work without a stop, and two computers with the same folder. more is in [docs/facts.md](docs/facts.md#not-tested).
 
 ## status
 
@@ -299,7 +299,7 @@ these commands need `~/.local/bin` in your `PATH`. if it is not there, run `expo
 | [docs/facts.md](docs/facts.md) | what was proved, what was wrong in the plan, and what is not tested |
 | [docs/hand-test.md](docs/hand-test.md) | the test by hand with a real client, and its result |
 | [docs/first-question.md](docs/first-question.md) | the steps to the first real question |
-| [docs/interop.md](docs/interop.md) | the list to do by hand with a real client and the service. it has no results yet |
+| [docs/interop.md](docs/interop.md) | the list to do by hand with a real client and the service, and its results so far |
 | [cmd/kali-matrix](cmd/kali-matrix/main.go) | the program |
 | [internal/bridge](internal/bridge) | the configuration, the locks, setup, pair, status, and the bridge: the way in, orca, and the way out |
 | [internal/service](internal/service) | the service for launchd and systemd |
