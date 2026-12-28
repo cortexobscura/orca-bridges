@@ -245,14 +245,14 @@ func TestFloodOfSignatures(t *testing.T) {
 // the memory.
 func TestTooBig(t *testing.T) {
 	big := strings.Repeat("x", 500_000)
-	c, used := flood(t, `{"next_batch":"next","to_device":{"events":[`, 200, func(int) string {
+	c, used := flood(t, `{"next_batch":"next","to_device":{"events":[`, 140, func(int) string {
 		return `{"type":"m.room.encrypted","sender":"@owner:example.org","content":{"a":"` + big + `"}},`
 	}, `{}]}}`)
 	_, err := c.takes(t)
 	if !errors.Is(err, ErrBig) || Why(err) != ErrBig.Error() {
 		t.Errorf("%v, %s", err, Why(err))
 	}
-	c, _ = flood(t, `{"joined_rooms":["`, 200, func(int) string { return big }, `"]}`)
+	c, _ = flood(t, `{"joined_rooms":["`, 140, func(int) string { return big }, `"]}`)
 	if _, err = c.http.JoinedRooms(t.Context()); !errors.Is(err, ErrBig) {
 		t.Error("the rooms:", err)
 	}
