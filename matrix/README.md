@@ -1,6 +1,6 @@
 # matrix
 
-a bridge between one person on matrix and an orca bot, in encrypted rooms. **it is not complete.** `kali-matrix` can set the bot up, pair it with you and show the state. it does not bring messages to the bot yet.
+a bridge between one person on matrix and an orca bot, in encrypted rooms. you write to the bot, it gets your message in orca, and its answer comes back as a reply. **it is new:** all of it was tested with made up accounts and a fake orca, and nobody has used it with a real bot yet. it does not run as a service yet.
 
 ## what you need
 
@@ -8,6 +8,7 @@ a bridge between one person on matrix and an orca bot, in encrypted rooms. **it 
 - go 1.27.5 or newer, and git.
 - your own homeserver. it was tested with tuwunel 2.1.1, which is the oldest version that this bridge supports.
 - an account for the bot on it, with a password. the bridge makes no account, and it cannot use your own one.
+- [orca](https://github.com/stablyai/orca) on the same computer, with a bot, and a workspace where the bridge can open a terminal. the bridge gets its mail there.
 - a client that can show the source of a message with the key of its sender. it was tested by hand with sable v2, see [docs/hand-test.md](docs/hand-test.md). the client must itself be verified.
 
 ## setup
@@ -29,7 +30,9 @@ mkdir -m 700 ~/.config/kali-matrix
 {
   "homeserver": "https://matrix.example.org",
   "bot": "@bot:example.org",
-  "owner": "@owner:example.org"
+  "owner": "@owner:example.org",
+  "bot_id": "00000000-0000-4000-8000-000000000000",
+  "mailbox_workspace": "/path/to/a/workspace"
 }
 END
 ```
@@ -39,7 +42,10 @@ END
 | `homeserver` | the address of the homeserver, with `https://`. it can have another name than the matrix ids. only `127.0.0.1` may have `http://` |
 | `bot` | the whole matrix id of the bot |
 | `owner` | your whole matrix id |
-| `bot_id`, `chat_id`, `mailbox_workspace`, `mailbox_terminal`, `orca_bin` | optional, and not used yet. they mean the same as [in kali-delta](../deltachat/README.md#setup) |
+| `bot_id`, `mailbox_workspace` | the bot in orca, and where its mailbox terminal opens. as [in kali-delta](../deltachat/README.md#setup) |
+| `chat_id`, `mailbox_terminal`, `orca_bin` | optional, and the same as in kali-delta |
+
+`setup` and `pair` work without the settings for orca, and `run` needs them
 
 log the bot in:
 
@@ -80,6 +86,35 @@ the program then shows your master key of the last pairing, and asks if you have
 
 at the end the program prints the master key that it took as yours.
 
+## run
+
+```sh
+bin/kali-matrix run
+```
+
+it works until ctrl-c, and writes its log to the terminal. the log has no text, no matrix id, no room and no key.
+
+- **you write a text.** the bot reacts with 👀 when it has it safe on the disk. after 6 seconds with nothing new from you, all that waits goes to the bot as one question.
+- **you edit or delete a message** before the bot has it: the bridge leaves it out, with what you wrote within seconds of it, and tells you. after that it changes nothing.
+- **the answer** is a reply to your last message, as plain text. a long one comes in up to 5 parts, and says when something is cut. an answer that is one emoji comes as a text, because the homeserver can read a reaction.
+- **no answer after 10 minutes:** the bridge says so, and the next question can go. an answer that comes within a day still reaches you.
+- **secrets** that have a known form are taken out of an answer, and `[removed]` is in their place. so are the token and the store key of the bot. this is against accidents, and not against a bot that wants to tell one.
+- **what the bridge itself says** starts with `[bridge]` and is a notice (`m.notice`). an answer of the bot is never one.
+- **orca is off:** you are told one time, and your messages wait for up to a day.
+- **somebody else is in the room**, or was invited: nothing goes in or out, and the bridge also says nothing about it in the room. `status` shows it. when they are gone, the answers that waited come, and you are told to send again what you wrote meanwhile.
+
+a reply to a message brings only its own text to the bot, and not what it answers. files, pictures and reactions do not reach the bot.
+
+### when it is not sure
+
+the bridge can end at any moment, also in the middle of a send.
+
+| what | how often | why |
+| --- | --- | --- |
+| a question reaches the bot | **at most** one time | orca has no name for a question that would let the bridge ask if it is there. when it cannot know, it does not send again, and tells you. then an answer to this question does not reach you: it is in the chat of the bot in orca |
+| a part of an answer reaches you | one time, as long as the homeserver remembers the name of a send. after that **at least** one time | the bridge saves the name first and uses it for each try. tuwunel knew it also after a restart. how long it does is not known |
+| an answer goes from orca to the disk | one time | the question stays open until all parts of its answer are saved, in the same write |
+
 ## status
 
 ```sh
@@ -88,7 +123,9 @@ bin/kali-matrix status
 
 it says what is there. it checks that `crypto.db` is whole and has the keys of this login, and asks the homeserver if it still takes the login, if your key is the same, if you have a signed device and who is in the room. it changes nothing, and works while another kali-matrix runs. it shows no secret, no matrix id and no text.
 
-the exit code is 0 when the setup and the pairing are complete and right, and 1 when something of them is missing or wrong. until the bridge is there, the settings that only the bridge needs, such as `bot_id`, do not count.
+it also says what waits, since when a question is open, and since when orca or the homeserver cannot be reached.
+
+the exit code is 0 when the setup, the pairing and the settings for orca are complete and right, and 1 when something of them is missing or wrong.
 
 when it says that there were too many messages that nobody could read, somebody made them up: your homeserver, or a person with your password. change the password, look at your devices, and pair again.
 
@@ -116,8 +153,8 @@ when it says that there were too many messages that nobody could read, somebody 
 | [docs/facts.md](docs/facts.md) | what was proved, what was wrong in the plan, and what is not tested |
 | [docs/hand-test.md](docs/hand-test.md) | the test by hand with a real client, and its result |
 | [cmd/kali-matrix](cmd/kali-matrix/main.go) | the program |
-| [internal/bridge](internal/bridge) | the configuration, the locks, setup, pair, status, and the way of a message from the room into `state.json`. no command starts that yet |
-| [internal/matrix](internal/matrix) | login, pairing, the gate, the sync loop, the send |
+| [internal/bridge](internal/bridge) | the configuration, the locks, setup, pair, status, and the bridge: the way in, orca, and the way out |
+| [internal/matrix](internal/matrix) | login, pairing, the gate, the sync, the send |
 | [cmd/matrix-probe](cmd/matrix-probe/main.go) | runs the proofs against tuwunel, and a small echo bot for the test by hand |
 
 ## development

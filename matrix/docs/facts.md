@@ -222,7 +222,7 @@ The proofs with 7 and 8 at the front run the commands of the real program, in th
 
 ## The way in of the bridge
 
-The proofs with 9 at the front run the loop of the bridge from the homeserver to `state.json`. Nothing goes to Orca yet.
+The proofs with 9 at the front run the loop of the bridge from the homeserver to `state.json`, with the rest of it switched off.
 
 | Question | Answer | Status |
 |---|---|---|
@@ -272,11 +272,30 @@ Known limits:
 - `crypto.db` grows with each encrypted session, and nothing cleans it yet. A stranger adds nothing to it, but the homeserver, or somebody with the password of the owner, can add sessions.
 - `state.json` grows by about 90 bytes for each session of the owner, which is one for about 100 messages.
 
+## Orca and the way out
+
+The proofs with 10 at the front run all of the bridge, with a fake Orca that is a program of its own. The tests of `internal/bridge` do the same with a clock of the test: `TestKilledAnywhere` ends the bridge at each side of each save, each call to Orca and each send, 78 places, and starts it again.
+
+| Question | Answer | Status |
+|---|---|---|
+| What stops a wait for the homeserver | A result of Orca, as long as the homeserver has not begun to answer. The sync after that does not wait and is not stopped, so a slow answer always gets through, and what goes out is not older than what the homeserver knows. | Checked |
+| When is a question sent | After the quiet time, a good look at the mailbox and the chat, and one more sync. When the homeserver is away for a minute, the bridge goes on without that sync. An edit or a delete that comes after it is too late. | Checked |
+| A kill around a question | It is saved as open first. With no ID of Orca after a new start, nobody knows if the bot has it. It is not sent again, and the owner is told. An answer to it cannot be matched and is not sent. | Checked, "10 the bridge killed after "asked"" |
+| A kill around an answer | The question goes and all parts of the answer come in one write. Before it, the next start reads old mail and the chat again. After it, each part has its transaction ID. | Checked |
+| Does the owner get a part two times | Not while the homeserver knows the transaction ID. The proofs with 6 show that Tuwunel does after a kill and a restart. How long it does is not known, so after a long time it is "at least one time". | Checked for that time |
+| Who is in the room at a send | The bot asks before each event, and then only encrypts and sends it. **The window:** somebody can come between that answer and the moment when the homeserver takes the event. That is one request, or a few when a new key goes out first. They see that the bot wrote, and a reaction, and can read no text: the key goes to the signed devices of the owner alone. | Checked, "10 a third person while the bot works", but for the window |
+| What is not encrypted | The 👀 on a message of the owner. Clients expect a reaction in the clear, so the homeserver sees that the bot took a message, and could make such a reaction up. An emoji that the bot answers with can be a yes or a no, so it goes as an encrypted text. | Checked |
+| Can the text of the owner be more than data | It goes to Orca through the input of the program, never as an argument. In the question it is JSON on one line, with no `@`, after the instructions. | Checked, "10 a question and its long answer" |
+| An answer that is too big | A part has at most 16,000 bytes, which JSON can make two times as long and the encryption a third longer. That is less than the 65,536 of an event. After 5 parts the last one says that the answer is cut. If the homeserver still refuses an event for good, the owner is told. | Checked |
+| Nothing can go out for a day | What waits is dropped after that, and the owner is told when the bridge can write again. | Checked |
+| Orca hangs | Each call has a limit. The bridge takes messages meanwhile, and a stop ends the call. A send is the exception: a stop waits for it for up to a minute. | Checked, "10 orca hangs" |
+
 ## Not tested
 
 - More than the steps of [hand-test.md](hand-test.md) with a real client. All owners in the proofs are the same library as the bot. A fault that both sides share would not show there. The test by hand was with `matrix-probe`; `kali-matrix` itself was not used with a real client yet.
 - A server with federation, a proxy with TLS, or real delays.
 - Loss of power. A `kill -9` does not lose what the system has not yet written to the disk. The database syncs at each commit.
-- A reply, a reaction and a room upgrade. They belong to later milestones.
+- A room upgrade.
+- A real Orca bot, and how Sable shows a reply, a reaction and a notice of the bot.
 - A disk that is really full or broken. The proofs make them up.
 - Whether goolm is right in itself. We know of no audit.
