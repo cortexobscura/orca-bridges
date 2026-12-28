@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"maunium.net/go/mautrix"
@@ -86,6 +88,15 @@ type Invite struct{ Room, From string }
 //
 // The first one after Open does not wait, because Send needs it.
 func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) error) error {
+	return c.Listen(ctx, wait, nil, take)
+}
+
+// ErrCut says that wake ended a wait. Nothing was read, and nothing has changed.
+var ErrCut = errors.New("the wait for the homeserver was ended")
+
+// Listen is Next, but wake can end the wait while the homeserver says nothing. From
+// the first byte of the answer on, nothing ends it.
+func (c *Client) Listen(ctx context.Context, wait time.Duration, wake <-chan struct{}, take func(Batch) error) error {
 	if err := c.check(); err != nil {
 		return err
 	}
@@ -95,9 +106,9 @@ func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) 
 	if !c.synced {
 		wait = 0
 	}
-	resp, err := c.http.SyncRequest(ctx, int(wait.Milliseconds()), c.token(), "", false, "")
+	resp, err := c.poll(ctx, wait, wake)
 	if err != nil {
-		return fmt.Errorf("sync: %w", refusal(err))
+		return err
 	}
 	if resp == nil || resp.NextBatch == "" {
 		return errors.New("sync: the homeserver sent no token")
@@ -149,6 +160,32 @@ func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) 
 		c.synced = true
 	}
 	return err
+}
+
+func (c *Client) poll(ctx context.Context, wait time.Duration, wake <-chan struct{}) (*mautrix.RespSync, error) {
+	// nothing else runs with this context: when it ends, no work on the store is cut.
+	asking, end := context.WithCancel(ctx)
+	defer end()
+	var answers, cut atomic.Bool
+	asking = httptrace.WithClientTrace(asking, &httptrace.ClientTrace{GotFirstResponseByte: func() { answers.Store(true) }})
+	go func() {
+		select {
+		case <-wake:
+			if !answers.Load() {
+				cut.Store(true)
+				end()
+			}
+		case <-asking.Done():
+		}
+	}()
+	resp, err := c.http.SyncRequest(asking, int(wait.Milliseconds()), c.token(), "", false, "")
+	switch {
+	case err != nil && cut.Load() && ctx.Err() == nil:
+		return nil, ErrCut
+	case err != nil:
+		return nil, fmt.Errorf("sync: %w", refusal(err))
+	}
+	return resp, nil
 }
 
 // Hold keeps the token of each batch in the memory alone, until a Hold with false.
@@ -600,7 +637,7 @@ func (c *Client) Alone(ctx context.Context) (bool, error) {
 // Why says what an error is, for a log: with no room, no user and no address, which
 // the text of the library can have.
 func Why(err error) string {
-	for _, known := range []error{ErrStore, ErrToken, ErrNoneNamed, ErrNotPaired, ErrAnswer, ErrBig} {
+	for _, known := range []error{ErrStore, ErrToken, ErrNoneNamed, ErrNotPaired, ErrAnswer, ErrBig, ErrNoSync, ErrNoDevice, ErrOwnerChanged} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}

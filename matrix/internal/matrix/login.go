@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +43,18 @@ type Login struct {
 type OldDevice struct {
 	Device string `json:"device"`
 	Token  string `json:"token,omitempty"`
+}
+
+// Secrets returns the secret words of login.json. No answer may have one in it.
+func Secrets(dir string) (list []string, err error) {
+	l, _, err := readLogin(dir)
+	if list = append(list, l.Token, base64.StdEncoding.EncodeToString(l.Pickle)); err != nil {
+		return nil, err
+	}
+	for _, old := range l.Old {
+		list = append(list, old.Token)
+	}
+	return slices.DeleteFunc(list, func(s string) bool { return s == "" }), nil
 }
 
 func (l Login) save(dir string) error {
