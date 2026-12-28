@@ -85,34 +85,69 @@ const (
 	testUsed = 6 << 20
 )
 
-// flood is a homeserver whose answer is made while it is read. more writes n parts.
+// floods counts the servers of flood, so that each has a name of its own.
+var floods atomic.Int64
+
+// flood is a homeserver whose answer is made while it is read: head, n parts, tail.
+// There is no network, because the bot would go on to read what is on its way while
+// the memory is measured, and what it throws away in that time would count as used.
+// How much that is depends on the computer. Here the bot waits in Read, so used is
+// what it really holds.
 func flood(t *testing.T, head string, n int, part func(i int) string, tail string) (c *Client, used func() int) {
-	most := 0
+	scheme := fmt.Sprint("flood", floods.Add(1))
+	c = openTest(t, "https://example.org")
+	c.http.HomeserverURL.Scheme = scheme
+	c.pairing = &Pairing{Room: testRoom}
+	c.http.Client.Transport = mended{owner: c.owner.String(), bot: c.http.UserID.String(), room: testRoom, most: testKept}
 	heap := func() int {
 		var m runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&m)
 		return int(m.HeapAlloc) // #nosec G115 -- a test
 	}
-	begin := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, head)
-		for i := range n {
-			if _, err := io.WriteString(w, part(i)); err != nil {
-				return
-			}
-			if i%(n/5+1) == n/5 {
+	most, begin := 0, heap()
+	http.DefaultTransport.(*http.Transport).RegisterProtocol(scheme, answers(func() io.Reader {
+		return &parts{n: n + 2, part: func(i int) string {
+			if i%(n/10+1) == 0 || i == n+1 {
 				most = max(most, heap()-begin)
 			}
-		}
-		_, _ = io.WriteString(w, tail)
+			switch i {
+			case 0:
+				return head
+			case n + 1:
+				return tail
+			}
+			return part(i - 1)
+		}}
 	}))
-	t.Cleanup(server.Close)
-	c = openTest(t, server.URL)
-	c.pairing = &Pairing{Room: testRoom}
-	c.http.Client.Transport = mended{owner: c.owner.String(), bot: c.http.UserID.String(), room: testRoom, most: testKept}
-	begin = heap()
 	return c, func() int { return most }
+}
+
+// answers is a homeserver with no network.
+type answers func() io.Reader
+
+func (a answers) RoundTrip(ask *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(a()), Request: ask}, nil
+}
+
+// parts makes each part when the one before it is read.
+type parts struct {
+	n, next int
+	part    func(i int) string
+	rest    string
+}
+
+func (p *parts) Read(b []byte) (int, error) {
+	for p.rest == "" {
+		if p.next == p.n {
+			return 0, io.EOF
+		}
+		p.rest = p.part(p.next)
+		p.next++
+	}
+	n := copy(b, p.rest)
+	p.rest = p.rest[n:]
+	return n, nil
 }
 
 const (
