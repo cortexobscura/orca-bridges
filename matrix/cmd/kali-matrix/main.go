@@ -1,5 +1,4 @@
-// Command kali-matrix connects one person on Matrix with one Orca bot. It can
-// set the bot up and pair it. The bridge itself is not there yet.
+// Command kali-matrix connects one person on Matrix with one Orca bot.
 package main
 
 import (
@@ -9,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -25,10 +25,11 @@ const usage = `usage:
   kali-matrix pair   [-dir folder]  wait for a chat with the owner, and pair the bot with
                                     the master key that the owner pastes, and a word that
                                     the owner writes into the room
+  kali-matrix run    [-dir folder]  connect the owner with the Orca bot, until ctrl-c
   kali-matrix status [-dir folder]  say what is there; exit code 1 when something of the
-                                    setup or the pairing is missing or wrong
-the folder must have a config.json, see README.md. the default is ~/.config/kali-matrix
-there is no bridge yet: these commands prepare it.`
+                                    setup, the pairing or the settings for orca is
+                                    missing or wrong
+the folder must have a config.json, see README.md. the default is ~/.config/kali-matrix`
 
 var errNotReady = errors.New("not ready")
 
@@ -56,7 +57,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	switch name {
 	case "setup":
 		passwordFile = flags.String("password-file", "", "")
-	case "pair", "status":
+	case "pair", "run", "status":
 	default:
 		return errors.New(usage)
 	}
@@ -96,6 +97,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return f.Pair(ctx, func(ctx context.Context) (string, error) {
 			return wait(ctx, func() (string, error) { return in.ReadString('\n') })
 		}, terminal)
+	case "run":
+		return f.Run(ctx, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	}
 	ready, err := f.Status(ctx, out)
 	if err == nil && !ready {

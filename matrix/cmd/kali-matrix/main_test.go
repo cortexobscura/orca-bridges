@@ -28,7 +28,7 @@ func TestRun(t *testing.T) {
 		}
 	}
 	run("usage:")
-	run("usage:", "run") // milestone 5
+	run("usage:", "service") // milestone 6
 	run("usage:", "setup", "hunter2")
 	run("usage:", "setup", "-password", "hunter2")
 	run("usage:", "pair", "-password-file", "x")
@@ -40,5 +40,7 @@ func TestRun(t *testing.T) {
 	}
 	run("run kali-matrix setup", "status")
 	run("not ready", "status")
+	run(`"bot_id" is not set`, "status")
+	run(`"bot_id" is not set`, "run")
 	run("no such file", "setup", "-password-file", home+"/missing")
 }
