@@ -264,6 +264,7 @@ What limits each answer:
 Known limits:
 
 - When somebody comes and goes within one batch, the bridge takes nothing that is before the leave, also what the owner wrote before the join. All the time that the bridge was off is one batch. The owner is told to send it again.
+- The homeserver can hold the bridge with an answer that comes a few bytes at a time, because the time limit is for a standstill. Nobody else can, and the log shows nothing while it lasts.
 - A homeserver can stop messages: it can leave them out, delete them, give no answer, send answers that are not JSON or too big, or fill the record. It cannot make one. It cannot bring one two times to the same pairing, as long as `state.json` is there.
 - Somebody with the password of the owner can also fill the record, or send more than 64 MB of messages to the device as the owner. In the first case the bot takes nothing from new sessions until the next pairing, and in the second it takes nothing at all.
 - A stranger can take the one-time keys of the bot. Until the bot has uploaded new ones, a new device of the owner cannot send it a key, and the owner hears that a message could not be read.
