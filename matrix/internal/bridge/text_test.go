@@ -69,7 +69,12 @@ func TestCutBesideSigns(t *testing.T) {
 	}
 	// one sign without an end is cut all the same.
 	for _, before := range []string{"ab", "abc"} {
-		parts := split(secretsOf(), before+strings.Repeat("\u0301", partBytes))
+		text := before + strings.Repeat("\u0301", partBytes)
+		// split has no end when a cut takes nothing.
+		if n := fit(text, partBytes); n <= partBytes/2 {
+			t.Fatalf("a cut after %d bytes", n)
+		}
+		parts := split(secretsOf(), text)
 		if len(parts) != 3 || !utf8.ValidString(parts[0]) {
 			t.Errorf("%d parts", len(parts))
 		}
