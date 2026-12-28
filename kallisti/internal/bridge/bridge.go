@@ -62,6 +62,11 @@ const (
 	recentAge   = time.Hour
 	// There can be more in memory, because a question can wait.
 	keepRecent = 50
+
+	mailWait = 30 * time.Second
+	// oldWait is how long a wait for mail of an earlier process can live on, with the
+	// time that Orca's program needs. See oldWaits.
+	oldWait = mailWait + 15*time.Second
 )
 
 // Bridge connects one channel and one bot. Run owns all of its state; every
@@ -98,7 +103,14 @@ type Bridge struct {
 	// recheck makes the next mail check read old mail too. Mail can be marked
 	// as read and lost: at a restart, after a failed check, or when an answer
 	// comes before the id of its question.
-	recheck               bool
+	recheck bool
+	// A bridge that was killed leaves its last wait for mail behind, and Orca gives
+	// new mail to the oldest wait. After oldWaits none of them lives any more, and one
+	// check reads the old mail again. Then it is zero.
+	oldWaits time.Time
+	// looked is when the last good check of all mail began. overdue is since when the
+	// end of a question waits for one.
+	looked, overdue       time.Time
 	postAfter, checkAfter time.Time
 	// madeAt is the last try to make a mailbox, and makeErr its result. deadBox is
 	// a mailbox that Orca no longer reads from.
@@ -155,9 +167,9 @@ func New(c Config, token string, log *slog.Logger, dry bool) (*Bridge, error) {
 	}
 	return &Bridge{
 		cfg: c, server: server, orca: orca.New(c.OrcaBin), log: log, dry: dry,
-		mailWait: 30 * time.Second, lostWait: 10 * time.Second, retryMin: time.Second, retryMax: time.Minute, tick: time.Second, makeWait: time.Minute, faultWait: 2 * time.Minute, quiet: quiet, longest: longest,
+		mailWait: mailWait, lostWait: 10 * time.Second, retryMin: time.Second, retryMax: time.Minute, tick: time.Second, makeWait: time.Minute, faultWait: 2 * time.Minute, quiet: quiet, longest: longest,
 		deniedWaits: []time.Duration{30 * time.Second, 270 * time.Second},
-		results:     make(chan func() error), dead: make(chan struct{}), noticed: map[string]*mailbox.Look{}, unread: mailbox.Unread{}, names: map[uint32]string{}, reacting: map[int64]bool{}, recheck: true,
+		results:     make(chan func() error), dead: make(chan struct{}), noticed: map[string]*mailbox.Look{}, unread: mailbox.Unread{}, names: map[uint32]string{}, reacting: map[int64]bool{}, recheck: true, oldWaits: time.Now().Add(oldWait),
 		members: newMemberDesk(), desk: postDesk{requests: make(chan postRequest)},
 	}, nil
 }
@@ -928,8 +940,16 @@ func (b *Bridge) readMail(ctx context.Context) {
 			}
 		}
 	}
+	begin, patience := time.Now(), b.mailWait
+	if old := b.oldWaits; !old.IsZero() {
+		if left := old.Sub(begin); left > 0 {
+			patience = min(patience, max(left, b.tick))
+		} else {
+			b.oldWaits, b.recheck = time.Time{}, true
+		}
+	}
 	b.checking = true
-	all := b.recheck
+	all := b.recheck || !b.overdue.IsZero() && begin.Sub(b.overdue) < b.faultWait
 	b.recheck = false
 	b.start(func() func() error {
 		mail, ended, unread, lostErr := b.readLost(ctx, boxes, lost)
@@ -939,7 +959,7 @@ func (b *Bridge) readMail(ctx context.Context) {
 		case wait && all:
 			fresh, err = b.orca.All(ctx, box)
 		case wait:
-			fresh, err = b.orca.Wait(ctx, box, b.mailWait)
+			fresh, err = b.orca.Wait(ctx, box, patience)
 		}
 		return func() error {
 			b.checking = false
@@ -956,6 +976,9 @@ func (b *Bridge) readMail(ctx context.Context) {
 				b.mailFailed(ctx, lostErr)
 			default:
 				b.checkFails, b.away = 0, false
+				if lostErr == nil && (all || !wait) {
+					b.looked, b.overdue = begin, time.Time{}
+				}
 				if lostErr != nil {
 					b.log.Debug("a chat could not be read", "error", lostErr)
 				}
@@ -964,7 +987,7 @@ func (b *Bridge) readMail(ctx context.Context) {
 				} else if !wait {
 					// Only late answers are missing, and that can take a day.
 					b.checkAfter = time.Now().Add(60 * b.tick)
-				} else if !all && len(fresh) == 0 {
+				} else if !all && len(fresh) == 0 || lostErr != nil {
 					// A wait that ends at once must not make a busy loop.
 					b.checkAfter = time.Now().Add(b.tick)
 				}
@@ -1261,12 +1284,28 @@ func (b *Bridge) react(q question, emoji string) {
 	})
 }
 
+// tooOld reports whether the wait for an answer is over: it took longer than limit,
+// and all mail was read after that. An answer can be in the mailbox although no check
+// brought it. The look at the mail gets no more than faultWait.
+func (b *Bridge) tooOld(q question, limit time.Duration, now time.Time) bool {
+	if now.Sub(q.Sent) <= limit || b.reacting[q.Message] {
+		return false
+	}
+	if b.looked.After(q.Sent.Add(limit)) {
+		return true
+	}
+	if b.overdue.IsZero() {
+		b.overdue = now
+	}
+	return now.Sub(b.overdue) >= b.faultWait
+}
+
 // expire stops the wait for an answer that takes too long. The next question
 // can go then, and a late answer is still posted.
 func (b *Bridge) expire() error {
 	s, now := b.store, time.Now()
 	changed := false
-	if q := s.Open; q != nil && q.ID != "" && now.Sub(q.Sent) > b.cfg.Limits.answerWait() {
+	if q := s.Open; q != nil && q.ID != "" && b.tooOld(*q, b.cfg.Limits.answerWait(), now) {
 		b.log.Warn("no answer in time", "message", q.Message, "question", q.ID)
 		s.enqueue(q.Message, now, sayWaiting)
 		s.Late = append(s.Late, *q)
@@ -1274,7 +1313,7 @@ func (b *Bridge) expire() error {
 		changed = true
 	}
 	n := len(s.Late)
-	s.Late = slices.DeleteFunc(s.Late, func(q question) bool { return now.Sub(q.Sent) > lateAge })
+	s.Late = slices.DeleteFunc(s.Late, func(q question) bool { return b.tooOld(q, lateAge, now) })
 	for len(s.Late) > maxLate {
 		i := max(0, slices.IndexFunc(s.Late, func(q question) bool { return q.Unsure }))
 		s.Late = slices.Delete(s.Late, i, i+1)

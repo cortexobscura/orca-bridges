@@ -368,6 +368,8 @@ one go binary, `cmd/kali`, with:
 
 after a restart, `check --all` lists earlier mail, also mail that was read before, and even from a closed terminal. **[tested]** so an answer that arrived during a crash is found by its `thread_id`.
 
+after a hard kill, the `check --wait` of the old bridge lives on for up to 30 seconds. orca gives new mail to the oldest wait and marks it as read, so the new bridge does not get it. so the bridge reads all mail again 45 seconds after each start, and also before it says that no answer came or forgets a late question. mail that cannot be read holds these two for 2 minutes at most.
+
 the state is saved before each outside action. a stop between "sending" and "sent" is the one point with an unknown result: the user is told, and the question is not sent again. a post is repeated with its nonce.
 
 if an answer needs longer than the limit, the user is told, the next question can go, and the late answer is still posted for one day. only the first reply to a question is posted; the instructions tell the bot to reply one time, when it is done. the log has one warning for a question that gets another reply. the bridge sees that reply only when it reads mail for a later question, and it knows answered questions only since its last start.

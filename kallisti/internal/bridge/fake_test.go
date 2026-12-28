@@ -41,6 +41,9 @@ func TestMain(m *testing.M) {
 	if dir := os.Getenv(fakeDir); dir != "" {
 		os.Exit(fakeOrca(dir, os.Args[1:]))
 	}
+	if cfg := os.Getenv(childConfig); cfg != "" {
+		os.Exit(bridgeProcess(cfg, os.Getenv(childDir)))
+	}
 	os.Exit(m.Run())
 }
 
@@ -142,6 +145,7 @@ func fakeOrca(dir string, args []string) int {
 		return false
 	}
 	out, code := any(nil), ""
+	oldest := !has("--wait")
 	stdin := ""
 	if flag("--body-file") == "-" {
 		b, _ := io.ReadAll(os.Stdin)
@@ -232,6 +236,13 @@ func fakeOrca(dir string, args []string) int {
 			found := []mail{}
 			if slices.Contains(w.Dead, flag("--terminal")) && !has("--all") {
 				code = "stable_pane_required"
+				return
+			}
+			if !oldest { // Orca gives new mail to the oldest wait, and to no other.
+				oldest = holdsWait(dir, flag("--terminal"))
+			}
+			if !oldest {
+				out = map[string]any{"messages": found}
 				return
 			}
 			for i := range w.Mail {
