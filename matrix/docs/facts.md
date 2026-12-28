@@ -52,7 +52,7 @@ To see that the proofs can fail, I broke the code in more than 60 ways, one at a
 | Tuwunel keeps transaction IDs over its own restart | **True**, after a normal restart and after a kill. The second try gives the same event. | "6 with a restart of the homeserver between" | Checked |
 | How long Tuwunel keeps them | With no limit. | Tuwunel `src/service/transaction_ids/mod.rs` | Source |
 | The server names the transaction of an event to the device that sent it | **True.** But the bridge does not need to look: the second try is enough on this server. | "6 killed after", with `unsigned.transaction_id` | Checked |
-| The place in the encryption is needed against old messages that come back as new, and is easy to have | **True.** The library refuses a second event with the same place. But it lets the same event pass again, with its old ID, at any time. So the bridge must remember the highest index of each session once it forgets event IDs. Each message has `Session` and `Index` for this. That record is not built yet, and it needs a floor too, see "For the bridge later". | "2 the gate"; `crypto/sql_store.go:761` | Checked |
+| The place in the encryption is needed against old messages that come back as new, and is easy to have | **True.** The library refuses a second event with the same place. But it lets the same event pass again, with its old ID, at any time. So the bridge must remember the highest index of each session once it forgets event IDs. Each message has `Session` and `Index` for this. `state.json` has that record now, with a floor, see "The way in of the bridge". | "2 the gate"; `crypto/sql_store.go:761` | Checked |
 | The mock homeserver of the library is enough for tests with rooms | **False.** It has no rooms and no sync. The proofs use a small server of our own. | `mockserver/mockserver.go:78` | Source |
 | Two copies of the folder on two computers break each other | A lock stops a second start on one computer. Two computers: open. | | Not tested |
 | Whether Sable v2 sends keys to a device that is not cross-signed | The device of the bot is always cross-signed, so it does not matter to us. | | Not tested |
@@ -199,8 +199,6 @@ As a second wall, the HTTP client refuses each request while the transaction is 
 
 ## For the bridge later
 
-- The library lets the same event pass again, see above. The bridge needs a record of the highest index of each session.
-- **It also needs a floor.** Before the pairing the bot does not decrypt anything, so it has no index of a text that the owner wrote in the room at that time. A homeserver can deliver this text after the pairing as new, and it passes the gate. The bridge must refuse what is older than the pairing, and must not trust the time of the homeserver alone for that.
 - A context that ends while the key store works makes the client useless. So no short timeout for one `Send` or `Next`.
 
 ## Setup and pairing of kali-matrix
@@ -222,12 +220,35 @@ The proofs with 7 and 8 at the front run the commands of the real program, in th
 | How can `status` look at the key store with no lock and no change | It reads `crypto.db` and its `-wal` into the memory until both stay the same over two rounds, and sqlite works on that copy. With `mode=ro` sqlite would write to the `-shm`, and with `immutable=1` it would not see the `-wal`, where all is after a kill. It checks the pages, the name of the device, that the pickle key opens the account, and that the master key is the one in `login.json`. | Checked, also beside a process that writes all the time |
 | Which devices of the owner does `status` count | Those that the paired master key stands behind, as in the answer of the homeserver now, without those in `orca_removed_key`. With none, `Send` would refuse. | Checked |
 
+## The way in of the bridge
+
+The proofs with 9 at the front run the loop of the bridge from the homeserver to `state.json`. Nothing goes to Orca yet.
+
+| Question | Answer | Status |
+|---|---|---|
+| How does the bridge know that it had a message | By its session and its index in the encryption. The homeserver can change neither, but it can change the time, and bring an event again. A session is never forgotten, except the ones that only had refused messages: 50 of them stay. | Checked |
+| Where is the floor | At a word that the terminal shows and the owner writes into the room. In the session of the word, all up to its index is old. Every other session whose key the bot has at that moment is closed. The time of the homeserver plays no part. | Checked, "9 a text from before the pairing comes back as a new one" and "9 the same, from another device" |
+| What does the floor not see | A session whose key **and** text the homeserver both held back until after the word. The bot has no sign of it. So nothing but a test text and the word belongs into the room before "paired". | Source |
+| What is the order of the saves | The keys, in one transaction. Then `state.json` in one write: the record, the queue, what waits for a key, and what the owner must hear. Then the token. After a kill the batch comes again, and the record knows what was taken. | Checked, with a `kill -9` at 8 steps |
+| Does Tuwunel give a gap back | Yes, all of it, with `/messages` from `prev_batch` back to the last token. The bridge reads at most 500 events, and stops at the word. A gap that is deeper is told to the owner. When the homeserver gives no answer, the token waits for 5 minutes, and then the gap counts as lost. | Checked |
+| A message whose key comes later | It waits in `state.json`, and holds back the ones after it for 30 seconds. After that they go on without it. After 10 minutes the bot gives up and tells the owner. A text without its key at the first look is taken one time, also after a kill. | Checked |
+| An edit or a delete | Within the quiet time of 6 seconds, the message does not go to the bot, and neither does what was written within seconds of it. The owner is told. The new text of an edit is never used. An edit counts only from a signed device of the owner. A delete is not encrypted, so the homeserver can make one up, and can only stop a message with that. | Checked |
+| A third person in the room | The bridge takes nothing until the room has only the owner and the bot again. What was written in that time is not taken later. The bot asks who is there at the start, and at each sign of a change. | Checked |
+| A full disk | Nothing goes on after a save that failed. The next start gets the same batch. | Checked, with a folder that takes no file |
+
+Known limits:
+
+- A person who came and went within one batch does not stop the messages of that batch, when the room was right before it.
+- The messages of a device that is not signed are refused for good. When the device is signed later, and 50 other sessions were refused since then, the homeserver can bring such a message again, and it passes.
+- A homeserver can stop messages: it can leave them out, delete them, or name a message that nobody can read. It cannot make one, and cannot bring one two times.
+- `state.json` grows by about 90 bytes for each session.
+
 ## Not tested
 
 - More than the steps of [hand-test.md](hand-test.md) with a real client. All owners in the proofs are the same library as the bot. A fault that both sides share would not show there. The test by hand was with `matrix-probe`; `kali-matrix` itself was not used with a real client yet.
 - A server with federation, a proxy with TLS, or real delays.
 - Loss of power. A `kill -9` does not lose what the system has not yet written to the disk. The database syncs at each commit.
-- What to do with an edit, a delete, a reply, a reaction, a file or a room upgrade. An edit is refused, and a gap is reported. The rest belongs to later milestones.
-- A real gap, a full disk and a broken disk. The proofs make them up.
+- A reply, a reaction and a room upgrade. They belong to later milestones.
+- A disk that is really full or broken. The proofs make them up.
 - `null` in the list of the room state or in the answer about keys. The library itself panics there. Only the homeserver can do that, and it ends the process with nothing saved.
 - Whether goolm is right in itself. We know of no audit.

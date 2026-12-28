@@ -63,11 +63,18 @@ bin/kali-matrix pair
 1. it prints the master key of the bot, and waits for 10 minutes at most.
 2. in your client, open a **new** direct, encrypted chat with the bot, with nobody else in it. the bot joins.
 3. write something, and open the source of your message. in `sender_identity`, look that `verified` is true, copy the value of `master_key`, and paste it into the terminal.
-4. the program says "paired", and the bot writes into the room. **open the source of that message too: its `sender_identity.master_key` must be the key in the terminal.** if it is another one, somebody stands between you and the bot. do not use this pairing.
+4. the program shows a **word**. write it into the room, from the same client. it marks the place in the encryption where the pairing begins: what you wrote before it never goes to the bot, also when the homeserver brings it later as new.
+5. the program says "paired", and the bot writes into the room. **open the source of that message too: its `sender_identity.master_key` must be the key in the terminal.** if it is another one, somebody stands between you and the bot. do not use this pairing.
+
+until the program says "paired", write nothing but a test text and the word. a homeserver that holds back both a text and its key from this time could still bring them later, and the bot could not tell.
+
+another device of yours that already wrote in this chat before the word is not heard in it: the bot tells you so. write from the device that sent the word, or pair again in a new chat.
 
 the bot refuses an invite of anybody else. it leaves a room that is not encrypted or that has a third member, and waits for another chat. it also leaves the room when the key was wrong, when the time is over and after ctrl-c. after a kill, the next `setup` or `pair` does it, also for invites that were still open.
 
-you can pair again at any time, always with a new chat. the old pairing stays until the new one is complete, and then the bot leaves the old room.
+you can pair again at any time, always with a new chat. the old pairing stays until the new one is complete, and then the bot leaves the old room. messages of the old chat that waited for the bot are dropped, and the program says how many.
+
+a pairing that was made before there was a word does not count any more: `status` says so. pair again.
 
 the program then shows your master key of the last pairing, and asks if you have reset your identity or lost a device since then. **type `no` only when neither has happened.** the bot then takes this key again. in any other case, copy your key from your client and paste it. the homeserver cannot answer this for you: it, or somebody who has your password and a stolen device, can show your old key again. when you typed `no` and the program says that the homeserver shows another key, stop there, unless you did reset your identity.
 
@@ -87,7 +94,7 @@ the exit code is 0 when the setup and the pairing are complete and right, and 1 
 
 | what | what to do |
 | --- | --- |
-| `state.json` | `pair`. the bot stays in the old room, so remove it there |
+| `state.json` | `pair`. the bot stays in the old room, so remove it there. what waited for the bot is lost |
 | `crypto.db` or `login.json` | `setup`, then `pair`. the bot is a new device with a new master key. your client can warn you, and you compare the key again. setup logs the old device out |
 | the whole folder | the same, with a new `config.json`. log out the old device of the bot in a client |
 | the homeserver has ended the login | `setup`. the keys and the pairing stay |
@@ -107,7 +114,7 @@ the exit code is 0 when the setup and the pairing are complete and right, and 1 
 | [docs/facts.md](docs/facts.md) | what was proved, what was wrong in the plan, and what is not tested |
 | [docs/hand-test.md](docs/hand-test.md) | the test by hand with a real client, and its result |
 | [cmd/kali-matrix](cmd/kali-matrix/main.go) | the program |
-| [internal/bridge](internal/bridge) | the configuration, the locks, setup, pair and status |
+| [internal/bridge](internal/bridge) | the configuration, the locks, setup, pair, status, and the way of a message from the room into `state.json`. no command starts that yet |
 | [internal/matrix](internal/matrix) | login, pairing, the gate, the sync loop, the send |
 | [cmd/matrix-probe](cmd/matrix-probe/main.go) | runs the proofs against tuwunel, and a small echo bot for the test by hand |
 
