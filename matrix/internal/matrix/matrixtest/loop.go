@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"maunium.net/go/mautrix"
@@ -26,12 +25,55 @@ func (e Env) loopProofs() []Proof {
 		{Name: "10 a third person while the bot works", Run: e.answerWaits},
 		{Name: "10 orca hangs", Run: e.orcaHangs},
 	}
-	for _, step := range []string{"asked", "share", "ratchet", "sent"} {
-		list = append(list, Proof{Name: fmt.Sprintf("10 the bridge killed after %q", step),
-			Run: func(ctx context.Context) error { return e.killedAnswering(ctx, step) }})
+	for _, c := range crashes {
+		list = append(list, Proof{Name: "10 the bridge killed " + c.when, Run: func(ctx context.Context) error { return e.killedAnswering(ctx, c) }})
 	}
+	list = append(list,
+		Proof{Name: "10 the bridge killed while the bot works, and an old wait has the answer", Run: func(ctx context.Context) error { return e.killedWaiting(ctx, false) }},
+		Proof{Name: "10 the bridge killed while the bot works, and only the chat has the answer", Run: func(ctx context.Context) error { return e.killedWaiting(ctx, true) }})
 	return list
 }
+
+// crash is a moment in the life of one question at which the bridge is killed: at a
+// step, the nth time. left says if the files are the ones of this moment, so a kill
+// at another one is a proof that fails.
+type crash struct {
+	when, step string
+	nth        int
+	left       func(listened, orcaState) bool
+	// unknown says that the bridge cannot know if the bot has the question.
+	unknown bool
+	asked   int // how often the bot must have it at the end
+}
+
+var crashes = []crash{
+	{when: "before a message is saved", step: "before state", nth: 1, asked: 1,
+		left: func(l listened, _ orcaState) bool { return len(l.Queue)+len(l.Outbox) == 0 && l.Open == nil }},
+	{when: "after a message is saved, and before the token", step: "state", nth: 1, asked: 1,
+		left: func(l listened, _ orcaState) bool { return len(l.Queue) == 1 }},
+	{when: "after the token, and before the question", step: "token", nth: 1, asked: 1,
+		left: func(l listened, _ orcaState) bool { return len(l.Queue) == 1 }},
+	// the 2 saves between are the end of the reaction, and the new mailbox.
+	{when: "right before the question goes to orca", step: "state", nth: 4, unknown: true,
+		left: func(l listened, s orcaState) bool {
+			return l.Open != nil && l.Open.ID == "" && len(s.Questions) == 0
+		}},
+	{when: "when orca has the question", step: "asked", nth: 1, unknown: true, asked: 1,
+		left: func(l listened, s orcaState) bool {
+			return l.Open != nil && l.Open.ID == "" && len(s.Questions) == 1
+		}},
+	{when: "with an answer that is read and not saved", step: "before state", nth: 6, asked: 1,
+		left: func(l listened, s orcaState) bool {
+			return l.Open != nil && l.Open.ID != "" && len(s.Mail) == 1 && s.Mail[0].Read
+		}},
+	{when: "after the answer is saved, and before its send", step: "state", nth: 6, asked: 1, left: answerSaved},
+	{when: "during the send, before the key goes out", step: "share", nth: 1, asked: 1, left: answerSaved},
+	{when: "during the send, before the text goes out", step: "ratchet", nth: 1, asked: 1, left: answerSaved},
+	// the first one is the reaction.
+	{when: "after the send, and before that is saved", step: "sent", nth: 2, asked: 1, left: answerSaved},
+}
+
+func answerSaved(l listened, _ orcaState) bool { return l.Open == nil && l.told("answer") == 1 }
 
 // seen is an event of the bot, as the owner sees it.
 type seen struct {
@@ -264,6 +306,86 @@ func (e Env) orcaHangs(ctx context.Context) error {
 	return nil
 }
 
+// killedAtWork starts the bridge and asks one question. It kills the bridge while it
+// waits for the answer. The program of orca that waits for the mail lives on, and wait
+// is its number.
+func (x *place) killedAtWork(ctx context.Context, room id.RoomID) (one string, wait int, err error) {
+	self, err := os.Executable()
+	if err != nil {
+		return "", 0, err
+	}
+	old := exec.CommandContext(ctx, self) // #nosec G204 -- this program again
+	old.Env = append(append(os.Environ(), childDir+"="+x.dir), x.env("loop", "")...)
+	if err = old.Start(); err != nil {
+		return "", 0, err
+	}
+	defer func() { _ = old.Process.Kill(); _ = old.Wait() }()
+	if one, err = x.owner.tell(ctx, room, x.bot.UserID, "one"); err != nil {
+		return "", 0, err
+	}
+	err = until(ctx, func() (bool, error) {
+		waits, err := x.waits()
+		if len(waits) == 1 {
+			wait = waits[0]
+		}
+		return len(waits) == 1, err
+	})
+	return one, wait, named("the wait of the old bridge", err)
+}
+
+func (x *place) waits() (list []int, err error) {
+	err = x.orca(func(s *orcaState) { list = s.Waits })
+	return list, err
+}
+
+// answers is the bot that replies to the first question.
+func (x *place) answers(text string) error {
+	return x.orca(func(s *orcaState) {
+		s.Mail = append(s.Mail, orcaMail{ID: "msg_a", From: "orca_session_id:" + orcaChat, Thread: "msg_q1", Body: text,
+			Payload: `{"requestId":"msg_q1","botAnswer":{}}`})
+	})
+}
+
+// killedWaiting has an answer that comes while no bridge runs. The old wait takes it,
+// or the mailbox is gone, and then only the chat of the bot has it.
+func (e Env) killedWaiting(ctx context.Context, chat bool) error {
+	x, _, room, end, err := e.coupled(ctx)
+	defer end()
+	if err != nil {
+		return err
+	}
+	one, _, err := x.killedAtWork(ctx, room)
+	if err != nil {
+		return err
+	}
+	if chat {
+		err = x.orca(func(s *orcaState) { s.Gone, s.Chat = true, "answer" })
+	} else if err = x.answers("answer"); err == nil {
+		err = until(ctx, func() (read bool, err error) {
+			err = x.orca(func(s *orcaState) { read = s.Mail[0].Read })
+			return read, err
+		})
+	}
+	if err != nil {
+		return named("the old wait", err)
+	}
+	stop, err := x.runs(ctx, nil)
+	if err != nil {
+		return err
+	}
+	return errors.Join(x.gets(ctx, room, eyes(one), seen{"m.text", "answer", one, false}), stop(), x.questions(1))
+}
+
+// questions checks how many the bot got.
+func (x *place) questions(want int) error {
+	n := 0
+	err := x.orca(func(s *orcaState) { n = len(s.Questions) })
+	if err == nil && n != want {
+		err = fmt.Errorf("the bot got %d questions, and not %d", n, want)
+	}
+	return err
+}
+
 // oldWait has a bridge that is killed while it waits for an answer. The program of
 // orca that waits for it lives on, and gets the answer in place of the new bridge.
 func (e Env) oldWait(ctx context.Context) error {
@@ -272,33 +394,18 @@ func (e Env) oldWait(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	self, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	old := exec.CommandContext(ctx, self) // #nosec G204 -- this program again
-	old.Env = append(append(os.Environ(), childDir+"="+x.dir), x.env("loop", "")...)
-	if err = old.Start(); err != nil {
-		return err
-	}
-	kill := sync.OnceFunc(func() { _ = old.Process.Kill(); _ = old.Wait() })
-	defer kill()
-	one, err := x.owner.tell(ctx, room, x.bot.UserID, "one")
+	one, first, err := x.killedAtWork(ctx, room)
 	if err != nil {
 		return err
 	}
 	var waits []int
 	waiting := func(n int) func() (bool, error) {
 		return func() (bool, error) {
-			err := x.orca(func(s *orcaState) { waits = s.Waits })
+			var err error
+			waits, err = x.waits()
 			return len(waits) == n, err
 		}
 	}
-	if err = until(ctx, waiting(1)); err != nil {
-		return named("the wait of the old bridge", err)
-	}
-	kill()
-	first := waits[0]
 	stop, err := x.runs(ctx, nil)
 	if err != nil {
 		return err
@@ -307,11 +414,7 @@ func (e Env) oldWait(ctx context.Context) error {
 	if err = until(ctx, waiting(2)); err != nil || waits[0] != first {
 		return fmt.Errorf("the two waits are %v and not after %d: %w", waits, first, orNil(err))
 	}
-	err = x.orca(func(s *orcaState) {
-		s.Mail = append(s.Mail, orcaMail{ID: "msg_a", From: "orca_session_id:" + orcaChat, Thread: "msg_q1", Body: "answer",
-			Payload: `{"requestId":"msg_q1","botAnswer":{}}`})
-	})
-	if err != nil {
+	if err = x.answers("answer"); err != nil {
 		return err
 	}
 	if err = until(ctx, waiting(1)); err != nil || waits[0] == first {
@@ -330,7 +433,7 @@ func (e Env) oldWait(ctx context.Context) error {
 	return stop()
 }
 
-func (e Env) killedAnswering(ctx context.Context, step string) error {
+func (e Env) killedAnswering(ctx context.Context, c crash) error {
 	x, _, room, end, err := e.coupled(ctx)
 	defer end()
 	if err != nil {
@@ -343,28 +446,27 @@ func (e Env) killedAnswering(ctx context.Context, step string) error {
 	if err != nil {
 		return err
 	}
-	nth := 1
-	if step == "sent" {
-		nth = 2 // the first one is the reaction
-	}
-	if killed, err := spawn(ctx, x.dir, step, nth, x.env("loop", "")...); err != nil || !killed {
+	if killed, err := spawn(ctx, x.dir, c.step, c.nth, x.env("loop", "")...); err != nil || !killed {
 		return fmt.Errorf("the child was not killed: %w", orNil(err))
 	}
+	l, err := x.listened()
+	if err != nil {
+		return err
+	}
+	var s orcaState
+	if err = x.orca(func(now *orcaState) { s = *now }); err != nil {
+		return err
+	}
+	if !c.left(l, s) {
+		return fmt.Errorf("the kill came at another moment: %d in the queue, %d for the owner, open %+v, %d questions", len(l.Queue), len(l.Outbox), l.Open, len(s.Questions))
+	}
 	want := []seen{eyes(one), {"m.text", "answer", one, false}}
-	if step == "asked" {
-		// orca has the question, and the bridge did not save that.
+	if c.unknown {
 		want[1] = seen{"m.notice", "[bridge] I do not know if the bot got your message, and I will not send it again. If no answer comes, please ask again.", one, false}
 	}
 	stop, err := x.runs(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if err = errors.Join(x.gets(ctx, room, want...), stop()); err != nil {
-		return err
-	}
-	n := 0
-	if err = x.orca(func(s *orcaState) { n = len(s.Questions) }); err == nil && n != 1 {
-		err = fmt.Errorf("the bot got the question %d times", n)
-	}
-	return err
+	return errors.Join(x.gets(ctx, room, want...), stop(), x.questions(c.asked))
 }

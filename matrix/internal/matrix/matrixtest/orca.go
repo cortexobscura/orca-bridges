@@ -32,6 +32,10 @@ type orcaState struct {
 	// a call that never ends.
 	Answers map[string]string `json:"answers"`
 	Hang    string            `json:"hang"`
+	// Gone says that the terminal of the mailbox is closed. Chat is what the bot wrote
+	// in its chat to all questions, at the end of its turn.
+	Gone bool   `json:"gone"`
+	Chat string `json:"chat"`
 
 	Calls     [][]string `json:"calls"`
 	Questions []string   `json:"questions"`
@@ -104,11 +108,11 @@ func runOrca(top string, args []string) error {
 		return errors.New("no command")
 	}
 	call := args[0] + " " + args[1]
-	hang := false
-	if err := orca(top, func(s *orcaState) { s.Calls = append(s.Calls, args); hang = s.Hang == call }); err != nil {
+	var now orcaState
+	if err := orca(top, func(s *orcaState) { s.Calls = append(s.Calls, args); now = *s }); err != nil {
 		return err
 	}
-	if hang {
+	if now.Hang == call {
 		time.Sleep(time.Hour)
 	}
 	var result any
@@ -116,11 +120,18 @@ func runOrca(top string, args []string) error {
 	case "terminal create":
 		result = obj{"terminal": obj{"handle": orcaBox}}
 	case "terminal show":
-		result = obj{"terminal": obj{"connected": true}}
+		result = obj{"terminal": obj{"connected": !now.Gone}}
 	case "bot chats":
 		result = obj{"chats": []obj{{"id": orcaChat}}}
 	case "agent read":
-		result = obj{"entries": []obj{}, "state": "working"}
+		entries, state := []obj{}, "working"
+		if now.Chat != "" {
+			for i := range now.Questions {
+				entries = append(entries, obj{"kind": "message", "role": "user", "text": fmt.Sprintf("a question\n[Reply: orca orchestration reply --id msg_q%d ]", i+1)})
+			}
+			entries, state = append(entries, obj{"kind": "message", "role": "assistant", "text": now.Chat}), "done"
+		}
+		result = obj{"entries": entries, "state": state}
 	case "orchestration send":
 		body, err := io.ReadAll(os.Stdin)
 		if err != nil {
@@ -145,7 +156,11 @@ func runOrca(top string, args []string) error {
 		mail := []orcaMail{}
 		wait, _ := strconv.Atoi(option("--timeout-ms"))
 		for end := time.Now().Add(time.Duration(wait) * time.Millisecond); ; time.Sleep(50 * time.Millisecond) {
+			gone := false
 			err := orca(top, func(s *orcaState) {
+				if gone = s.Gone && slices.Contains(args, "--wait"); gone {
+					return
+				}
 				if slices.Contains(args, "--wait") {
 					s.Waits = slices.DeleteFunc(s.Waits, func(pid int) bool { return syscall.Kill(pid, 0) != nil })
 					if !slices.Contains(s.Waits, os.Getpid()) {
@@ -164,6 +179,9 @@ func runOrca(top string, args []string) error {
 			})
 			if err != nil {
 				return err
+			}
+			if gone {
+				return json.NewEncoder(os.Stdout).Encode(obj{"ok": false, "error": obj{"code": "terminal_handle_stale"}})
 			}
 			if len(mail) > 0 || !time.Now().Before(end) {
 				break

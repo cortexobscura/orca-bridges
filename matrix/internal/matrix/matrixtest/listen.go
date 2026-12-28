@@ -73,6 +73,9 @@ type listened struct {
 		Reply string `json:"reply"`
 		React bool   `json:"react"`
 	} `json:"outbox"`
+	Open *struct {
+		ID string `json:"question_id"`
+	} `json:"open"`
 }
 
 func (l listened) texts() (list []string) {
