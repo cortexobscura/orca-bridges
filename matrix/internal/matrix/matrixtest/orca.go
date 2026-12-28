@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/cortexobscura/orca-bridges/core/statefile"
@@ -35,6 +36,8 @@ type orcaState struct {
 	Calls     [][]string `json:"calls"`
 	Questions []string   `json:"questions"`
 	Mail      []orcaMail `json:"mail"`
+	// Waits has the programs that wait for mail. The oldest one gets it.
+	Waits []int `json:"waits"`
 }
 
 type orcaMail struct {
@@ -143,6 +146,15 @@ func runOrca(top string, args []string) error {
 		wait, _ := strconv.Atoi(option("--timeout-ms"))
 		for end := time.Now().Add(time.Duration(wait) * time.Millisecond); ; time.Sleep(50 * time.Millisecond) {
 			err := orca(top, func(s *orcaState) {
+				if slices.Contains(args, "--wait") {
+					s.Waits = slices.DeleteFunc(s.Waits, func(pid int) bool { return syscall.Kill(pid, 0) != nil })
+					if !slices.Contains(s.Waits, os.Getpid()) {
+						s.Waits = append(s.Waits, os.Getpid())
+					}
+					if s.Waits[0] != os.Getpid() {
+						return
+					}
+				}
 				for i := range s.Mail {
 					if !s.Mail[i].Read || slices.Contains(args, "--all") {
 						s.Mail[i].Read = true

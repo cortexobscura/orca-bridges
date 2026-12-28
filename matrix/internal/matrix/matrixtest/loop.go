@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"maunium.net/go/mautrix"
@@ -19,6 +22,7 @@ import (
 // and back.
 func (e Env) loopProofs() []Proof {
 	list := []Proof{
+		{Name: "10 an old wait for mail takes the answer", Run: e.oldWait}, // the longest one
 		{Name: "10 a question and its long answer", Run: e.longAnswer},
 		{Name: "10 a third person while the bot works", Run: e.answerWaits},
 		{Name: "10 orca hangs", Run: e.orcaHangs},
@@ -259,6 +263,72 @@ func (e Env) orcaHangs(ctx context.Context) error {
 		return fmt.Errorf("the stop took %v: %w", time.Since(start), orNil(err))
 	}
 	return nil
+}
+
+// oldWait has a bridge that is killed while it waits for an answer. The program of
+// orca that waits for it lives on, and gets the answer in place of the new bridge.
+func (e Env) oldWait(ctx context.Context) error {
+	x, _, room, end, err := e.coupled(ctx)
+	defer end()
+	if err != nil {
+		return err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	old := exec.CommandContext(ctx, self) // #nosec G204 -- this program again
+	old.Env = append(append(os.Environ(), childDir+"="+x.dir), x.env("loop", "")...)
+	if err = old.Start(); err != nil {
+		return err
+	}
+	kill := sync.OnceFunc(func() { _ = old.Process.Kill(); _ = old.Wait() })
+	defer kill()
+	one, err := x.owner.tell(ctx, room, x.bot.UserID, "one")
+	if err != nil {
+		return err
+	}
+	var waits []int
+	waiting := func(n int) func() (bool, error) {
+		return func() (bool, error) {
+			err := x.orca(func(s *orcaState) { waits = s.Waits })
+			return len(waits) == n, err
+		}
+	}
+	if err = until(ctx, waiting(1)); err != nil {
+		return named("the wait of the old bridge", err)
+	}
+	kill()
+	first := waits[0]
+	stop, err := x.runs(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stop() }()
+	if err = until(ctx, waiting(2)); err != nil || waits[0] != first {
+		return fmt.Errorf("the two waits are %v and not after %d: %w", waits, first, orNil(err))
+	}
+	err = x.orca(func(s *orcaState) {
+		s.Mail = append(s.Mail, orcaMail{ID: "msg_a", From: "orca_session_id:" + orcaChat, Thread: "msg_q1", Body: "answer",
+			Payload: `{"requestId":"msg_q1","botAnswer":{}}`})
+	})
+	if err != nil {
+		return err
+	}
+	if err = until(ctx, waiting(1)); err != nil || waits[0] == first {
+		return fmt.Errorf("the old wait did not take the mail: %w", orNil(err))
+	}
+	got := func() (bool, error) {
+		list, err := x.sees(ctx, room)
+		return len(list) > 2, err
+	}
+	if err = within(ctx, 55*time.Second, got); err != nil {
+		return named("the answer", err)
+	}
+	if err = x.gets(ctx, room, eyes(one), seen{"m.text", "answer", one, false}); err != nil {
+		return err
+	}
+	return stop()
 }
 
 func (e Env) killedAnswering(ctx context.Context, step string) error {

@@ -132,7 +132,11 @@ func (x *place) have(ctx context.Context, want ...string) error {
 }
 
 func until(ctx context.Context, is func() (bool, error)) error {
-	for end := time.Now().Add(20 * time.Second); time.Now().Before(end) && ctx.Err() == nil; time.Sleep(10 * time.Millisecond) {
+	return within(ctx, 20*time.Second, is)
+}
+
+func within(ctx context.Context, limit time.Duration, is func() (bool, error)) error {
+	for end := time.Now().Add(limit); time.Now().Before(end) && ctx.Err() == nil; time.Sleep(10 * time.Millisecond) {
 		if ok, err := is(); ok || err != nil {
 			return err
 		}
