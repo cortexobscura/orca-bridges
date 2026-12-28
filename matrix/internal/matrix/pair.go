@@ -180,15 +180,36 @@ func (c *Client) Join(ctx context.Context, room string) error {
 }
 
 // Leave leaves a room, or refuses an invite. It is no error when the bot is not
-// in the room.
+// in the room and has no invite to it.
 func (c *Client) Leave(ctx context.Context, room string) error {
 	_, err := c.http.LeaveRoom(ctx, id.RoomID(room))
 	if err == nil {
 		return nil
 	}
 	// a homeserver has many answers for a room that it does not have.
-	if in, err2 := c.http.JoinedRooms(ctx); err2 == nil && in != nil && !slices.Contains(in.JoinedRooms, id.RoomID(room)) {
+	if out, err2 := c.outside(ctx, id.RoomID(room)); err2 == nil && out {
 		return nil
 	}
 	return refusal(err)
+}
+
+// outside reports whether the homeserver says that the bot is not in the room, and
+// has no open invite to it. Only a sync tells of an invite. This one has no token,
+// so it has all of them, and the homeserver forgets nothing that the next batch
+// must bring. Its answer goes nowhere else.
+func (c *Client) outside(ctx context.Context, room id.RoomID) (bool, error) {
+	in, err := c.http.JoinedRooms(ctx)
+	if err != nil {
+		return false, err
+	}
+	all, err := c.http.SyncRequest(ctx, 0, "", "", false, "")
+	if err != nil {
+		return false, err
+	}
+	if in == nil || all == nil || all.NextBatch == "" {
+		return false, errors.New("the homeserver sent no whole answer")
+	}
+	_, invited := all.Rooms.Invite[room]
+	_, joined := all.Rooms.Join[room]
+	return !invited && !joined && !slices.Contains(in.JoinedRooms, room), nil
 }

@@ -23,6 +23,7 @@ type proxy struct {
 	seen []call
 	lies map[string]func(obj)           // by the end of the path
 	cuts map[string]func([]byte) []byte // the same, for the bytes of the answer
+	nos  map[string]int                 // the same, for the code of a refusal
 }
 
 type call struct {
@@ -33,7 +34,7 @@ type call struct {
 }
 
 func newProxy(target string) *proxy {
-	p := &proxy{target: target, lies: map[string]func(obj){}, cuts: map[string]func([]byte) []byte{}}
+	p := &proxy{target: target, lies: map[string]func(obj){}, cuts: map[string]func([]byte) []byte{}, nos: map[string]int{}}
 	p.Server = httptest.NewServer(p)
 	return p
 }
@@ -51,6 +52,14 @@ func (p *proxy) cut(end string, change func([]byte) []byte) {
 	p.lock.Lock()
 	defer p.lock.Unlock()
 	p.cuts[end] = change
+}
+
+// refuse answers each such request with this code, and the homeserver never gets
+// it. With 0 it gets them again.
+func (p *proxy) refuse(end string, code int) {
+	p.lock.Lock()
+	defer p.lock.Unlock()
+	p.nos[end] = code
 }
 
 // calls returns the requests whose path has this part.
@@ -91,7 +100,18 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			cut = f
 		}
 	}
+	no := 0
+	for end, code := range p.nos {
+		if strings.HasSuffix(r.URL.Path, end) {
+			no = code
+		}
+	}
 	p.lock.Unlock()
+	if no != 0 {
+		fail(w, no, map[int]string{http.StatusForbidden: "M_FORBIDDEN", http.StatusTooManyRequests: "M_LIMIT_EXCEEDED",
+			http.StatusNotFound: "M_NOT_FOUND", http.StatusInternalServerError: "M_UNKNOWN"}[no])
+		return
+	}
 
 	// #nosec G704 -- the target is the test server that the caller named.
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, p.target+r.URL.RequestURI(), bytes.NewReader(in))

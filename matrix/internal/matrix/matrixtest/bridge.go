@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,6 +35,8 @@ func (e Env) bridgeProofs() []Proof {
 		{Name: "7 a login that the homeserver has ended", Run: e.endedLogin},
 		{Name: "7 a lost store that is found in pair", Run: e.lostInPair},
 		{Name: "8 the rooms that are not right, and then the right one", Run: e.wrongRooms},
+		{Name: "8 a homeserver that does not take the refusal of an invite", Run: e.leaveRefused},
+		{Name: "8 a failed leave loses no message", Run: e.leaveAsks},
 		{Name: "8 a third member while the owner looks for the key", Run: e.lateMember},
 		{Name: "8 a wrong key", Run: e.wrongKey},
 		{Name: "8 a pairing that is stopped", Run: func(ctx context.Context) error { return e.stopped(ctx, false) }},
@@ -830,18 +833,6 @@ func (e Env) wrongRooms(ctx context.Context) error {
 	}
 	// the bot says that it refused an invite when it has, and not before.
 	const refused = "refused an invite of somebody else"
-	nothing := func([]byte) []byte { return nil }
-	all := func(b []byte) []byte { return b }
-	p.cut("/leave", nothing)
-	p.cut("/joined_rooms", nothing)
-	if _, err = stranger.room(ctx, x.bot.UserID); err != nil {
-		return err
-	}
-	if err = s.sees("the bot could not leave a room"); err != nil {
-		return err
-	}
-	p.cut("/leave", all)
-	p.cut("/joined_rooms", all)
 	var early atomic.Bool
 	p.lie("/leave", func(obj) {
 		if strings.Contains(s.shown(), refused) {
@@ -907,6 +898,158 @@ func (e Env) wrongRooms(ctx context.Context) error {
 		return err
 	}
 	return x.works(ctx, room)
+}
+
+// leaveRefused is a homeserver that answers a leave with an error, and shows the
+// rooms of the bot as they are. The bot must not say that it refused the invite. It
+// keeps the room in its state, pairs all the same, and tries again.
+func (e Env) leaveRefused(ctx context.Context) error {
+	p := newProxy(e.URL)
+	defer p.Close()
+	e.URL = p.URL
+	x, err := e.ready(ctx)
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	stranger, err := e.person(ctx, "stranger")
+	if err != nil {
+		return err
+	}
+	how := func(room id.RoomID) (string, error) {
+		state, err := stranger.State(ctx, room)
+		if err != nil {
+			return "", err
+		}
+		text, _ := state[event.StateMember][x.bot.UserID.String()].Content.Raw["membership"].(string)
+		return text, nil
+	}
+	s, err := x.pair(ctx, bridge.Options{})
+	if err != nil {
+		return err
+	}
+	defer s.stop()
+	if err = s.sees(waits); err != nil {
+		return err
+	}
+	const failed = "the bot could not leave a room"
+	var open []id.RoomID
+	for i, code := range []int{http.StatusForbidden, http.StatusTooManyRequests, http.StatusInternalServerError} {
+		p.refuse("/leave", code)
+		room, err := stranger.room(ctx, x.bot.UserID)
+		if err != nil {
+			return err
+		}
+		open = append(open, room)
+		for end := time.Now().Add(20 * time.Second); strings.Count(s.shown(), failed) <= i; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				return fmt.Errorf("after code %d, the bot did not say that it is still invited:\n%s", code, s.shown())
+			}
+		}
+		r, err := x.record()
+		if err != nil {
+			return err
+		}
+		is, err := how(room)
+		if err != nil {
+			return err
+		}
+		if is != "invite" || !slices.Contains(r.Leave, room.String()) {
+			return fmt.Errorf("after code %d, the bot has %q, and the state has %d rooms to leave", code, is, len(r.Leave))
+		}
+	}
+	// the owner can pair all the same.
+	room, err := x.owner.room(ctx, x.bot.UserID)
+	if err != nil {
+		return err
+	}
+	if err = s.sees(asks); err != nil {
+		return err
+	}
+	s.typed <- x.owner.master()
+	if err = s.end(); err != nil {
+		return err
+	}
+	if strings.Contains(s.shown(), "refused an invite") {
+		return errors.New("the bot said that it refused an invite, and it did not")
+	}
+	r, err := x.record()
+	if err != nil {
+		return err
+	}
+	if r.Pairing == nil || len(r.Leave) != len(open) {
+		return fmt.Errorf("the state has %d rooms to leave, not %d", len(r.Leave), len(open))
+	}
+	// another client of the bot refuses one invite. that room must not stay in the
+	// state, also while the homeserver takes no leave.
+	c, err := x.client()
+	if err != nil {
+		return err
+	}
+	p.refuse("/leave", 0)
+	if _, err = c.LeaveRoom(ctx, open[0]); err != nil {
+		return err
+	}
+	p.refuse("/leave", http.StatusForbidden)
+	if _, err = x.setup(ctx, ""); err != nil {
+		return err
+	}
+	if r, err = x.record(); err != nil {
+		return err
+	}
+	if len(r.Leave) != len(open)-1 || slices.Contains(r.Leave, open[0].String()) {
+		return errors.New("a room that the bot is not in any more is not taken out alone")
+	}
+	p.refuse("/leave", 0)
+	if _, err = x.setup(ctx, ""); err != nil {
+		return err
+	}
+	for _, room := range open {
+		if is, err := how(room); err != nil || is != "leave" {
+			return fmt.Errorf("the next start did not refuse the invite, the bot has %q: %w", is, orNil(err))
+		}
+	}
+	return x.works(ctx, room)
+}
+
+// leaveAsks leaves a room that is not there while the key of a message waits at the
+// homeserver. The bot asks with a sync then, which must not take the key away.
+func (e Env) leaveAsks(ctx context.Context) error {
+	p := newProxy(e.URL)
+	defer p.Close()
+	owner, b, err := e.couple(ctx, p.URL)
+	if b != nil {
+		defer b.end()
+	}
+	if err != nil {
+		return err
+	}
+	if err = b.quiet(ctx); err != nil {
+		return err
+	}
+	sent, err := owner.tell(ctx, b.room, b.user, "one")
+	if err != nil {
+		return err
+	}
+	p.refuse("/leave", http.StatusNotFound)
+	before := len(p.calls("/sync"))
+	if err = b.Leave(ctx, "!gone:example.org"); err != nil {
+		return fmt.Errorf("a room that is not there: %w", err)
+	}
+	if len(p.calls("/sync")) != before+1 {
+		return errors.New("the bot did not ask, so this proves nothing")
+	}
+	// an answer that is not whole does not say that there is no invite.
+	for _, answer := range []string{"{}", "null", `{"rooms":{}}`} {
+		p.cut("/sync", func([]byte) []byte { return []byte(answer) })
+		if err = b.Leave(ctx, "!gone:example.org"); err == nil {
+			return fmt.Errorf("the bot takes %s for the list of its invites", answer)
+		}
+	}
+	p.cut("/sync", func(b []byte) []byte { return b })
+	return b.expect(ctx, sent, passed)
 }
 
 func (e Env) lateMember(ctx context.Context) error {
