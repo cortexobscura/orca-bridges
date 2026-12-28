@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"maunium.net/go/mautrix"
@@ -28,6 +29,7 @@ func (e Env) listenProofs() []Proof {
 		{Name: "9 the same, from another device", Run: func(ctx context.Context) error { return e.beforePairing(ctx, true) }},
 		{Name: "9 a gap is read back", Run: e.realGap},
 		{Name: "9 a gap that is too deep", Run: e.deepGap},
+		{Name: "9 a third person whose invite nobody shows", Run: e.hiddenMember},
 		{Name: "9 a cut at each request", Run: e.cuts},
 		{Name: "9 an edit and a delete of what waits", Run: e.changes},
 		{Name: "9 a third person, and the bot out of the room", Run: e.thirdPerson},
@@ -418,6 +420,79 @@ func (e Env) deepGap(ctx context.Context) error {
 		err = errors.New("the owner did not hear of the lost gap")
 	}
 	return err
+}
+
+// hiddenMember is a homeserver that leaves the change of the members out of each
+// batch and out of the gap. Only the list of who is there now has it, and the bridge
+// asks for that because there was a gap.
+func (e Env) hiddenMember(ctx context.Context) error {
+	x, p, room, end, err := e.coupled(ctx)
+	defer end()
+	if err != nil {
+		return err
+	}
+	stranger, err := e.person(ctx, "stranger")
+	if err != nil {
+		return err
+	}
+	stop, err := x.listen(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stop() }()
+	if _, err = x.owner.tell(ctx, room, x.bot.UserID, "one"); err != nil {
+		return err
+	}
+	if err = x.have(ctx, "one"); err != nil {
+		return err
+	}
+	var hidden, gaps atomic.Int32
+	hide := func(o obj, name string) {
+		o[name] = slices.DeleteFunc(list(o[name]), func(one any) bool {
+			is := str(one.(obj), "type") == "m.room.member"
+			if is {
+				hidden.Add(1)
+			}
+			return is
+		})
+	}
+	p.lie("/messages", func(o obj) { hide(o, "chunk") })
+	p.lie("/sync", func(o obj) {
+		if r := sub(sub(sub(o, "rooms"), "join"), room.String()); r != nil {
+			hide(sub(r, "timeline"), "events")
+			if state := sub(r, "state"); state != nil {
+				hide(state, "events")
+			}
+			if limited, _ := sub(r, "timeline")["limited"].(bool); limited {
+				gaps.Add(1)
+			}
+		}
+	})
+	p.cut("/sync", func([]byte) []byte { return nil })
+	// a sync that waits since before the cut still has an answer. this ends it.
+	calls := len(p.calls("/sync"))
+	if _, err = x.owner.SendText(ctx, room, "news"); err != nil {
+		return err
+	}
+	if err = until(ctx, func() (bool, error) { return len(p.calls("/sync")) > calls, nil }); err != nil {
+		return err
+	}
+	if _, err = x.owner.InviteUser(ctx, room, inviteOf(stranger)); err != nil {
+		return err
+	}
+	for i := range 40 {
+		if _, err = x.owner.SendText(ctx, room, fmt.Sprint(i)); err != nil {
+			return err
+		}
+	}
+	p.cut("/sync", func(b []byte) []byte { return b })
+	if err = until(ctx, func() (bool, error) { l, err := x.listened(); return l.Quiet, err }); err != nil {
+		return fmt.Errorf("%d gaps, %d changes hidden, and the bridge did not see the third person: %w", gaps.Load(), hidden.Load(), err)
+	}
+	if gaps.Load() == 0 || hidden.Load() == 0 {
+		return fmt.Errorf("%d gaps and %d hidden changes prove nothing", gaps.Load(), hidden.Load())
+	}
+	return stop()
 }
 
 // cuts ends the connection at each request that the bridge makes for a batch,

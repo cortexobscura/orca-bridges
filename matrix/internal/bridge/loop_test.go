@@ -450,11 +450,11 @@ func TestRoomIsLost(t *testing.T) {
 	w.batches = append(w.batches, matrix.Batch{Room: true, Third: true, RoomAt: 1})
 	w.answer(q, "answer")
 	w.works(time.Hour)
-	w.clock = w.clock.Add(outboxAge - 3*time.Hour)
+	w.clock = w.clock.Add(21 * time.Hour)
 	w.begins()
 	w.works(time.Hour)
-	if n := len(w.state.Outbox); n != 1 {
-		t.Errorf("%d in the outbox after 23 hours", n)
+	if len(w.state.Outbox) != 1 || w.state.Outbox[0].Text != "answer" {
+		t.Errorf("in the outbox after 23 hours: %+v", w.state.Outbox)
 	}
 	w.clock = w.clock.Add(2 * time.Hour)
 	w.works(time.Minute)

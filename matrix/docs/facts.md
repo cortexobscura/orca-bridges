@@ -343,7 +343,7 @@ The proofs with 5 and 9 kill at 10 and 8 smaller steps of the way in, such as be
 | one direct, encrypted room; the bot leaves any other | "8 the rooms that are not right, and then the right one" |
 | only invites of the owner, and only while `pair` runs | the same, and "9 an invite while the bridge runs" |
 | never a text that is not encrypted | each proof with 10 looks at this for each event. `Put` has no way for a plain text, whatever the homeserver says of the room |
-| a third person joins or is invited: nothing in or out until they are gone; the members are read again after a gap | "9 a third person, and the bot out of the room", "10 a third person while the bot works", `TestThirdPerson`, `TestGapAnswers` |
+| a third person joins or is invited: nothing in or out until they are gone; the members are read again after a gap | "9 a third person, and the bot out of the room", "9 a third person whose invite nobody shows", "10 a third person while the bot works", `TestThirdPerson` |
 | a homeserver that hides a member | **Cannot be tested as "seen": the bot has no other source.** The member reads nothing: "4 who gets the keys of the bot" |
 | another device of the bot reads nothing, and `status` counts it | "10 who is not heard, and who reads nothing" |
 | a room that was upgraded: the owner is told one time, the bridge does not follow, `status` says it | "10 the room is replaced by a newer one", `TestRoomIsReplaced`. The old room still works. The plan said "stops there", but what the owner writes there passes the same gate, and a homeserver could make the upgrade up to stop the bridge |
