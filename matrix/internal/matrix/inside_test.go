@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -456,6 +457,10 @@ func TestReadKeysSeesEachPage(t *testing.T) {
 // TestCopyStoreIsOfOneMoment has a writer whose saves go to the -wal first and to
 // the database later. A copy with a database that is older than its -wal has lost
 // pages, and never was on the disk.
+//
+// Between its saves the writer rests, and a copy needs a rest that is longer than two
+// rounds of copyStore. How long they take is up to the computer. So the rest gets
+// longer after each copy that failed.
 func TestCopyStoreIsOfOneMoment(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, cryptoFile)
@@ -473,6 +478,8 @@ func TestCopyStoreIsOfOneMoment(t *testing.T) {
 		defer func() { _ = file.Close() }()
 		files = append(files, file)
 	}
+	var rest atomic.Int64
+	rest.Store(int64(20 * time.Millisecond))
 	stop, ended := make(chan bool), make(chan error, 1)
 	go func() {
 		for n := uint64(1); ; n++ {
@@ -489,14 +496,15 @@ func TestCopyStoreIsOfOneMoment(t *testing.T) {
 				}
 			}
 			if n%200 == 0 {
-				time.Sleep(20 * time.Millisecond)
+				time.Sleep(time.Duration(rest.Load()))
 			}
 		}
 	}()
 	good := 0
-	for end := time.Now().Add(time.Second); time.Now().Before(end); {
-		got, err := copyStore(t.Context(), path, 3*time.Second)
-		if errors.Is(err, ErrChanging) {
+	for end := time.Now().Add(time.Second); time.Now().Before(end) || good == 0; {
+		got, err := copyStore(t.Context(), path, time.Second)
+		if errors.Is(err, ErrChanging) && rest.Load() < int64(time.Second) {
+			rest.Store(2 * rest.Load())
 			continue
 		}
 		if err != nil {
@@ -508,8 +516,8 @@ func TestCopyStoreIsOfOneMoment(t *testing.T) {
 		good++
 	}
 	close(stop)
-	if err := <-ended; err != nil || good == 0 {
-		t.Fatalf("%d copies, and the writer says %v", good, err)
+	if err := <-ended; err != nil {
+		t.Fatal("the writer:", err)
 	}
 }
 
