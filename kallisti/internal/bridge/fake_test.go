@@ -62,7 +62,8 @@ type mail struct {
 // orcaWorld is what the fake program keeps on disk between calls.
 type orcaWorld struct {
 	// Mode says what happens to a question: answer, silent, notice, thread
-	// (an answer for another thread), sender, timeout or offline.
+	// (an answer for another thread), sender, timeout, offline, or again (each
+	// wait gives the same mail).
 	Mode      string   `json:"mode"`
 	Closed    bool     `json:"closed"`
 	Questions []string `json:"questions"`
@@ -252,7 +253,7 @@ func fakeOrca(dir string, args []string) int {
 				if has("--all") || !w.Mail[i].WasRead {
 					found = append(found, w.Mail[i])
 				}
-				if !has("--all") {
+				if !has("--all") && w.Mode != "again" {
 					w.Mail[i].WasRead = true
 				}
 			}

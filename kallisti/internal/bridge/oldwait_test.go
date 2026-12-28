@@ -163,3 +163,24 @@ func TestEndWithNoLook(t *testing.T) {
 	w.begin(b)
 	w.expect(sayWaiting)
 }
+
+// An Orca that gives the same mail each time must not keep the computer busy.
+func TestSameMailAgainAndAgain(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "again")
+	w.asked1()
+	w.seed(func(s *state) {
+		now := time.Now()
+		s.Open = &question{Message: 11, User: owner, At: now, Sent: now, ID: "msg_q1", Chat: chatID, Mailbox: terminal}
+	})
+	m := answerMail(1, "x")
+	m.Thread = "msg_other"
+	w.mail(m)
+	b := w.slow()
+	b.tick = 500 * time.Millisecond
+	w.begin(b)
+	time.Sleep(3 * time.Second)
+	if n := len(w.calls("wait")); n < 1 || n > 7 {
+		t.Errorf("%d checks in 6 ticks", n)
+	}
+}
