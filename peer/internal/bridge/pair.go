@@ -14,6 +14,7 @@ import (
 	"github.com/cortexobscura/orca-bridges/core/deltachat"
 	"github.com/cortexobscura/orca-bridges/peer/internal/delta"
 	"github.com/cortexobscura/orca-bridges/peer/internal/engine"
+	"github.com/cortexobscura/orca-bridges/peer/internal/hint"
 	"github.com/cortexobscura/orca-bridges/peer/internal/message"
 )
 
@@ -93,7 +94,7 @@ func (f *Folder) pairEnd(ctx context.Context, was block, err error) error {
 	case err == nil:
 		return nil
 	case ctx.Err() != nil:
-		return errors.New("the pairing was stopped. run orca-peer pair to go on")
+		return hint.Error("the pairing was stopped. run %s to go on", "pair")
 	case f.blocked().ID != was.ID:
 		return errBlocked
 	}
@@ -129,7 +130,7 @@ func (f *Folder) prepare(ctx context.Context, l *link, p *pairing, how How) erro
 	case p.Role == "":
 		p.Role = role
 	case how.Join && p.Role == makes:
-		return errors.New("this side has begun to make a group. to join one, run orca-peer pair -new -join")
+		return hint.Error("this side has begun to make a group. to join one, run %s", "pair -new -join")
 	}
 	return f.save(*p)
 }
@@ -172,7 +173,7 @@ func (l *link) takeBack(ctx context.Context, p pairing) error {
 
 // errDamaged is the one case with no way back in this folder.
 var errDamaged = errors.New("core can neither read nor delete a message. it can be an old one for the peer, so the bot does not go online any more. " +
-	"make a new bot in another folder, with orca-peer setup -dir folder, and pair it")
+	"make a new bot in another folder, with setup and another -dir, and pair it")
 
 // make makes the group with its owner, and shows the link until the other bot is in.
 func (f *Folder) make(ctx context.Context, l *link, t Terminal, p *pairing) (err error) {
@@ -196,8 +197,8 @@ func (f *Folder) make(ctx context.Context, l *link, t Terminal, p *pairing) (err
 			return err
 		}
 	}
-	f.say("a bot joined with the link, and the link does not work any more. waiting for its owner.\n" +
-		"when the other side does not have the group, somebody else used the link: press ctrl-c, and run orca-peer pair -new")
+	f.say("a bot joined with the link, and the link does not work any more. waiting for its owner.\n"+
+		"when the other side does not have the group, somebody else used the link: press ctrl-c, and run %s", hint.Command("pair", "-new"))
 	members, err := l.wait(ctx, p.Chat, func(members []uint32) bool { return len(members) >= 4 })
 	if err != nil {
 		return err
@@ -258,8 +259,8 @@ func (l *link) wait(ctx context.Context, chat uint32, enough func([]uint32) bool
 	}
 }
 
-var errMembers = errors.New("the group does not have exactly the two bots and their owners. " +
-	"look at it in your app. when somebody else is in it, both sides begin again with orca-peer pair -new")
+var errMembers = hint.Error("the group does not have exactly the two bots and their owners. "+
+	"look at it in your app. when somebody else is in it, both sides begin again with %s", "pair -new")
 
 // findPeer finds the other bot: the one that this account itself added, because it knew
 // the secret of the link. If this is wrong for any reason, the codes are not the same.
@@ -424,7 +425,7 @@ func (f *Folder) confirm(ctx context.Context, l *link, t Terminal, p pairing, wa
 			"begin again on both sides, with a new link over another way")
 	case strings.Join(strings.Fields(answer), "") != strings.Fields(shown)[number-1]:
 		// A yes is not enough: it can be written before the code is there.
-		return errors.New("that is not this group of the code, so nothing was changed. run orca-peer pair to see the code again")
+		return hint.Error("that is not this group of the code, so nothing was changed. run %s to see the code again", "pair")
 	}
 	now, g, err := f.see(ctx, l, p)
 	if err != nil {
@@ -455,7 +456,7 @@ func (f *Folder) confirm(ctx context.Context, l *link, t Terminal, p pairing, wa
 		return err
 	}
 	f.log.Info("paired", "code", shown)
-	f.say("paired. next: write your job list, and then orca-peer run")
+	f.say("paired. next: write your job list, and then %s", hint.Command("run"))
 	return nil
 }
 
@@ -554,7 +555,7 @@ func (f *Folder) Block(ctx context.Context) error {
 				return fmt.Errorf("NOT blocked: %w", err)
 			}
 			f.log.Warn("the owner blocked the peer")
-			f.say("blocked. nothing comes from the peer or goes to it, also after a restart.\nthe way back is orca-peer pair")
+			f.say("blocked. nothing comes from the peer or goes to it, also after a restart.\nthe way back is %s", hint.Command("pair"))
 			return nil
 		}
 		if !errors.Is(err, engine.ErrRunning) {

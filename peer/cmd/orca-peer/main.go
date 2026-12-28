@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/cortexobscura/orca-bridges/peer/internal/bridge"
+	"github.com/cortexobscura/orca-bridges/peer/internal/hint"
 	"github.com/cortexobscura/orca-bridges/peer/internal/job"
 )
 
@@ -37,6 +38,7 @@ var (
 )
 
 func main() {
+	hint.Program(os.Args[0])
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
@@ -84,7 +86,8 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != words {
 		return errUsage
 	}
-	if *dir == "" {
+	given := *dir != ""
+	if !given {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return err
@@ -94,6 +97,10 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 	path, err := filepath.Abs(*dir)
 	if err != nil {
 		return err
+	}
+	hint.Folder("")
+	if given {
+		hint.Folder(path) // the whole path, so that it works from each folder
 	}
 	syscall.Umask(0o077)
 	if name == "setup" {

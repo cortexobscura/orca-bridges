@@ -14,6 +14,7 @@ import (
 
 	"github.com/cortexobscura/orca-bridges/core/statefile"
 	"github.com/cortexobscura/orca-bridges/core/strict"
+	"github.com/cortexobscura/orca-bridges/peer/internal/hint"
 	"github.com/cortexobscura/orca-bridges/peer/internal/job"
 	"github.com/cortexobscura/orca-bridges/peer/internal/message"
 )
@@ -124,12 +125,12 @@ func readState(dir string) (state, error) {
 	return s, nil
 }
 
-const wayBack = ", so nobody knows which orders were done. run orca-peer block, and then orca-peer pair"
+const wayBack = ", so nobody knows which orders were done. run %s and then %s"
 
 var (
-	errNoState    = errors.New(stateFile + " is missing" + wayBack)
-	errDamaged    = errors.New(stateFile + " is damaged, or from another version. delete this file, and then run orca-peer block and orca-peer pair")
-	errOtherState = errors.New(stateFile + " belongs to another pairing" + wayBack)
+	errNoState    = hint.Error(stateFile+" is missing"+wayBack, "block", "pair")
+	errDamaged    = hint.Error(stateFile+" is damaged, or from another version. delete this file, and then run %s and then %s", "block", "pair")
+	errOtherState = hint.Error(stateFile+" belongs to another pairing"+wayBack, "block", "pair")
 )
 
 // stateOf returns the state of a pairing, and of no other one.

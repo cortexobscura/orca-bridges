@@ -11,6 +11,7 @@ import (
 
 	"github.com/cortexobscura/orca-bridges/core/logfile"
 	"github.com/cortexobscura/orca-bridges/core/secret"
+	"github.com/cortexobscura/orca-bridges/peer/internal/hint"
 )
 
 // LogPath is the log file of a folder.
@@ -45,7 +46,7 @@ const maxError = 1000
 // CleanError is the text of an error for the terminal, in one line, with no secret and
 // with nothing that changes the terminal.
 func CleanError(err error) string {
-	text := strings.ReplaceAll(cut(secrets.Redact(err.Error()), maxError), "\n", "; ")
+	text := strings.ReplaceAll(cut(hint.Clean(err.Error(), secrets.Redact), maxError), "\n", "; ")
 	var line strings.Builder
 	for _, r := range text {
 		if unicode.IsPrint(r) {

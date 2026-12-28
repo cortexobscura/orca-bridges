@@ -527,7 +527,7 @@ func (l *live) allow(stops map[string]int) {
 	for _, name := range []string{"a", "b"} {
 		l.until("a stop of "+name, func() bool { return l.logged(name, "msg=stopped") > stops[name] })
 		out, _ := l.call(name, "status")
-		stop := regexp.MustCompile(`orca-peer allow (\S+)`).FindStringSubmatch(out)
+		stop := regexp.MustCompile(`orca-peer allow .* (\S+)`).FindStringSubmatch(out)
 		if stop == nil {
 			l.t.Fatalf("no stop in the status of %s: %s", name, out)
 		}
@@ -695,7 +695,7 @@ func TestLiveLong(t *testing.T) {
 			continue // b had it before the owner confirmed
 		}
 		out, _ := l.call(name, "status")
-		stop := regexp.MustCompile(`orca-peer allow (\S+)`).FindStringSubmatch(out)
+		stop := regexp.MustCompile(`orca-peer allow .* (\S+)`).FindStringSubmatch(out)
 		if stop == nil {
 			t.Fatalf("no stop in the status of %s: %s", name, out)
 		}

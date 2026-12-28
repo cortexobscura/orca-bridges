@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/cortexobscura/orca-bridges/core/deltachat"
+	"github.com/cortexobscura/orca-bridges/peer/internal/delta"
 	"github.com/cortexobscura/orca-bridges/peer/internal/engine"
+	"github.com/cortexobscura/orca-bridges/peer/internal/hint"
 )
 
 // TestPairAndWork: from nothing to an answer in both directions, with only the commands.
@@ -531,8 +533,8 @@ func TestSetupStopped(t *testing.T) {
 		w := newWorld(t)
 		ctx, stop := context.WithCancel(t.Context())
 		terminal := &showTo{w.a, func(string, string) { stop() }}
-		err := w.a.f.Setup(ctx, terminal, "relay.example.org", "x")
-		if err == nil || !strings.Contains(err.Error(), "run orca-peer setup to go on") {
+		err := w.a.f.Setup(ctx, terminal, "relay.example.org", "my bot")
+		if err == nil || !strings.Contains(err.Error(), "to go on, run orca-peer setup -relay relay.example.org -name 'my bot' : ") {
 			t.Errorf("%v", err)
 		}
 		if w.a.bot.Open(0) {
@@ -568,6 +570,51 @@ func TestRelayAsLink(t *testing.T) {
 			t.Error("an account was made")
 		}
 	})
+}
+
+// TestFolderInHints: what the program shows on the whole way has the folder in each command.
+func TestFolderInHints(t *testing.T) {
+	hint.Folder("/my bot")
+	t.Cleanup(func() { hint.Folder("") })
+	const dir = " -dir '/my bot'"
+	synctest.Test(t, func(t *testing.T) {
+		w := paired(t)
+		a := w.a
+		a.order()
+		guest, _ := w.net.Person("guest")
+		if err := a.app.AddMember(t.Context(), 1, a.person.Group(), a.person.Contact(guest)); err != nil {
+			t.Fatal(err)
+		}
+		w.both(t, time.Minute)
+		_, stop, err := engine.Stopped(a.f.dir)
+		if err != nil || stop == "" {
+			t.Fatalf("no stop: %v", err)
+		}
+		if _, err := a.f.Status(); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(a.f.Allow(stop), a.f.Block(t.Context())); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.f.Status(); err != nil {
+			t.Fatal(err)
+		}
+		all := a.out.String()
+		if want := "orca-peer allow" + dir + " " + stop; !strings.Contains(all, want) {
+			t.Errorf("no %q in %s", want, all)
+		}
+		for _, want := range []string{"next: orca-peer pair", "and then orca-peer run", "to start it: orca-peer run",
+			"to see that: orca-peer status", "the way back is orca-peer pair"} {
+			if !strings.Contains(all, want+dir) {
+				t.Errorf("no %q in %s", want+dir, all)
+			}
+		}
+	})
+	for _, err := range []error{errNoAccount, errNoOwner, errNotPaired, errBlocked, errMembers, delta.ErrNoBot, delta.ErrNoGroup} {
+		if !strings.Contains(err.Error(), dir) {
+			t.Errorf("%v", err)
+		}
+	}
 }
 
 // repeats is a core that repeats a link in its error, like the real one can.

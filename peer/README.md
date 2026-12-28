@@ -117,7 +117,7 @@ when the other side is off, the order waits. when the connection breaks, `run` s
 | `block` | stops everything from and to the peer now |
 | `allow stop` | your yes for one stop. `status` shows its id |
 
-each command takes `-dir folder` before its other words. the default is `~/.config/orca-peer`. do not let a bot run `pair` or `allow`: they are the word of a person.
+each command takes `-dir folder` before its other words. the default is `~/.config/orca-peer`. the commands that the program names in its texts have the folder in them, so they can be copied. do not let a bot run `pair` or `allow`: they are the word of a person.
 
 `status` gives 1 when the setup or the pairing is not complete, when there is a stop or a block, when `state.json` is missing, damaged or from another pairing, and when `run`:
 
@@ -177,7 +177,7 @@ to end it for good, stay blocked, and leave the group in your app.
 
 ## the log
 
-`~/.config/orca-peer/log/orca-peer.log` has one line for each thing that happened: the start and the end, the connection, each order and why it was done or refused, each stop, the pairing and the block. `run` shows the same lines. it has no links, no addresses and no keys of a known form, and a text from outside is cut and quoted. the words of a message of the peer are kept out. **a bot with tools should still not read it,** as with the answers: errors of core and names of repositories come from outside. it does have the ids of the orders and the code of the pairing, and it can have the names of repositories. read it before you show it to somebody.
+`~/.config/orca-peer/log/orca-peer.log` has one line for each thing that happened: the start and the end, the connection, each order and why it was done or refused, each stop, the pairing and the block. `run` shows the same lines. it has no links, no addresses and no keys of a known form, and a text from outside is cut and quoted. the words of a message of the peer are kept out. **a bot with tools should still not read it,** as with the answers: errors of core and names of repositories come from outside. it does have the ids of the orders and the code of the pairing, and it can have the names of repositories and the path of the folder. read it before you show it to somebody.
 
 ## the files
 

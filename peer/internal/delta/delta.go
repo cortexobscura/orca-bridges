@@ -12,6 +12,7 @@ import (
 
 	"github.com/cortexobscura/orca-bridges/core/deltachat"
 	"github.com/cortexobscura/orca-bridges/peer/internal/engine"
+	"github.com/cortexobscura/orca-bridges/peer/internal/hint"
 )
 
 // Core is the part of the client that the group uses.
@@ -36,8 +37,8 @@ const (
 
 // These do not go away with a new connection.
 var (
-	ErrNoBot   = errors.New(`the account is not set as a bot, so core can cut long texts. run orca-peer setup`)
-	ErrNoGroup = errors.New("the group is not in the database of core any more. run orca-peer pair -new")
+	ErrNoBot   = hint.Error("the account is not set as a bot, so core can cut long texts. run %s", "setup")
+	ErrNoGroup = hint.Error("the group is not in the database of core any more. run %s", "pair -new")
 	ErrNotSelf = errors.New("the account has another key than the paired one. the accounts folder is from another bot")
 )
 

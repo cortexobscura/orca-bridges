@@ -470,7 +470,7 @@ func TestDamagedState(t *testing.T) {
 		for _, text := range []string{"", `{"version":1,"seen`, `{"version":2}`} {
 			w := paired(t)
 			w.a.write("state.json", text)
-			const way = "delete this file, and then run orca-peer block and orca-peer pair"
+			const way = "delete this file, and then run orca-peer block and then orca-peer pair"
 			if err := w.a.run(time.Minute); err == nil || !strings.Contains(err.Error(), way) {
 				t.Fatalf("run: %v", err)
 			}

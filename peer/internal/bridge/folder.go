@@ -21,6 +21,7 @@ import (
 	"github.com/cortexobscura/orca-bridges/core/strict"
 	"github.com/cortexobscura/orca-bridges/peer/internal/delta"
 	"github.com/cortexobscura/orca-bridges/peer/internal/engine"
+	"github.com/cortexobscura/orca-bridges/peer/internal/hint"
 )
 
 const (
@@ -119,10 +120,10 @@ func (p pairing) again() pairing {
 }
 
 var (
-	errNoAccount = errors.New("there is no complete account yet: run orca-peer setup")
-	errNoOwner   = errors.New("the bot does not know you yet: run orca-peer setup")
-	errNotPaired = errors.New("the bot is not paired: run orca-peer pair")
-	errBlocked   = errors.New("the peer is blocked. to end that, run orca-peer pair and look at the code again")
+	errNoAccount = hint.Error("there is no complete account yet: run %s", "setup")
+	errNoOwner   = hint.Error("the bot does not know you yet: run %s", "setup")
+	errNotPaired = hint.Error("the bot is not paired: run %s", "pair")
+	errBlocked   = hint.Error("the peer is blocked. to end that, run %s and look at the code again", "pair")
 )
 
 // Open opens the folder. It changes nothing in it.
@@ -130,7 +131,7 @@ func Open(dir string, out io.Writer, log *slog.Logger) (*Folder, error) {
 	syscall.Umask(0o077)
 	info, err := os.Stat(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%s is not there: run orca-peer setup", dir)
+		return nil, fmt.Errorf("%s is not there: run %s", dir, hint.Command("setup"))
 	}
 	if err != nil {
 		return nil, err
@@ -211,7 +212,7 @@ func (f *Folder) open(ctx context.Context, was string) (*link, error) {
 	}
 	c, err := f.start(binary, f.in("accounts"))
 	if errors.Is(err, fs.ErrNotExist) {
-		err = fmt.Errorf("%w: run orca-peer setup", err)
+		err = fmt.Errorf("%w: run %s", err, hint.Command("setup"))
 	}
 	if err != nil {
 		return nil, err

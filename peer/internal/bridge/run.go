@@ -16,6 +16,7 @@ import (
 	"github.com/cortexobscura/orca-bridges/core/strict"
 	"github.com/cortexobscura/orca-bridges/peer/internal/delta"
 	"github.com/cortexobscura/orca-bridges/peer/internal/engine"
+	"github.com/cortexobscura/orca-bridges/peer/internal/hint"
 	"github.com/cortexobscura/orca-bridges/peer/internal/job"
 	"github.com/cortexobscura/orca-bridges/peer/internal/message"
 	"github.com/cortexobscura/orca-bridges/peer/internal/model"
@@ -76,7 +77,7 @@ func (f *Folder) program(busy bool) (text string, ok bool) {
 	}
 	raw, err := strict.ReadFile(f.in(roundFile), roundFile, 1<<10)
 	if errors.Is(err, fs.ErrNotExist) {
-		return "does not run now, because orca-peer setup or pair is open", false
+		return "does not run now, because setup or pair is open", false
 	}
 	var last round
 	if err == nil {
@@ -239,7 +240,7 @@ func (f *Folder) Ask(name string, input []byte) error {
 	f.say("order %s", id)
 	f.say("the answer comes into %s", filepath.Join(f.dir, "answers", id+".json"))
 	if !f.running() {
-		f.say("orca-peer run does not work now, so the order waits")
+		f.say("the program does not run now, so the order waits. to start it: %s", hint.Command("run"))
 	}
 	return nil
 }
@@ -249,7 +250,7 @@ func (f *Folder) Allow(stop string) error {
 	if err := engine.Yes(f.dir, stop); err != nil {
 		return err
 	}
-	f.say("the yes counts when the group has the four again, and nothing was changed since this stop. orca-peer status shows it")
+	f.say("the yes counts when the group has the four again, and nothing was changed since this stop. to see that: %s", hint.Command("status"))
 	return nil
 }
 
@@ -271,20 +272,20 @@ func (f *Folder) Status() (ok bool, err error) {
 	say := func(name, format string, args ...any) { f.say("%-9s %s", name+":", fmt.Sprintf(format, args...)) }
 	ok = true
 	if p.Owner == "" {
-		say("setup", "not complete. run orca-peer setup")
+		say("setup", "not complete. run %s", hint.Command("setup"))
 		return false, nil
 	}
 	switch {
 	case p.complete():
 		say("paired", "since %s, with the code %s", p.Paired.Local().Format(time.DateTime), code(p.keys(), f.rounds))
 	case p.Role != "":
-		say("paired", "no. a pairing has begun. orca-peer pair goes on with it")
+		say("paired", "no. a pairing has begun. to go on with it: %s", hint.Command("pair"))
 	default:
-		say("paired", "no. run orca-peer pair")
+		say("paired", "no. run %s", hint.Command("pair"))
 	}
 	ok = p.complete()
 	if b := f.blocked(); b.ID != "" {
-		say("blocked", "since %s. the way back is orca-peer pair", b.At.Local().Format(time.DateTime))
+		say("blocked", "since %s. the way back is %s", b.At.Local().Format(time.DateTime), hint.Command("pair"))
 		ok = false
 	}
 	var state engine.Report
@@ -298,7 +299,7 @@ func (f *Folder) Status() (ok bool, err error) {
 	}
 	if state.Why != "" {
 		say("stopped", "%s", state.Why)
-		say("", "look at the members in your app. when all is right: orca-peer allow %s", state.Stop)
+		say("", "look at the members in your app. when all is right: %s", hint.Command("allow", state.Stop))
 		ok = false
 	}
 	list, err := job.LoadList(f.in("jobs.json"))

@@ -14,6 +14,7 @@ import (
 
 	"github.com/cortexobscura/orca-bridges/core/deltachat"
 	"github.com/cortexobscura/orca-bridges/peer/internal/delta"
+	"github.com/cortexobscura/orca-bridges/peer/internal/hint"
 )
 
 const inviteTime = 10 * time.Minute
@@ -25,7 +26,15 @@ var hostName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]
 func (f *Folder) Setup(ctx context.Context, t Terminal, relay, name string) (err error) {
 	defer func() {
 		if err != nil && ctx.Err() != nil {
-			err = fmt.Errorf("setup was stopped. run orca-peer setup to go on: %w", err)
+			// Before there is an account, setup needs these again.
+			var words []string
+			if relay != "" {
+				words = append(words, "-relay", relay)
+			}
+			if name != "" {
+				words = append(words, "-name", name)
+			}
+			err = fmt.Errorf("setup was stopped. to go on, run %s : %w", hint.Command("setup", words...), err)
 		}
 	}()
 	unlock, err := f.lock()
@@ -72,7 +81,7 @@ func (f *Folder) Setup(ctx context.Context, t Terminal, relay, name string) (err
 		return err
 	}
 	if p.Owner != "" {
-		f.say("the bot knows you already. next: orca-peer pair")
+		f.say("the bot knows you already. next: %s", hint.Command("pair"))
 		return nil
 	}
 	f.say("connecting to the relay")
@@ -86,7 +95,7 @@ func (f *Folder) Setup(ctx context.Context, t Terminal, relay, name string) (err
 		return err
 	}
 	f.log.Info("the bot knows its owner")
-	f.say("the bot knows you now. the link and the code do not work any more.\nnext: orca-peer pair")
+	f.say("the bot knows you now. the link and the code do not work any more.\nnext: %s", hint.Command("pair"))
 	return nil
 }
 
@@ -198,7 +207,7 @@ func (f *Folder) owner(ctx context.Context, l *link, t Terminal) (contact uint32
 		}
 		return 0, "", "", errors.New("core names another key of the bot than its link")
 	}
-	return 0, "", "", errors.New("nobody sent the code in time. run orca-peer setup again")
+	return 0, "", "", hint.Error("nobody sent the code in time. run %s again", "setup")
 }
 
 var keyInLink = regexp.MustCompile(`^(?:https://i\.delta\.chat/#|OPENPGP4FPR:)([0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})[&#]`)
