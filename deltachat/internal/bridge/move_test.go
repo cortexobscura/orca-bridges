@@ -1,9 +1,13 @@
 package bridge
 
 import (
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/cortexobscura/orca-bridges/core/mailbox"
 )
 
 // before puts a state file in the folder that the version before mailbox.Question
@@ -62,5 +66,27 @@ func TestQuestionsFromBeforeTheMove(t *testing.T) {
 	s = x.saved(t)
 	if s.Open == nil || s.Open.Reply != 21 || len(s.sent()) != 0 || s.find("") != nil {
 		t.Errorf("a send with no known result: %+v", s)
+	}
+}
+
+// The other tests take the number from the code, and are not exact about the age.
+// An answer counts for one day, for 20 late questions.
+func TestLimitsOfLateQuestions(t *testing.T) {
+	t.Parallel()
+	b := &Bridge{log: slog.New(slog.DiscardHandler)}
+	now := time.Unix(946684800, 0)
+	left := func(ages ...time.Duration) int {
+		b.state.Late = nil
+		for i, age := range ages {
+			b.state.Late = append(b.state.Late, question{Reply: uint32(i + 1), Question: mailbox.Question{ID: "q", Sent: now.Add(-age)}})
+		}
+		b.expireQuestions(now)
+		return len(b.state.Late)
+	}
+	if left(24*time.Hour) != 1 || left(24*time.Hour+1) != 0 {
+		t.Error("the limit of the age is not one day")
+	}
+	if n := left(make([]time.Duration, 25)...); n != 20 {
+		t.Errorf("%d can be late", n)
 	}
 }

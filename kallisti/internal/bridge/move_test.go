@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/cortexobscura/orca-bridges/core/mailbox"
 )
 
 // before opens a copy of a state file that the version before mailbox.Question
@@ -106,5 +109,28 @@ func TestNoQuestionHasAnEmptyID(t *testing.T) {
 	}
 	if s.settle(""); s.Open == nil || len(s.Late) != 1 || len(s.Queue) != 1 {
 		t.Errorf("a question was settled: %+v", s)
+	}
+}
+
+// The other tests take these values from the code. An answer counts for one day,
+// for 20 late questions.
+func TestLimitsOfLateQuestions(t *testing.T) {
+	t.Parallel()
+	b := &Bridge{cfg: defaults(), store: &store{hook: func(func() error) error { return nil }}}
+	left := func(ages ...time.Duration) int {
+		b.store.Late = nil
+		for i, age := range ages {
+			b.store.Late = append(b.store.Late, question{Message: int64(i + 1), Question: mailbox.Question{ID: "q", Sent: time.Now().Add(-age)}})
+		}
+		if err := b.expire(); err != nil {
+			t.Fatal(err)
+		}
+		return len(b.store.Late)
+	}
+	if left(24*time.Hour-time.Minute) != 1 || left(24*time.Hour+time.Minute) != 0 {
+		t.Error("the limit of the age is not one day")
+	}
+	if n := left(make([]time.Duration, 25)...); n != 20 {
+		t.Errorf("%d can be late", n)
 	}
 }
