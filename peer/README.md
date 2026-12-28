@@ -36,6 +36,8 @@ bin/orca-peer setup -relay relay.example.org -name "my bot"
 
 it shows an invite link and a code. open the link in your delta chat app, and send the code to the bot as the first message. you have ten minutes. this is how the bot knows you, so show the two to nobody.
 
+when the time is over, or after a ctrl-c, run the same command again. it keeps an account that is there already, and shows a new link and a new code. write to the bot with the new ones.
+
 when the app is on a phone, let it scan the link as a qr code. make that code on your own computer, such as with [qrencode](https://fukuchi.org/works/qrencode/), and never on a website: run `qrencode -t ansiutf8`, paste the link, press enter and then ctrl-d.
 
 ## pairing
@@ -44,7 +46,7 @@ pairing has two steps. first the four come into one group, and then both owners 
 
 1. one owner runs `bin/orca-peer pair`. it makes the group and shows an invite link. **leave it open**, and send the link to the other owner.
 2. the other owner runs `bin/orca-peer pair -join` and pastes the link.
-3. each bot adds its own owner to the group. **accept the group in your app.** before that you cannot write in it, and the app shows it only as a request.
+3. each bot adds its own owner to the group. it is in your app then, with the name `orca-peer`. when the app shows it only as a request, accept it: before that you cannot write in it.
 4. both programs show a code of 30 digits. **read all of it to each other**, over the phone or side by side, and not in this group. each program then asks for one of the six groups, chosen by chance. when the codes are the same, write that group, **as the other owner reads it out**.
 
 - **the link is for one bot.** it is withdrawn as soon as the program sees the first one, and also when you end `pair` with ctrl-c. that look can take a second. when two came in before it, the pairing fails, and nobody is paired. after a kill the link stays open until the next `pair`.
@@ -67,7 +69,7 @@ each try costs two million hashes of sha-256, because the code goes through pbkd
 
 ## the job list
 
-what the peer may order from you is in `~/.config/orca-peer/jobs.json`. you write it by hand, and no command and no message changes it:
+both owners do this. what the peer may order from you is in `~/.config/orca-peer/jobs.json`, or in the folder that you gave with `-dir`. you write it by hand, and no command and no message changes it:
 
 ```sh
 cat > ~/.config/orca-peer/jobs.json <<'END'
@@ -100,7 +102,7 @@ bin/orca-peer ask release-notes cli/cli
 bin/orca-peer ask check-pr https://github.com/cli/cli/pull/1
 ```
 
-`ask` prints the name of the file that the answer comes into. both people also see the order and the answer in the group. **an answer starts nothing.** its text is from somebody else, so a bot with tools should not read it. characters that nobody sees are written as `\u202e` and so on.
+`ask` prints the name of the file that the answer comes into. in it, `status` is `done` when the job ran. each other word says why there is no result, such as `not_on_list`, and `text` says more. both people also see the order and the answer in the group. **an answer starts nothing.** its text is from somebody else, so a bot with tools should not read it. characters that nobody sees are written as `\u202e` and so on.
 
 when the other side is off, the order waits. when the connection breaks, `run` starts again by itself.
 
@@ -166,7 +168,7 @@ bin/orca-peer block
 
 nothing comes from the peer or goes to it any more, also after a restart, and also with no network. a job that runs is ended. a message that is with the relay already cannot be taken back. the other side is not told.
 
-**the way back is `bin/orca-peer pair`.** it shows the code again, and the block ends only when you confirm it. the same four must be in the group. what is from before is dropped: jobs that wait, messages that wait, and orders that came during the block. a message in the group that cannot be read could be one that waits, so it is deleted too, only in this bot. an own order that had no answer gets `no_answer` after 3 days. what ran before still counts for the caps of the day.
+**the way back is `bin/orca-peer pair`.** it shows the code again, and the block ends only when you confirm it. the other owner leaves `run` open, and reads the code from `bin/orca-peer status`. the same four must be in the group. what is from before is dropped: jobs that wait, messages that wait, and orders that came during the block. a message in the group that cannot be read could be one that waits, so it is deleted too, only in this bot. an own order that had no answer gets `no_answer` after 3 days. what ran before still counts for the caps of the day.
 
 - the block is the file `blocked`. who deletes it by hand ends the block too, with no look at the code.
 - in the rare case that the database of core is damaged, so that a message can neither be read nor deleted, `pair` ends with an error and the bot stays offline. it could be an old message for the peer. then make a new bot in another folder, with `setup -dir folder`, and pair that one.
@@ -252,6 +254,7 @@ make live    # the built program with real accounts, see cmd/orca-peer/live_test
 
 | what | how |
 |---|---|
+| two people and two new bots with this page: `setup` with the download of core and a new account, a ctrl-c in it, pairing, the job list, `release-notes` in both directions, block and the way back | live, in real terminals on macos, on one computer and over one relay |
 | pairing with two bots and two people, kills in the middle of it, an old link | live, on macos, over a real relay |
 | a link that was pasted with more lines under it | live, and on macos and linux with a real terminal |
 | a slow paste, one with no line end, and one of 60 KB | with a real terminal on macos |
@@ -261,8 +264,7 @@ make live    # the built program with real accounts, see cmd/orca-peer/live_test
 | block, and the way back | live |
 | `status` with no connection, with an error again and again, and for a program that hangs | with delta chat in memory |
 | each point of a kill in pairing, somebody in the middle, a bad network, each kind of error | with delta chat in memory |
-| `setup` with a new account | with delta chat in memory. the live tests used accounts that were there |
 | claude code with an api key | the real program, with a stand-in for the api |
 | a local model | with a stand-in for the server |
 
-**not tested:** a real model, two computers, two relays, linux with a real group, a power cut, a sleep of the computer, and use over weeks. the people of the live tests were a second core and not the app.
+**not tested:** a real model, two computers, two relays, linux with a real group, a power cut, a sleep of the computer, the link as a qr code, and use over weeks. the people of the live tests were a second core and not the app.
