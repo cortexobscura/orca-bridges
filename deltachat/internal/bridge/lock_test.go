@@ -34,6 +34,14 @@ func TestBridgeProcess(t *testing.T) {
 	x.config.Bot, x.config.Workspace, x.config.OrcaBin = botID, workspace, "/usr/bin/false"
 	x.db.accounts, x.db.configured = []uint32{1}, true
 	x.db.seen, x.db.emoji = map[uint32]bool{}, map[uint32]string{}
+	if world := os.Getenv(childOrca); world != "" {
+		b, err := newBridge(x.Folder, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.orca = programOrca(t, world, oldWaitInTest)
+		t.Fatal(b.run(ctx)) // The test kills it.
+	}
 	switch err := x.Run(ctx, slog.New(slog.DiscardHandler)); {
 	case errors.Is(err, errTwin) && errors.As(err, new(Stop)):
 		os.Exit(4)
@@ -49,11 +57,11 @@ type process struct {
 	done chan int // the exit code
 }
 
-func startBridge(t *testing.T, x *fixture, dir string) process {
+func startBridge(t *testing.T, x *fixture, dir string, env ...string) process {
 	t.Helper()
 	// #nosec G204 -- this test binary.
 	p := process{exec.Command(os.Args[0], "-test.run=^TestBridgeProcess$"), make(chan int, 1)}
-	p.Env = append(os.Environ(), childDir+"="+dir, childShared+"="+x.shared)
+	p.Env = append(append(os.Environ(), childDir+"="+dir, childShared+"="+x.shared), env...)
 	if err := p.Start(); err != nil {
 		t.Fatal(err)
 	}

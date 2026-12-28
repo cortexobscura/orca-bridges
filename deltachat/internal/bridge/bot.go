@@ -45,7 +45,10 @@ const (
 	maxMessages = 50
 	maxChars    = 100_000
 
-	mailWait  = 30 * time.Second
+	mailWait = 30 * time.Second
+	// oldWait is how long a wait for mail of an earlier process can live on, with the
+	// time that Orca's program needs. See oldWaits.
+	oldWait   = mailWait + 15*time.Second
 	lostWait  = 10 * time.Second
 	makeWait  = time.Minute
 	faultWait = 2 * time.Minute
@@ -88,6 +91,13 @@ type bot struct {
 	// read and lost: at a restart, after a failed check, or when an answer comes
 	// before the id of its question.
 	recheck bool
+	// A bridge that was killed leaves its last wait for mail behind, and Orca gives
+	// new mail to the oldest wait. After oldWaits none of them lives any more, and one
+	// check reads the old mail again. Then it is zero.
+	oldWaits time.Time
+	// looked is when the last good check of all mail began. overdue is since when the
+	// end of a question waits for one.
+	looked, overdue time.Time
 	// began is the start of this run, and mailRead is true after its first good
 	// mail check.
 	began      time.Time
@@ -398,8 +408,16 @@ func (b *Bridge) readMail(ctx context.Context) {
 			boxes = append(boxes, q.Mailbox)
 		}
 	}
+	begin, patience := b.now(), mailWait
+	if old := b.bot.oldWaits; !old.IsZero() {
+		if left := old.Sub(begin); left > 0 {
+			patience = min(patience, max(left, time.Second))
+		} else {
+			b.bot.oldWaits, b.bot.recheck = time.Time{}, true
+		}
+	}
 	b.bot.checking = true
-	all := b.bot.recheck
+	all := b.bot.recheck || !b.bot.overdue.IsZero() && begin.Sub(b.bot.overdue) < faultWait
 	b.bot.recheck = false
 	b.start(func() func() error {
 		mail, ended, unread, lostErr := b.readLost(ctx, boxes, lost)
@@ -409,7 +427,7 @@ func (b *Bridge) readMail(ctx context.Context) {
 		case wait && all:
 			fresh, err = b.orca.All(ctx, box)
 		case wait:
-			fresh, err = b.orca.Wait(ctx, box, mailWait)
+			fresh, err = b.orca.Wait(ctx, box, patience)
 		}
 		return func() error {
 			b.bot.checking = false
@@ -428,6 +446,9 @@ func (b *Bridge) readMail(ctx context.Context) {
 				}
 			default:
 				b.bot.checkFails, b.bot.away, b.bot.mailSince = 0, false, time.Time{}
+				if lostErr == nil && (all || !wait) {
+					b.bot.looked, b.bot.overdue = begin, time.Time{}
+				}
 				if lostErr != nil {
 					b.log.Debug("a chat could not be read", "error", lostErr)
 				} else if b.bot.mailRead = true; b.state.MailWarned {
@@ -442,7 +463,7 @@ func (b *Bridge) readMail(ctx context.Context) {
 				} else if !wait {
 					// Only late answers are missing, and that can take a day.
 					b.bot.checkAfter = now.Add(time.Minute)
-				} else if !all && len(fresh) == 0 {
+				} else if !all && len(fresh) == 0 || lostErr != nil {
 					// A wait that ends at once must not make a busy loop.
 					b.bot.checkAfter = now.Add(time.Second)
 				}
@@ -717,6 +738,20 @@ func (b *Bridge) expire() error {
 	return nil
 }
 
+// lookedSince reports whether the mail was read, all of it, after this time. If not,
+// the next check does that. The end of a question waits for it, because an answer can
+// be in the mailbox although no check brought it, but not longer than faultWait. With
+// no good check since the start, expireQuestions has waited long enough.
+func (b *Bridge) lookedSince(due, now time.Time) bool {
+	if !b.bot.mailRead || b.bot.looked.After(due) {
+		return true
+	}
+	if b.bot.overdue.IsZero() {
+		b.bot.overdue = now
+	}
+	return now.Sub(b.bot.overdue) >= faultWait
+}
+
 // expireQuestions reports whether it changed the state. After a start, an answer
 // can be there that came while the bridge was off. So nothing ends before the
 // first good mail check and the looks at the chats that it asks for, or before 10
@@ -726,7 +761,7 @@ func (b *Bridge) expireQuestions(now time.Time) (changed bool) {
 		return false
 	}
 	s := &b.state
-	if q := s.Open; q != nil && q.ID != "" && now.Sub(q.Sent) > answerWait {
+	if q := s.Open; q != nil && q.ID != "" && now.Sub(q.Sent) > answerWait && b.lookedSince(q.Sent.Add(answerWait), now) {
 		b.log.Warn("no answer in time", "message", q.Reply, "question", q.ID)
 		if now.Sub(q.Sent) > lateAge { // the bridge or the machine was off
 			s.enqueue(q.Reply, now, sayTooLate)
@@ -739,7 +774,7 @@ func (b *Bridge) expireQuestions(now time.Time) (changed bool) {
 	}
 	n := len(s.Late)
 	s.Late = slices.DeleteFunc(s.Late, func(q question) bool {
-		tooOld := now.Sub(q.Sent) > lateAge
+		tooOld := now.Sub(q.Sent) > lateAge && b.lookedSince(q.Sent.Add(lateAge), now)
 		if tooOld {
 			b.log.Info("no answer came within a day, and none is accepted any more", "message", q.Reply, "question", q.ID)
 		}

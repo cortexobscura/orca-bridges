@@ -138,7 +138,7 @@ func newBridge(f *Folder, log *slog.Logger) (*Bridge, error) {
 		now:     func() time.Time { return time.Now().Round(0) },
 		results: make(chan func() error),
 		orca:    orca.New(f.config.OrcaBin),
-		bot:     bot{recheck: true, noticed: map[string]*mailbox.Look{}, unread: mailbox.Unread{}, reacted: map[uint32]int{}, refused: map[uint32]time.Time{}},
+		bot:     bot{recheck: true, oldWaits: time.Now().Round(0).Add(oldWait), noticed: map[string]*mailbox.Look{}, unread: mailbox.Unread{}, reacted: map[uint32]int{}, refused: map[uint32]time.Time{}},
 		inbox:   inbox{fails: map[uint32]int{}, since: map[uint32]time.Time{}},
 	}, nil
 }
@@ -360,6 +360,10 @@ func (b *Bridge) clock(ctx context.Context) {
 	b.inbox.behind(now)
 	clear(b.bot.refused)
 	b.bot.mailSince, b.bot.faultSince = time.Time{}, time.Time{}
+	b.bot.looked, b.bot.overdue = time.Time{}, time.Time{}
+	if !b.bot.oldWaits.IsZero() {
+		b.bot.oldWaits = now.Add(oldWait) // an old wait slept too
+	}
 	if b.core == nil {
 		return
 	}

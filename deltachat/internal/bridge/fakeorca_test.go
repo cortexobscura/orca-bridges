@@ -50,6 +50,9 @@ type fakeOrca struct {
 	at func(point string)
 	// noAnswer makes Send hang after the bot got the question.
 	noAnswer bool
+	// orphan is the end of the wait for mail of a bridge that was killed. Orca gives
+	// new mail to the oldest wait, and marks it as read.
+	orphan time.Time
 	// slow is the time between the answer of the bot and the end of Send.
 	slow time.Duration
 }
@@ -177,7 +180,7 @@ func (o *fakeOrca) post(q asked, m orca.Message) {
 		if !o.open[q.box] {
 			return // mail to a closed terminal is lost
 		}
-		o.mail = append(o.mail, letter{Message: m, box: q.box})
+		o.mail = append(o.mail, letter{Message: m, box: q.box, read: time.Now().Before(o.orphan)})
 		close(o.news)
 		o.news = make(chan struct{})
 	})

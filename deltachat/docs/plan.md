@@ -185,6 +185,7 @@ After a power cut, the core can give an old id to a new message. So after a star
 | after the save, before the question | it is in the queue, and is sent |
 | while the question goes to Orca | nobody knows if it arrived; it is **not** sent again, and the owner is told |
 | while the bot works | the bridge also reads old mail and the chat, and finds the answer |
+| while the bot works, and the old wait for mail lives on | Orca gives new mail to the oldest wait; the bridge reads all mail again 45 seconds after its start, and finds the answer |
 | after the answer is saved, before `send_msg` | it is in the outbox, and is sent |
 | during `send_msg` | see below |
 | after `send_msg` | the core has it; the bridge calls `resend_messages` when it still waits |
@@ -243,7 +244,7 @@ A message that waits has no timer, so its end cannot look like a delete by the o
 ### double answers
 
 - One question is open at a time. Each Orca question id is answered one time, and then removed in the same write that fills the outbox.
-- A late answer counts for one day. The word about it to the owner names this limit, and the log has a line when a question reaches it. When the bridge was off for longer, it first reads the mail that came in this time. Only when no answer is there, the owner is told to ask again. A read that keeps failing holds this for 10 minutes at most. **Known limit:** when the mail can be read only after that, an answer in it to a question older than a day is lost.
+- A late answer counts for one day. The word about it to the owner names this limit, and the log has a line when a question reaches it. When the bridge was off for longer, it first reads the mail that came in this time. Only when no answer is there, the owner is told to ask again. A read that keeps failing holds this for 10 minutes at most. Later too, the bridge reads all mail before it says that no answer came or forgets a late question, and a read that fails holds that for 2 minutes at most. **Known limit:** when the mail can be read only after that, an answer in it to a question older than a day is lost.
 - Only the first reply to a question is sent. The log has one warning for a question that gets another one. The bridge sees that reply only when it reads mail for another question, and it knows answered questions only since its last start.
 - A lock in the data folder and the core's own lock stop a second bridge on one Mac. A copy of the folder has its own locks, so there is one more lock for each account, in the cache folder of the user. Section 7 covers a second Mac.
 
