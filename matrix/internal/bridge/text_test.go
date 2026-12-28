@@ -68,7 +68,7 @@ func TestCutBesideSigns(t *testing.T) {
 		}
 	}
 	// one sign without an end is cut all the same.
-	if parts := split(secretsOf(), "a"+strings.Repeat("\u0301", partBytes)); len(parts) != 3 {
+	if parts := split(secretsOf(), "ab"+strings.Repeat("\u0301", partBytes)); len(parts) != 3 {
 		t.Errorf("%d parts", len(parts))
 	}
 }
