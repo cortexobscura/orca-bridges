@@ -254,15 +254,27 @@ func TestRenderForLaunchd(t *testing.T) {
 }
 
 func TestRenderForSystemd(t *testing.T) {
-	s := &Service{Dir: `/d %h $HOME`, Service: service.Service{Program: program, Bin: `/opt/a b/"kali"`, Log: `/l\x`, Control: "x", Systemd: true}}
+	s := &Service{Dir: `/d %h $HOME`, Service: service.Service{Program: program, Bin: `/opt/a b%/$kali`, Log: `/l\x`, Control: "x", Systemd: true}}
 	b, err := s.Render()
-	want := `ExecStart=:"/opt/a b/\"kali\"" service -dir "/d %%h $HOME" -log "/l\\x"` + "\n"
+	want := `ExecStart=:"/opt/a b%%/$kali" service -dir "/d %%h $HOME" -log "/l\\x"` + "\n"
 	if err != nil || !strings.Contains(string(b), want) {
 		t.Errorf("%v: no %s in %s", err, want, b)
 	}
 	s.Dir = "/a\nExecStartPre=/bin/x"
 	if _, err := s.Render(); err == nil {
 		t.Error("a path with a new line was accepted")
+	}
+	// systemd refuses these in the path of a program, however they are written. launchd
+	// takes them.
+	for _, bin := range []string{`/opt/"kali"`, "/opt/it's/kali", `/opt/a\b`} {
+		s.Dir, s.Bin, s.Systemd = "/d", bin, true
+		if _, err := s.Render(); err == nil || !strings.Contains(err.Error(), "systemd") {
+			t.Errorf("systemd gets the program %s: %v", bin, err)
+		}
+		s.Systemd = false
+		if _, err := s.Render(); err != nil {
+			t.Errorf("launchd does not get the program %s: %v", bin, err)
+		}
 	}
 }
 
@@ -371,6 +383,25 @@ func TestInstallStopStartUninstall(t *testing.T) {
 			if !strings.Contains(line, mine) {
 				t.Errorf("a call that is not for this user: %s", line)
 			}
+		}
+	})
+}
+
+// The program was moved to a path that systemd cannot have. That must not end the
+// service that works.
+func TestInstallFromAPathThatSystemdRefuses(t *testing.T) {
+	each(t, func(t *testing.T, s *Service, _ *bytes.Buffer, _ string) {
+		if err := s.Install(); err != nil {
+			t.Fatal(err)
+		}
+		first := s.pid(t)
+		s.Bin = "/opt/it's/kali"
+		err := s.Install()
+		if s.Systemd && (err == nil || s.pid(t) != first) {
+			t.Errorf("the service was ended, or installed: %v", err)
+		}
+		if !s.Systemd && err != nil {
+			t.Error(err)
 		}
 	})
 }

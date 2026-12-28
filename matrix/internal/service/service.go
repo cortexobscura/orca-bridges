@@ -90,6 +90,11 @@ func (s *Service) Render() ([]byte, error) {
 			return nil, fmt.Errorf("the path %q has a character that the service file cannot have", path)
 		}
 	}
+	// systemd takes none of these in the path of a program, however they are written, and
+	// says so only when it loads the file. The old service has ended by then.
+	if s.Systemd && strings.ContainsAny(s.Bin, `"'\`) {
+		return nil, fmt.Errorf("systemd cannot start the program %s, because its path has a quote or a backslash. build it at another path", s.Bin)
+	}
 	return s.Service.Render(s.Dir)
 }
 
