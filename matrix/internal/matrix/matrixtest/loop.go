@@ -22,7 +22,6 @@ import (
 // and back.
 func (e Env) loopProofs() []Proof {
 	list := []Proof{
-		{Name: "10 an old wait for mail takes the answer", Run: e.oldWait}, // the longest one
 		{Name: "10 a question and its long answer", Run: e.longAnswer},
 		{Name: "10 a third person while the bot works", Run: e.answerWaits},
 		{Name: "10 orca hangs", Run: e.orcaHangs},

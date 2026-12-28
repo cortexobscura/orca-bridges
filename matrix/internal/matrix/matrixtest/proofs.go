@@ -48,6 +48,8 @@ type Proof struct {
 func Proofs(e Env) []Proof {
 	e.Runs = max(e.Runs, 1)
 	list := []Proof{
+		// this one waits for most of a minute, so it starts first.
+		{Name: "10 an old wait for mail takes the answer", Run: e.oldWait},
 		{Name: "1 the right key pairs, any other does not", Run: e.pairing},
 		{Name: "1 a homeserver that shows another key pairs nothing", Run: e.falseServer},
 		{Name: "1 an owner with no signed device does not pair", Run: e.noSignedDevice},
