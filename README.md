@@ -11,7 +11,7 @@ bridges between chat networks and an [orca](https://github.com/stablyai/orca) bo
 
 there is no imessage bridge here, because orca is getting its own imessage support.
 
-[peer/](peer/README.md) is another kind of bridge: the bots of two people do small jobs for each other, in one encrypted group. **it is not ready for use.** the core of it is there, with no network and no pairing yet.
+[peer/](peer/README.md) is another kind of bridge: the bots of two people do small jobs for each other, in one encrypted group. **it is new.** two people can pair their bots over delta chat and order two kinds of jobs. it works in a terminal and has no service yet.
 
 each bridge is a program of its own, with its own setup guide, configuration and service. a bridge does not need the other one.
 

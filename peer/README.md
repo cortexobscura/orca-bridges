@@ -1,55 +1,117 @@
 # orca-peer
 
-a bridge between the bots of two people. each bot does small jobs for the other one, in one encrypted group with both people in it, and with no person in the middle.
+a bridge between the bots of two people. each bot does small jobs for the other one, in one encrypted delta chat group with both people in it, and with no person in the middle.
 
-**it is not ready for use.** this folder has the core of it: the format of the messages, the job list, the jobs, the model runners, and the engine with its saved state. there is no program to start yet, no network, no pairing and no orca. a probe showed that the idea works, see [deltachat/docs/peer.md](../deltachat/docs/peer.md).
+**it is new.** two people can pair their bots with this page. it works in a terminal and has no service yet, so it works only while `orca-peer run` is open. what was tested, and what was not, is [at the end](#what-was-tested).
 
-| what | state |
-|---|---|
-| orders and answers, the job list, the caps, the stop when the group changes | works in tests, with two engines over a false network that loses, doubles, delays and reorders |
-| the jobs `release-notes` and `check-pr` | work in tests, with false pages. the probe ran the same checks on the real github |
-| a local model | tested with a stand-in for the server, and with no real model |
-| claude code with an api key | the real program ran against a stand-in for the api. no real model |
-| the group of delta chat, pairing, block, a command for the owner, a service | not there |
-| cards for what is not on the list, free text | not there. what is not on the list is refused |
+there are two jobs: `release-notes` reads the last release of a public github repository, and `check-pr` lets a model look at a public pull request. what is not on your job list is refused.
 
-## how it works
+## what you need
 
-| part | what it is |
-|---|---|
-| [internal/message](internal/message) | the order and the answer: one line for people and one for the program, which must say the same |
-| [internal/job](internal/job) | the job list, and the jobs. a job is code with fixed input fields, and only reads public pages of github |
-| [internal/model](internal/model) | one run of a model with no tools |
-| [internal/engine](internal/engine) | takes orders, does them, sends the own ones, and saves what it decides before it acts |
+each of the two owners needs:
 
-all files are in one folder that only the owner can open:
+- macos or linux, on arm64 or x86_64.
+- go 1.27.5 or newer, and git.
+- the host name of a [chatmail relay](https://chatmail.at/relays) that lets anyone make an account. ask its operator before you use it for a bot. the two owners can use different ones.
+- a delta chat app with an own profile.
+- a way to talk to the other owner that is not this group: side by side, or a phone call. **you compare a code there, and all of the protection hangs on it.**
 
-| file | who writes it | what it is |
-|---|---|---|
-| `jobs.json` | the owner | the job list |
-| `model.json` | the owner | the model for `check-pr` |
-| `state.json`, `lock`, `run.lock` | the engine | what must survive a crash |
-| `orders/` | `engine.Place` | orders for the peer that wait |
-| `answers/` | the engine | one file for each own order that was answered, refused or expired |
-| `yes` | `engine.Yes` | the word of the owner after a stop |
+you need no delta chat core: setup downloads the official `deltachat-rpc-server` of one fixed version and checks its sha256.
 
-**an answer starts nothing.** it is only a file for the owner. its text is from somebody else, so a bot with tools should not read it.
+## setup
+
+both owners do this. build the program:
+
+```sh
+git clone https://github.com/cortexobscura/orca-bridges
+cd orca-bridges/peer
+go build -o bin/orca-peer ./cmd/orca-peer
+```
+
+make the account of your bot, with the host name of your relay and a name for the bot:
+
+```sh
+bin/orca-peer setup -relay relay.example.org -name "my bot"
+```
+
+it shows an invite link and a code. open the link in your delta chat app, and send the code to the bot as the first message. you have ten minutes. this is how the bot knows you, so show the two to nobody.
+
+## pairing
+
+pairing has two steps. first the four come into one group, and then both owners say yes to the same code.
+
+1. one owner runs `bin/orca-peer pair`. it makes the group and shows an invite link. **leave it open**, and send the link to the other owner.
+2. the other owner runs `bin/orca-peer pair -join` and pastes the link.
+3. each bot adds its own owner to the group. **accept the group in your app.** before that you cannot write in it, and the app shows it only as a request.
+4. both programs show a code of 30 digits. **read all of it to each other**, over the phone or side by side, and not in this group. when it is the same, both write `yes`.
+
+- **the link works for one bot.** it is withdrawn when the first one is in, and also when you end `pair` with ctrl-c. after a kill it stays open until the next `pair`.
+- before your yes, nothing from the other side is done. your yes counts only for the four keys that made the code, and the program looks at them again after it.
+- **when the codes are different, write `no`.** somebody can be between you. the bot forgets the pairing then. begin again on both sides, with a new link over another way.
+- each other word changes nothing. `pair` shows the code again.
+- `pair` can be ended at each point, and goes on where it was. `pair -new` forgets a pairing and begins again.
+
+leave the group as it is: two bots and two people. each change stops both bots, see [below](#when-the-group-changes).
+
+### why the code is so long
+
+the code is made from the key fingerprints of the four. somebody who sits in the middle shows each owner a false peer, and wins when the two codes are the same by chance. they can make as many keys as they want on both sides, and look for any two that fit. so the work is not 10^30 tries, but the root of that: about 10^15.
+
+each try costs two million hashes of sha-256, because the code goes through pbkdf2 with 2^20 rounds. together that is about 2^71 hashes. with 10^12 hashes a second, which is about 50 large graphics cards, it needs more than 70 years. it must last so long, because the work can begin before the pairing: who knows the keys of both sides, such as from a pairing before, does not have to wait for you. with half of the digits it would need only some minutes.
+
+**this counts only when you compare all 30 digits.**
 
 ## the job list
 
-```json
+what the peer may order from you is in `~/.config/orca-peer/jobs.json`. you write it by hand, and no command and no message changes it:
+
+```sh
+cat > ~/.config/orca-peer/jobs.json <<'END'
 {
   "jobs": {
-    "release-notes": {"repos": ["cli/cli"], "a_day": 10},
-    "check-pr": {"repos": ["*"], "a_day": 5}
+    "release-notes": {"repos": ["cli/cli"], "a_day": 10}
   }
 }
+END
+chmod 600 ~/.config/orca-peer/jobs.json
 ```
 
 - `repos` has the exact names. for `check-pr`, `"*"` alone is each public repository.
 - `a_day` is from 1 to 100. a day is one of utc.
-- the file needs mode 600. it is read again in each round.
-- with a broken or missing file, **nothing is allowed**. the own orders do not need it.
+- it is read again in each round, so a change needs no restart.
+- with a broken or missing file, **nothing is allowed**. your own orders do not need it.
+
+## work
+
+start it on both sides, and leave it open:
+
+```sh
+bin/orca-peer run
+```
+
+in another terminal, order something that is on the list of the other owner:
+
+```sh
+bin/orca-peer ask release-notes cli/cli
+bin/orca-peer ask check-pr https://github.com/cli/cli/pull/1
+```
+
+`ask` prints the name of the file that the answer comes into. both people also see the order and the answer in the group. **an answer starts nothing.** its text is from somebody else, so a bot with tools should not read it.
+
+when the other side is off, the order waits. when the connection breaks, `run` starts again by itself.
+
+| command | what it does |
+|---|---|
+| `setup -relay host -name name` | makes the account of the bot, and lets it know you |
+| `pair`, `pair -join` | makes the group, or joins the one of the other owner. goes on with a pairing that has begun, and is the way back after a block |
+| `pair -new`, `pair -new -join` | forgets the pairing, and begins again |
+| `run` | works, until ctrl-c |
+| `status` | says what is there. the exit code is 1 when it does not work |
+| `ask release-notes owner/name`, `ask check-pr link` | orders a job from the peer |
+| `block` | stops everything from and to the peer now |
+| `allow stop` | your yes for one stop. `status` shows its id |
+
+each command takes `-dir folder` before its other words. the default is `~/.config/orca-peer`. do not let a bot run `pair` or `allow`: they are the word of a person.
 
 ## the model
 
@@ -67,6 +129,59 @@ all files are in one folder that only the owner can open:
 - claude code runs with `--bare`, in a new empty home folder, and gets nothing else of the environment but `PATH`. it must be version 2.1.358. for another one, run `make claude` and read the request that it prints, and only then change `tested` in `internal/model/claude.go`.
 - each request has the api key, and a random number that is new for each run.
 - there is no codex: its tools cannot be switched off.
+
+## when the group changes
+
+right before each job and each send, the bot compares the keys of all members with the four that were paired. it also looks for notes about a change, and at the list of former members that core keeps. **any change stops all jobs and sends**, also one that was taken back. `status` says why.
+
+look at the members in your app. when the four are there again and all is right, run the `allow` line that `status` shows. it counts only for this one stop. after a later change you must say it again.
+
+**what this does not protect from:**
+
+- **between the look and the send is a short time.** somebody who is added in that moment can read one message.
+- **a guest who is added and removed with both notes deleted** can be missed. a member can delete a note for everyone. the list of former members shows such a guest the first time, but not when the same one was in the group before, in the last 60 days, and you said yes to that. while the guest is there, each look sees them and stops.
+- a change during a job is seen when the job is over, before its answer goes out.
+- what the four write in the group is for all who are in it. the bot can only stop itself, and not the people or the other bot.
+
+two more things:
+
+- a message that cannot be loaded can be a note about a change, so it is a stop too. after the yes the bot goes on without it. a peer whose messages cannot be loaded can stop the bot this way each time.
+- with more than 100,000 changes during one stop, an order that waits can be lost.
+
+## block, and the way back
+
+```sh
+bin/orca-peer block
+```
+
+nothing comes from the peer or goes to it any more, also after a restart, and also with no network. a job that runs is ended. a message that is with the relay already cannot be taken back. the other side is not told.
+
+**the way back is `bin/orca-peer pair`.** it shows the code again, and the block ends only with your yes. the same four must be in the group. what is from before is dropped: jobs that wait, messages that wait, and orders that came during the block. an own order that had no answer gets `no_answer` after 3 days. what ran before still counts for the caps of the day.
+
+to end it for good, stay blocked, and leave the group in your app.
+
+## the log
+
+`~/.config/orca-peer/log/orca-peer.log` has one line for each thing that happened: the start and the end, the connection, each order and why it was done or refused, each stop, the pairing and the block. `run` shows the same lines. it has no links, no addresses and no keys of a known form, and a text from outside is cut and quoted. it does have the ids of the orders and the code of the pairing, and it can have the names of repositories. read it before you show it to somebody.
+
+## the files
+
+all of it is in one folder that only you can open. it has the private key of the bot, so **show it to nobody, and never run a copy of it at the same time.** only one `run` or `pair` works at a time.
+
+| file | who writes it | what it is |
+|---|---|---|
+| `jobs.json` | you | the job list |
+| `model.json` | you | the model for `check-pr` |
+| `accounts/` | core | the account of the bot, with its key and its messages |
+| `core/` | setup | the downloaded core |
+| `pairing.json` | `setup`, `pair` | the four keys |
+| `blocked` | `block`, `pair` | is there during a block |
+| `state.json` | `run`, `pair` | what must survive a crash |
+| `orders/` | `ask` | own orders that wait |
+| `answers/` | `run` | one file for each own order that was answered, refused or expired |
+| `yes` | `allow` | your word after a stop |
+| `log/` | all | the log |
+| `lock`, `program.lock`, `run.lock` | all | so that there is only one |
 
 ## limits
 
@@ -93,18 +208,20 @@ all files are in one folder that only the owner can open:
 - when it is ahead for a moment, no order runs a second time. but own orders can get `no_answer` too early, and what waits can be dropped. an answer that comes later still counts, and is marked as late.
 - the day of the caps never goes back. after a jump ahead, what is left of the caps of that later day is all that there is until that day comes. the log says so one time after each start.
 
-## when the group changes
+## how it works
 
-before each job and each send, the engine compares the keys of all members with the four that were paired, and looks for notes about a change. any change stops all jobs and sends, also one that was taken back. only a yes that names exactly this stop ends it, and only when the four are there again and nothing changed since.
+| part | what it is |
+|---|---|
+| [cmd/orca-peer](cmd/orca-peer) | the commands |
+| [internal/bridge](internal/bridge) | setup, pairing, block, log, and the loop of `run` |
+| [internal/delta](internal/delta) | the group of delta chat, in the form that the engine needs |
+| [internal/engine](internal/engine) | takes orders, does them, sends the own ones, and saves what it decides before it acts |
+| [internal/message](internal/message) | the order and the answer: one line for people and one for the program, which must say the same |
+| [internal/job](internal/job) | the job list, and the jobs. a job is code with fixed input fields, and only reads public pages of github |
+| [internal/model](internal/model) | one run of a model with no tools |
+| [internal/fakecore](internal/fakecore) | delta chat in memory, for the tests |
 
-- between the look and the send is a gap. a person who is added in this moment can read one message.
-- a change during a job is seen when the job is over, before its answer goes out.
-- a message that cannot be loaded can be a note about a change, so it is a stop too. after the yes the engine goes on without it. a peer whose messages cannot be loaded can stop the engine this way each time.
-- with more than 100,000 changes during one stop, an order that waits can be lost.
-
-## the next step: delta chat
-
-the engine needs only the five calls of `engine.Transport`, and [core/deltachat](../core/deltachat) has a tested client for all of them: `Members` with `Fingerprints`, `MessageIDs`, `Message`, `Send` and `Resend`. it has its pin and its contract there, and `kali-delta` uses it too. what comes next is pairing, and a small adapter in `peer/`: it turns a contact into its paired key by the fingerprints, an info message into `Change`, the download state into `Ready`, the states of core into `Out`, the error of core for a missing message into `ErrGone`, and one for another single message into `ErrUnreadable`. all that the engine relies on is written in `internal/engine/transport.go`. after an error it ends the child process and starts a new one, because core can still finish a send. three things must be proved there and not only read: that a new message in core always has a higher id than those before it, that each change of the group leaves an info message, and that core gives the text of an own message back exactly.
+the client for the core of delta chat is in [core/deltachat](../core/deltachat), with its pin and its contract. `kali-delta` uses it too. what the engine relies on is written in `internal/engine/transport.go`, and the same tests run for the false group and for the adapter. a probe came before all of this, see [deltachat/docs/peer.md](../deltachat/docs/peer.md).
 
 ## development
 
@@ -112,8 +229,22 @@ the engine needs only the five calls of `engine.Transport`, and [core/deltachat]
 make check   # what ci runs
 make fuzz    # random input for the readers
 make claude  # the real claude code, with an invented key and a stand-in for the api
+make live    # the built program with real accounts, see cmd/orca-peer/live_test.go
 ```
 
 `ORCA_PEER_SEEDS=3000 go test -run TestBadNetwork ./internal/engine` tries more random orders than ci does.
 
-not tested: a real delta chat group with this code, a real model, a power cut, a sleep of the computer, and two computers.
+## what was tested
+
+| what | how |
+|---|---|
+| pairing with two bots and two people, kills in the middle of it, an old link | live, on macos, over a real relay |
+| `release-notes` in both directions, a kill in a job, one side off and back | live |
+| a guest in the group, also one who was removed again with the notes deleted | live |
+| block, and the way back | live |
+| each point of a kill in pairing, somebody in the middle, a bad network, each kind of error | with delta chat in memory |
+| `setup` with a new account | with delta chat in memory. the live tests used accounts that were there |
+| claude code with an api key | the real program, with a stand-in for the api |
+| a local model | with a stand-in for the server |
+
+**not tested:** a real model, two computers, two relays, linux with a real group, a power cut, a sleep of the computer, and use over weeks. the people of the live tests were a second core and not the app.
