@@ -163,6 +163,35 @@ func TestSameGUIDComesAgain(t *testing.T) {
 	w.want("one answer, one refusal", len(w.sent()) == 1 && len(s.Refused) == 1 && s.Refused[0].Why == string(gate.Seen))
 }
 
+// TestSameGUIDIsRefusedOnce has a row with no chat, so that the row after it comes
+// again in each look.
+func TestSameGUIDIsRefusedOnce(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "sends")
+	w.db.Add(t, msg{Text: "x", Set: "guid = 'one'"})
+	w.rounds(3)
+	w.db.Add(t, msg{Text: "no chat", Chat: -1})
+	w.db.Do(t, "DELETE FROM message WHERE guid = 'one';")
+	w.db.Add(t, msg{Text: "x", Set: "guid = 'one'"})
+	w.rounds(6)
+	s := w.bot.state
+	w.want("one answer, one refusal", len(w.sent()) == 1 && len(s.Refused) == 1 && s.Refused[0].Why == string(gate.Seen))
+}
+
+// TestAcceptedGUIDIsNeverForgotten has a guid that is only in the messages.
+func TestAcceptedGUIDIsNeverForgotten(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "sends")
+	w.db.Add(t, msg{Text: "x", Set: "guid = 'one'"})
+	w.rounds(3)
+	w.bot.state.Decided = nil
+	w.db.Do(t, "DELETE FROM message WHERE guid = 'one';")
+	w.db.Add(t, msg{Text: "x", Set: "guid = 'one'"})
+	w.rounds(3)
+	s := w.bot.state
+	w.want("one answer, one refusal", len(w.sent()) == 1 && len(s.Refused) == 1 && s.Refused[0].Why == string(gate.Seen))
+}
+
 // TestFalseSuccess has an osascript that says that all is well and sends nothing.
 func TestFalseSuccess(t *testing.T) {
 	t.Parallel()

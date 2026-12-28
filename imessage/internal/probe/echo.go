@@ -217,7 +217,9 @@ func (b *Bot) read(rows []chatdb.Row, high int64) (changed bool) {
 		seen[d.GUID] = d.Row
 	}
 	for _, m := range s.Messages {
-		seen[m.GUID] = m.Row
+		if _, ok := seen[m.GUID]; !ok {
+			seen[m.GUID] = m.Row
+		}
 	}
 	var answers []string
 	for i, a := range s.Answers {
