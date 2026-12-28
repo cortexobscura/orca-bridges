@@ -53,8 +53,13 @@ func (e Env) listenProofs() []Proof {
 
 // listened is what state.json has of the way in.
 type listened struct {
-	Leave   []string `json:"leave"`
-	Quiet   bool     `json:"quiet"`
+	Leave []string `json:"leave"`
+	Quiet bool     `json:"quiet"`
+
+	Sessions []struct {
+		Session string `json:"session"`
+		From    uint   `json:"from"`
+	} `json:"sessions"`
 	Waiting []struct {
 		Event string `json:"event"`
 	} `json:"waiting"`
