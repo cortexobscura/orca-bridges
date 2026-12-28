@@ -548,6 +548,28 @@ func TestSetupStopped(t *testing.T) {
 	})
 }
 
+// TestRelayAsLink: the error says the right form, and no account is made.
+func TestRelayAsLink(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		for _, relay := range []string{"https://relay.example.org", "HTTPS://Relay.Example.org/", "https://me:secret@relay.example.org:443/a?b#c",
+			"relay.example.org/", "relay.example.org:443", "me@relay.example.org", " relay.example.org"} {
+			err := w.a.f.Setup(t.Context(), w.a, relay, "x")
+			if err == nil || !strings.Contains(err.Error(), "only the host name") || !strings.HasSuffix(err.Error(), "write -relay relay.example.org") {
+				t.Errorf("%q: %v", relay, err)
+			}
+		}
+		for _, relay := range []string{"", "https://", "relay", "a b"} {
+			if err := w.a.f.Setup(t.Context(), w.a, relay, "x"); err == nil || !strings.Contains(err.Error(), "such as -relay relay.example.org") {
+				t.Errorf("%q: %v", relay, err)
+			}
+		}
+		if slices.Contains(w.a.bot.Calls, "AddAccount") || slices.Contains(w.a.bot.Calls, "AddTransport") {
+			t.Error("an account was made")
+		}
+	})
+}
+
 // repeats is a core that repeats a link in its error, like the real one can.
 type repeats struct{ Core }
 

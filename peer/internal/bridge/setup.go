@@ -90,7 +90,24 @@ func (f *Folder) Setup(ctx context.Context, t Terminal, relay, name string) (err
 	return nil
 }
 
+// hostIn returns the host name in a link or an address.
+func hostIn(relay string) string {
+	host := strings.TrimSpace(relay)
+	if _, rest, ok := strings.Cut(host, "://"); ok {
+		host = rest
+	}
+	if end := strings.IndexAny(host, "/?#"); end >= 0 {
+		host = host[:end]
+	}
+	host = host[strings.LastIndex(host, "@")+1:]
+	host, _, _ = strings.Cut(host, ":")
+	return strings.ToLower(host)
+}
+
 func (f *Folder) account(ctx context.Context, l *link, relay, name string) (err error) {
+	if host := hostIn(relay); host != relay && hostName.MatchString(host) {
+		return fmt.Errorf("-relay takes only the host name, and not a link or an address. write -relay %s", host)
+	}
 	if len(relay) > 253 || !hostName.MatchString(relay) {
 		return errors.New("name the relay for the new account, such as -relay relay.example.org")
 	}
