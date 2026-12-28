@@ -254,6 +254,14 @@ func (b *Bridge) takeBack(event string, now time.Time) {
 		b.endWait(w, now)
 		s.enqueue(message{Event: event, Sent: w.Sent, Got: now, Order: w.Order, Back: true})
 	}
+	if s.Open != nil {
+		// the send can still fail, and then they wait again.
+		for i := range s.Open.Messages {
+			if s.Open.Messages[i].Event == event {
+				s.Open.Messages[i].Back, b.changed = true, true
+			}
+		}
+	}
 	for i := range s.Queue {
 		if s.Queue[i].Event == event && !s.Queue[i].Back {
 			s.Queue[i].Back, b.changed = true, true
@@ -381,7 +389,7 @@ func (b *Bridge) rewind(now time.Time) {
 	for i := range s.Late {
 		back(&s.Late[i].Sent)
 	}
-	for _, t := range []*time.Time{&b.lookedAt, &b.failing, &b.bot.began, &b.bot.madeAt, &b.bot.mailSince, &b.bot.faultSince} {
+	for _, t := range []*time.Time{&b.lookedAt, &b.failing, &b.bot.began, &b.bot.madeAt, &b.bot.mailSince, &b.bot.faultSince, &b.bot.looked, &b.bot.overdue} {
 		if t.After(now) {
 			*t = now
 		}
@@ -390,6 +398,9 @@ func (b *Bridge) rewind(now time.Time) {
 		if t.Sub(now) > retryMax {
 			*t = now
 		}
+	}
+	if b.bot.oldWaits.Sub(now) > oldWait {
+		b.bot.oldWaits = now.Add(oldWait)
 	}
 	if b.sendAfter.Sub(now) > matrix.MaxAlone {
 		b.sendAfter = now

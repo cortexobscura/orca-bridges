@@ -65,9 +65,12 @@ type sim struct {
 	got     []got            // what the owner has
 	synced  bool             // there was a good sync in this run
 	woken   time.Duration    // how long the machine slept since the last sync
+	lag     time.Duration    // of each sync
 
 	// orca
 	offline   bool
+	junk      []orca.Message    // what each wait for mail gives at once
+	waits     int               // how often it did
 	slow      bool              // the bot answers before the send comes back
 	calling   func(name string) // at the start of each call
 	fail      map[string]error  // by the name of the call, before it has an effect
@@ -79,8 +82,12 @@ type sim struct {
 	turns     map[string]orca.Turn
 	// reply is the bot: it gets the number of the question and gives its answer.
 	reply func(n int) (string, bool)
-	// held has the calls that wait for mail.
+	// held has the calls that wait for mail, and the sends that take the time hold.
 	held []*waiter
+	hold time.Duration
+	// orphans has the ends of the waits for mail of a killed process, by terminal. Orca
+	// gives new mail to the oldest wait.
+	orphans map[string]time.Time
 }
 
 type waiter struct {
@@ -118,7 +125,7 @@ func newSim(t *testing.T) *sim {
 	if err = s.floor([]string{device}, device, 1); err != nil {
 		t.Fatal(err)
 	}
-	w := &sim{t: t, ctx: t.Context(), clock: noon, index: 1, fail: map[string]error{}, broken: map[string]error{}, closed: map[string]bool{}, turns: map[string]orca.Turn{}}
+	w := &sim{t: t, ctx: t.Context(), clock: noon, index: 1, fail: map[string]error{}, broken: map[string]error{}, closed: map[string]bool{}, orphans: map[string]time.Time{}, turns: map[string]orca.Turn{}}
 	w.Bridge = &Bridge{folder: f}
 	w.write(s)
 	w.begins()
@@ -181,8 +188,20 @@ func (w *sim) point(name string) bool {
 		return false
 	}
 	w.points = append(w.points, name)
-	w.dead = len(w.points) == w.killAt
+	if len(w.points) == w.killAt {
+		w.dies()
+	}
 	return !w.dead
+}
+
+// dies is a kill -9. The calls to Orca are processes of their own, and live on.
+func (w *sim) dies() {
+	w.dead = true
+	for _, h := range w.held {
+		if h.box != "" {
+			w.orphans[h.box] = h.until
+		}
+	}
 }
 
 func (w *sim) wait(d time.Duration) {
@@ -190,6 +209,11 @@ func (w *sim) wait(d time.Duration) {
 	for _, e := range w.later {
 		if e.at.Before(end) {
 			end = e.at
+		}
+	}
+	for _, h := range w.held { // its result wakes the bridge
+		if h.until.Before(end) {
+			end = h.until
 		}
 	}
 	if end.After(w.clock) {
@@ -288,7 +312,7 @@ func (w *sim) answer(q asked, text string) {
 
 func (w *sim) post(q asked, m orca.Message) {
 	if !w.closed[q.box] { // mail to a closed terminal is lost
-		w.mail = append(w.mail, letter{Message: m, box: q.box})
+		w.mail = append(w.mail, letter{Message: m, box: q.box, read: w.clock.Before(w.orphans[q.box])})
 	}
 }
 
@@ -351,6 +375,8 @@ func (h *simHome) Listen(_ context.Context, wait time.Duration, _ <-chan struct{
 	if len(w.batches) == 0 {
 		w.wait(wait)
 	}
+	w.clock = w.clock.Add(w.lag)
+	w.happens()
 	var b matrix.Batch
 	n := len(w.batches)
 	if n > 0 {
@@ -474,6 +500,14 @@ func (o *simOrca) Chats(_ context.Context, bot string) (all []orca.Chat, err err
 }
 
 func (o *simOrca) Send(ctx context.Context, box, bot, chat, _, body string) (s orca.Sent, err error) {
+	if o.hold > 0 {
+		h := &waiter{"", time.Time{}, make(chan struct{})}
+		o.lock.Lock()
+		h.until = o.clock.Add(o.hold)
+		o.held = append(o.held, h)
+		o.lock.Unlock()
+		<-h.ready
+	}
 	err = o.call("Send", func() error {
 		if chat == orca.NewChat {
 			chat = uuidOf(100)
@@ -525,6 +559,12 @@ func (o *simOrca) letters(name, box string, all bool) (mail []orca.Message, err 
 }
 
 func (o *simOrca) Wait(_ context.Context, box string, wait time.Duration) ([]orca.Message, error) {
+	if o.junk != nil {
+		o.lock.Lock()
+		defer o.lock.Unlock()
+		o.waits++
+		return o.junk, nil
+	}
 	h := &waiter{box, time.Time{}, make(chan struct{})}
 	o.lock.Lock()
 	h.until = o.clock.Add(wait)

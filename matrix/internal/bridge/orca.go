@@ -44,11 +44,15 @@ const (
 	maxMessages = 50
 	maxChars    = 100_000
 
-	mailWait  = 30 * time.Second
+	mailWait = 30 * time.Second
+	// oldWait is how long a wait for mail of an earlier process can live on, with the
+	// time that Orca's program needs. See oldWaits.
+	oldWait   = mailWait + 15*time.Second
 	lostWait  = 10 * time.Second
 	makeWait  = time.Minute
 	faultWait = 2 * time.Minute
-	// A question goes out only so long after the look at its mailbox and its chat.
+	// A question goes out only so long after the look at its mailbox and its chat, and
+	// the sync that follows it. That sync can take long, and does not count.
 	askMax   = 15 * time.Second
 	sendTime = time.Minute
 	turnTime = 30 * time.Second
@@ -70,7 +74,8 @@ type bot struct {
 	asking, checking bool
 	askAfter         time.Time
 	askFails         int
-	// place is where the next question goes, from the look that ended at placeAt.
+	// place is where the next question goes, from the last look. placeAt is when the
+	// sync after that look had ended, or zero before that.
 	place   *mailbox.Place
 	placeAt time.Time
 	// faultSince is the first of the failures in a row with another cause than an
@@ -80,6 +85,13 @@ type bot struct {
 	// read and lost: at a restart, after a failed check, or when an answer comes
 	// before the id of its question.
 	recheck bool
+	// A bridge that was killed leaves its last wait for mail behind, and Orca gives
+	// new mail to the oldest wait. After oldWaits none of them lives any more, and one
+	// check reads the old mail again. Then it is zero.
+	oldWaits time.Time
+	// looked is when the last good check of all mail began. overdue is since when the
+	// end of a question waits for one.
+	looked, overdue time.Time
 	// began is the start of this run, and mailRead is true after its first good
 	// mail check.
 	began      time.Time
@@ -106,14 +118,14 @@ type bot struct {
 }
 
 func newBot(now time.Time) bot {
-	return bot{recheck: true, began: now, noticed: map[string]*mailbox.Look{}, unread: mailbox.Unread{}}
+	return bot{recheck: true, began: now, oldWaits: now.Add(oldWait), noticed: map[string]*mailbox.Look{}, unread: mailbox.Unread{}}
 }
 
 // wakeUp is after a sleep of the machine. All waits are over, and a fault that began
 // before it proves nothing.
 func (o *bot) wakeUp(now time.Time) {
 	o.askAfter, o.checkAfter, o.place = now, now, nil
-	o.mailSince, o.faultSince = time.Time{}, time.Time{}
+	o.mailSince, o.faultSince, o.overdue = time.Time{}, time.Time{}, time.Time{}
 }
 
 // work starts the calls to Orca that the state asks for.
@@ -123,7 +135,11 @@ func (b *Bridge) work(ctx context.Context) error {
 		return err
 	}
 	s, now := &b.state, b.now()
-	if p := b.bot.place; p != nil && now.Sub(b.bot.placeAt).Abs() > askMax {
+	switch {
+	case b.bot.place == nil:
+	case b.bot.placeAt.IsZero():
+		b.bot.placeAt = now
+	case now.Sub(b.bot.placeAt).Abs() > askMax:
 		b.bot.place = nil
 	}
 	switch {
@@ -191,7 +207,7 @@ func (b *Bridge) findPlace(ctx context.Context) {
 				b.reached()
 			default:
 				b.bot.away = false
-				b.bot.place, b.bot.placeAt = &p, now
+				b.bot.place, b.bot.placeAt = &p, time.Time{}
 			}
 			return b.commit()
 		}
@@ -345,6 +361,14 @@ func (b *Bridge) readMail(ctx context.Context) {
 			boxes = append(boxes, q.Mailbox)
 		}
 	}
+	begin, patience := b.now(), mailWait
+	if old := b.bot.oldWaits; !old.IsZero() {
+		if left := old.Sub(begin); left > 0 {
+			patience = min(patience, max(left, time.Second))
+		} else {
+			b.bot.oldWaits, b.bot.recheck = time.Time{}, true
+		}
+	}
 	all := b.bot.recheck
 	b.bot.checking, b.bot.recheck = true, false
 	b.start(func() func() error {
@@ -355,7 +379,7 @@ func (b *Bridge) readMail(ctx context.Context) {
 		case wait && all:
 			fresh, err = b.orca.All(ctx, box)
 		case wait:
-			fresh, err = b.orca.Wait(ctx, box, mailWait)
+			fresh, err = b.orca.Wait(ctx, box, patience)
 		}
 		return func() error {
 			b.bot.checking = false
@@ -369,7 +393,10 @@ func (b *Bridge) readMail(ctx context.Context) {
 			case lostErr != nil && !wait:
 				b.mailFailed(ctx, lostErr)
 			default:
-				b.mailWorks(now, wait, wait && !all && len(fresh) == 0, lostErr)
+				b.mailWorks(now, wait, all, lostErr)
+				if lostErr == nil && (all || !wait) {
+					b.bot.looked, b.bot.overdue = begin, time.Time{}
+				}
 			}
 			for _, m := range append(mail, fresh...) {
 				b.answer(m)
@@ -384,8 +411,8 @@ func (b *Bridge) readMail(ctx context.Context) {
 }
 
 // mailWorks plans the next mail check after a good one. A wait that ends at once
-// must not make a busy loop.
-func (b *Bridge) mailWorks(now time.Time, wait, nothing bool, lostErr error) {
+// must not make a busy loop, also when it gives the same mail each time.
+func (b *Bridge) mailWorks(now time.Time, wait, all bool, lostErr error) {
 	b.bot.checkFails, b.bot.away, b.bot.mailSince = 0, false, time.Time{}
 	if lostErr != nil {
 		b.log.Debug("a chat could not be read", "error", lostErr)
@@ -398,7 +425,7 @@ func (b *Bridge) mailWorks(now time.Time, wait, nothing bool, lostErr error) {
 		b.bot.checkAfter = now.Add(5 * time.Second)
 	case !wait: // only late answers are missing, and that can take a day.
 		b.bot.checkAfter = now.Add(time.Minute)
-	case nothing:
+	case !all:
 		b.bot.checkAfter = now.Add(time.Second)
 	}
 }
@@ -629,6 +656,24 @@ func (b *Bridge) deliver(q question, text, mail string) {
 	}
 }
 
+// lookedSince reports whether the mail was read, all of it, after this time. If not,
+// it asks for that. The end of a question waits for it, because an answer can be in
+// the mailbox although no check brought it, but not longer than faultWait.
+func (b *Bridge) lookedSince(due, now time.Time) bool {
+	if b.bot.looked.After(due) {
+		return true
+	}
+	if b.bot.overdue.IsZero() {
+		b.bot.overdue = now
+	}
+	if now.Sub(b.bot.overdue) >= faultWait {
+		return true
+	}
+	b.bot.recheck = true
+	b.at(b.bot.overdue.Add(faultWait))
+	return false
+}
+
 // expireQuestions ends the wait for an answer, so that the next question can go.
 // After a start, an answer can be there that came while the bridge was off. So
 // nothing ends before the first good mail check and the looks at the chats that it
@@ -641,7 +686,7 @@ func (b *Bridge) expireQuestions(now time.Time) {
 	if q := s.Open; q != nil && q.InOrca() {
 		if now.Sub(q.Sent) <= answerWait {
 			b.at(q.Sent.Add(answerWait + time.Second))
-		} else {
+		} else if b.lookedSince(q.Sent.Add(answerWait), now) {
 			b.log.Warn("no answer in time", "message", q.Reply, "question", q.ID)
 			if now.Sub(q.Sent) > lateAge { // the bridge or the machine was off
 				s.note(q.Reply, now, sayTooLate)
@@ -653,7 +698,7 @@ func (b *Bridge) expireQuestions(now time.Time) {
 		}
 	}
 	s.Late = slices.DeleteFunc(s.Late, func(q question) bool {
-		if now.Sub(q.Sent) <= lateAge {
+		if now.Sub(q.Sent) <= lateAge || !b.lookedSince(q.Sent.Add(lateAge), now) {
 			return false
 		}
 		b.changed = true

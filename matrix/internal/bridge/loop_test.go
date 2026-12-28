@@ -751,3 +751,186 @@ func TestOldReaction(t *testing.T) {
 		t.Errorf("the owner got %+v", w.got)
 	}
 }
+
+// The bridge was killed, and its last wait for mail lives on. That one gets the
+// answer, and Orca marks it as read.
+func TestOldWaitTakesTheAnswer(t *testing.T) {
+	t.Parallel()
+	for what, one := range map[string]struct {
+		age  time.Duration // of the question at the kill
+		want []string
+	}{
+		"a new question":               {time.Minute, []string{"answer"}},
+		"one that is late in a moment": {answerWait - 20*time.Second, []string{"answer"}},
+		"one that is too old in a moment": {lateAge - 20*time.Second,
+			[]string{"note: " + sayWaiting, "answer"}},
+	} {
+		w := newSim(t)
+		_, q := w.asks("one")
+		sent := w.state.Open.Sent
+		if one.age > answerWait {
+			w.works(answerWait + time.Minute)
+			w.clock = sent.Add(one.age - time.Minute)
+		}
+		w.in(sent.Add(one.age).Sub(w.clock), func() {})
+		w.works(sent.Add(one.age).Sub(w.clock))
+		for len(w.held) == 0 || w.held[0].until.Sub(w.clock) < 5*time.Second {
+			w.in(time.Second, func() {})
+			w.works(time.Second)
+		}
+		w.dies()
+		w.begins()
+		w.in(2*time.Second, func() { w.answer(q, "answer") })
+		w.works(2 * time.Second)
+		if !w.mail[len(w.mail)-1].read {
+			t.Fatalf("%s: the old wait did not get it", what)
+		}
+		w.works(oldWait + 5*time.Second)
+		w.wants(what, w.heard(), one.want...)
+	}
+}
+
+// The clock is set back after a start. The look at all mail does not wait for it.
+func TestClockSetBackAfterAKill(t *testing.T) {
+	t.Parallel()
+	w := newSim(t)
+	_, q := w.asks("one")
+	w.begins()
+	w.works(time.Second)
+	w.clock = w.clock.Add(-24 * time.Hour)
+	for _, h := range w.held { // its program has a clock that only goes on
+		h.until = h.until.Add(-24 * time.Hour)
+	}
+	w.answer(q, "answer")
+	w.mail[0].read = true
+	w.works(oldWait + 5*time.Second)
+	w.wants("the owner", w.heard(), "answer")
+}
+
+// The time of a question is over, and the mail cannot be read. The owner hears of
+// both, and the next question can go.
+func TestNoLookAtTheEnd(t *testing.T) {
+	t.Parallel()
+	w := newSim(t)
+	w.asks("one")
+	w.works(answerWait - 4*time.Minute)
+	broken := errors.New("orca result has no messages field")
+	w.fail["Wait"], w.fail["All"] = broken, broken
+	w.says("two")
+	w.works(4*time.Minute + faultWait + time.Minute)
+	w.wants("the owner", w.heard(), "note: "+sayMail, "note: "+sayWaiting)
+	w.wants("the bot", w.texts(), "one", "two")
+}
+
+// A result is there, and somebody else took its signal.
+func TestFinishWithNoSignal(t *testing.T) {
+	t.Parallel()
+	w := newSim(t)
+	ran := false
+	w.start(func() func() error { return func() error { ran = true; return nil } })
+	<-w.wake
+	done := make(chan error, 1)
+	go func() { done <- w.finish() }()
+	select {
+	case err := <-done:
+		if err != nil || !ran {
+			t.Errorf("the result was used: %v, %v", ran, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("it hangs")
+	}
+}
+
+// The owner deletes a message while it is on its way to Orca, and Orca does not get
+// it.
+func TestTakenBackDuringSend(t *testing.T) {
+	t.Parallel()
+	w := newSim(t)
+	w.hold, w.fail["Send"] = 5*time.Second, errOffline
+	event := w.says("one")
+	w.calling = func(name string) {
+		if name == "Chats" {
+			w.calling = nil
+			w.in(2*time.Second, func() {
+				if w.state.Open == nil || len(w.state.Open.Messages) != 1 {
+					t.Error("the message is not on its way")
+				}
+				w.batches = append(w.batches, matrix.Batch{Deleted: []string{event}})
+			})
+		}
+	}
+	w.works(30 * time.Second)
+	w.hold = 0
+	delete(w.fail, "Send")
+	w.works(time.Minute)
+	w.wants("the bot", w.texts())
+	heard := w.heard()
+	w.wants("the owner", heard[max(0, len(heard)-1):], "note: "+sayGone)
+}
+
+// Each sync takes long. The questions still go.
+func TestSlowHomeserver(t *testing.T) {
+	t.Parallel()
+	for _, lag := range []time.Duration{5 * time.Second, 16 * time.Second, 40 * time.Second, 3 * time.Minute} {
+		w := newSim(t)
+		w.lag = lag
+		w.says("one")
+		w.works(10*lag + time.Minute)
+		w.wants(lag.String(), w.texts(), "one")
+	}
+}
+
+// The mailbox was closed after the look at it, while the homeserver was away. An old
+// look does not count.
+func TestOldLook(t *testing.T) {
+	t.Parallel()
+	w := newSim(t)
+	_, q := w.asks("one")
+	w.answer(q, "answer")
+	w.works(10 * time.Second)
+	w.calling = func(name string) {
+		if name == "Chats" {
+			w.calling, w.away = nil, errCut
+			w.closed[q.box] = true
+			w.in(40*time.Second, func() { w.away = nil })
+		}
+	}
+	w.says("two")
+	w.works(3 * time.Minute)
+	if len(w.questions) != 2 || w.questions[1].box == q.box {
+		t.Errorf("%d questions, the last one from %s", len(w.questions), w.questions[len(w.questions)-1].box)
+	}
+}
+
+// An Orca that ends each wait at once must not keep the computer busy.
+func TestWaitThatDoesNotWait(t *testing.T) {
+	t.Parallel()
+	for what, mail := range map[string][]orca.Message{"no mail": {}, "the same mail": {{ID: "msg_x", Body: "x"}}} {
+		w := newSim(t)
+		w.asks("one")
+		w.junk = mail
+		w.works(5 * time.Minute)
+		if w.waits < 60 || w.waits > 301 {
+			t.Errorf("%s: %d calls in 5 minutes", what, w.waits)
+		}
+	}
+}
+
+// The machine sleeps while the end of a question waits for a look at the mail. The
+// time of the sleep does not count as a try.
+func TestSleepBeforeTheLastLook(t *testing.T) {
+	t.Parallel()
+	w := newSim(t)
+	_, q := w.asks("one")
+	w.works(answerWait - 5*time.Second)
+	w.fail["Wait"], w.fail["All"] = errOffline, errOffline
+	for w.bot.overdue.IsZero() {
+		w.works(time.Second)
+	}
+	w.answer(q, "answer")
+	w.mail[0].read = true
+	clear(w.fail)
+	w.clock, w.woken = w.clock.Add(time.Hour), time.Hour
+	w.works(time.Minute)
+	w.wants("the owner", w.heard(), "answer")
+}
