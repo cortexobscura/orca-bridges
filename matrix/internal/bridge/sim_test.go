@@ -38,6 +38,7 @@ var (
 type sim struct {
 	*Bridge
 	t     *testing.T
+	ctx   context.Context // of the rounds
 	clock time.Time
 	log   bytes.Buffer
 	index uint // of the last text of the owner
@@ -67,6 +68,7 @@ type sim struct {
 
 	// orca
 	offline   bool
+	slow      bool              // the bot answers before the send comes back
 	calling   func(name string) // at the start of each call
 	fail      map[string]error  // by the name of the call, before it has an effect
 	broken    map[string]error  // the same, after it
@@ -116,7 +118,7 @@ func newSim(t *testing.T) *sim {
 	if err = s.floor([]string{device}, device, 1); err != nil {
 		t.Fatal(err)
 	}
-	w := &sim{t: t, clock: noon, index: 1, fail: map[string]error{}, broken: map[string]error{}, closed: map[string]bool{}, turns: map[string]orca.Turn{}}
+	w := &sim{t: t, ctx: t.Context(), clock: noon, index: 1, fail: map[string]error{}, broken: map[string]error{}, closed: map[string]bool{}, turns: map[string]orca.Turn{}}
 	w.Bridge = &Bridge{folder: f}
 	w.write(s)
 	w.begins()
@@ -147,7 +149,13 @@ func (w *sim) begins() {
 	w.now = func() time.Time { return w.clock }
 	w.bot = newBot(w.clock)
 	w.pause = func(_ context.Context, d time.Duration, _ <-chan struct{}) { w.wait(d) }
-	w.drift = func() time.Duration { d := w.woken; w.woken = 0; return d }
+	w.drift = func() time.Duration {
+		d := w.woken
+		if w.woken = 0; d >= slept {
+			w.synced = false // that sync can be from before the sleep
+		}
+		return d
+	}
 	w.save = func(s state) error {
 		if !w.point("before save") {
 			return errKilled
@@ -205,9 +213,9 @@ func (w *sim) in(d time.Duration, do func()) { w.later = append(w.later, event{w
 // run lets the bridge work for so long. It returns the error that ended it.
 func (w *sim) run(d time.Duration) error {
 	w.t.Helper()
-	for end := w.clock.Add(d); w.clock.Before(end) && !w.dead; {
+	for end := w.clock.Add(d); w.clock.Before(end) && !w.dead && w.ctx.Err() == nil; {
 		w.lock.Lock()
-		err := w.round(w.t.Context())
+		err := w.round(w.ctx)
 		w.release()
 		w.lock.Unlock()
 		if err != nil {
@@ -319,6 +327,16 @@ func (w *sim) texts() (list []string) {
 	return list
 }
 
+// atMail runs do one time, when the bridge gets its next mail.
+func (w *sim) atMail(do func()) {
+	w.calling = func(name string) {
+		if name == "Wait" {
+			w.calling = nil
+			do()
+		}
+	}
+}
+
 type simHome sim
 
 func (h *simHome) Listen(_ context.Context, wait time.Duration, _ <-chan struct{}, take func(matrix.Batch) error) error {
@@ -372,6 +390,9 @@ func (h *simHome) Put(_ context.Context, key string, o matrix.Out) (string, erro
 	if !slices.ContainsFunc(w.got, func(g got) bool { return g.key == key }) {
 		if !w.synced {
 			w.t.Errorf("%q went out before a good sync", o.Text)
+		}
+		if w.state.Quiet {
+			w.t.Errorf("%q went out while the bridge was quiet", o.Text)
 		}
 		if w.third {
 			w.t.Errorf("%q went out with a third person in the room", o.Text)
@@ -452,7 +473,7 @@ func (o *simOrca) Chats(_ context.Context, bot string) (all []orca.Chat, err err
 	return all, err
 }
 
-func (o *simOrca) Send(_ context.Context, box, bot, chat, _, body string) (s orca.Sent, err error) {
+func (o *simOrca) Send(ctx context.Context, box, bot, chat, _, body string) (s orca.Sent, err error) {
 	err = o.call("Send", func() error {
 		if chat == orca.NewChat {
 			chat = uuidOf(100)
@@ -465,8 +486,22 @@ func (o *simOrca) Send(_ context.Context, box, bot, chat, _, body string) (s orc
 			}
 		}
 		s = orca.Sent{ID: q.id, Chat: chat}
+		(*sim)(o).release()
 		return nil
 	})
+	if ctx.Err() != nil {
+		return orca.Sent{}, ctx.Err() // the program is killed, and orca has it
+	}
+	if o.slow {
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			o.Bridge.lock.Lock()
+			n := len(o.results)
+			o.Bridge.lock.Unlock()
+			if n > 0 {
+				break
+			}
+		}
+	}
 	return s, err
 }
 
@@ -483,7 +518,10 @@ func (o *simOrca) letters(name, box string, all bool) (mail []orca.Message, err 
 		}
 		return nil
 	})
-	return mail, err
+	if err != nil {
+		return nil, err
+	}
+	return mail, nil
 }
 
 func (o *simOrca) Wait(_ context.Context, box string, wait time.Duration) ([]orca.Message, error) {

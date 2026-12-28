@@ -101,7 +101,7 @@ func (i item) out() matrix.Out {
 func (b *Bridge) lapse(now time.Time) {
 	s, lost := &b.state, 0
 	s.Outbox = slices.DeleteFunc(s.Outbox, func(i item) bool {
-		old := now.Sub(i.At) > outboxAge && i.Text != sayLapsed
+		old := now.Sub(i.At) > outboxAge
 		if old && !i.React {
 			lost++
 		}

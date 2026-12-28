@@ -208,6 +208,7 @@ func TestWhoIsThere(t *testing.T) {
 		{"both come", timeline(member(bot, "join"), member(owner, "join")), true, false, true, 2},
 		{"only a text", timeline(text), false, false, false, 0},
 		{"a new name of the owner", timeline(text, member(owner, "join")), true, false, true, 2},
+		{"one comes", timeline(member(x, "join")), true, true, false, 1},
 		{"an invite", timeline(member(x, "invite"), text), true, true, false, 1},
 		{"it is taken back", timeline(text, member(x, "leave"), text), true, true, true, 2},
 		{"two come, and one goes", timeline(member(x, "join"), member(y, "join"), member(x, "leave")), true, true, false, 3},

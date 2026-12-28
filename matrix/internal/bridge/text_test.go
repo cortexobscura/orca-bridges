@@ -135,11 +135,13 @@ func TestQuestionLimits(t *testing.T) {
 	w.says(big)
 	w.works(10 * time.Second)
 	w.says("zz")
+	w.works(10 * time.Second)
+	w.says(big + big) // more than an event can have
 	w.works(time.Minute)
 	w.offline = false
 	w.reply = func(int) (string, bool) { return "KALI_SILENT", true }
 	w.works(2 * time.Minute)
-	w.wants("the questions", w.texts(), strings.Repeat("x+", maxMessages-1)+"x", "x+"+big, "zz")
+	w.wants("the questions", w.texts(), strings.Repeat("x+", maxMessages-1)+"x", "x+"+big, "zz", big+big)
 	w.wants("the owner", w.heard(), "note: "+sayOffline)
 }
 

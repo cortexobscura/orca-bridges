@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -241,12 +242,8 @@ func (b *Bridge) run(ctx context.Context) (err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer func() {
 		cancel()
-		// calls that already started end, and their results are kept.
-		for b.pending > 0 {
-			<-b.wake
-			if _, late := b.apply(); err == nil {
-				err = late
-			}
+		if late := b.finish(); err == nil {
+			err = late
 		}
 	}()
 	b.syncBy = b.now().Add(upTime)
@@ -262,6 +259,16 @@ func (b *Bridge) run(ctx context.Context) (err error) {
 		}
 	}
 	return nil
+}
+
+// finish waits for the calls to Orca that run, and keeps their results.
+func (b *Bridge) finish() (err error) {
+	for b.pending > 0 {
+		<-b.wake
+		_, late := b.apply()
+		err = cmp.Or(err, late)
+	}
+	return err
 }
 
 // round is what came back from Orca, one sync, and the work that they leave. An

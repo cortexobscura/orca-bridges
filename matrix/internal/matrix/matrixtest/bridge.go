@@ -599,7 +599,15 @@ func (e Env) killedSetup(ctx context.Context, step string) error {
 	if err != nil {
 		return err
 	}
-	return x.works(ctx, room)
+	if err = x.works(ctx, room); err != nil {
+		return err
+	}
+	// all of the matrix side is right, and the settings for orca are not there.
+	config := fmt.Appendf(nil, `{"homeserver":%q,"bot":%q,"owner":%q}`, e.URL, x.bot.UserID, x.owner.UserID)
+	if err = os.WriteFile(filepath.Join(x.dir, "config.json"), config, 0o600); err != nil {
+		return err
+	}
+	return x.status(ctx, false, `"bot_id" is not set`)
 }
 
 // works checks that the bot of the program can do its work: the owner reads its

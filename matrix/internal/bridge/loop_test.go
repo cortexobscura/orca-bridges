@@ -16,6 +16,9 @@ func TestOneAnswer(t *testing.T) {
 	t.Parallel()
 	w := newSim(t)
 	event, q := w.asks("hello")
+	if w.state.Open == nil || len(w.state.Open.Messages) != 0 {
+		t.Error("the state still has the text of a question that orca has")
+	}
 	w.works(3 * time.Second)
 	if len(w.got) != 1 || !w.got[0].React || w.got[0].Reply != event || w.got[0].Text != received {
 		t.Errorf("the reaction: %+v", w.got)
@@ -245,6 +248,15 @@ func TestMailThatWasRead(t *testing.T) {
 	delete(w.broken, "Wait")
 	w.works(time.Minute)
 	w.wants("after a lost check", w.heard(), "one", "two")
+
+	// a check for a late question gets the answer before the bridge knows the question.
+	w = newSim(t)
+	w.asks("late")
+	w.works(answerWait + time.Minute)
+	w.reply, w.slow = func(int) (string, bool) { return "at once", true }, true
+	w.asks("three")
+	w.works(time.Minute)
+	w.wants("a fast answer", w.heard(), "note: "+sayWaiting, "at once")
 }
 
 func TestMailCannotBeRead(t *testing.T) {
@@ -257,13 +269,14 @@ func TestMailCannotBeRead(t *testing.T) {
 	w.wants("for a short time", w.heard())
 	w.works(faultWait)
 	w.wants("for some minutes", w.heard(), "note: "+sayMail)
-	w.answer(q, "answer")
 	clear(w.fail)
 	w.works(2 * time.Minute)
-	w.wants("at the end", w.heard(), "note: "+sayMail, "answer")
 	if w.state.MailWarned {
 		t.Error("the fault is not over")
 	}
+	w.answer(q, "answer")
+	w.works(time.Minute)
+	w.wants("at the end", w.heard(), "note: "+sayMail, "answer")
 }
 
 func TestLateAnswer(t *testing.T) {
@@ -368,7 +381,9 @@ func TestMailboxIsGone(t *testing.T) {
 	}
 	w.closed[two.box] = true
 	w.turns[two.id] = orca.Turn{}
-	w.works(10 * time.Minute)
+	w.works(faultWait)
+	w.wants("a turn that nobody can see for a moment", w.heard(), "in the chat")
+	w.works(10*time.Minute - faultWait)
 	w.wants("a turn that nobody can see", w.heard(), "in the chat", "note: "+sayNoRead)
 }
 
@@ -602,4 +617,137 @@ func TestLoopLogIsPrivate(t *testing.T) {
 		}
 	}
 	w.wants("the owner", w.heard(), "a private answer, [removed]")
+}
+
+// The bridge is stopped while a question goes to Orca. It waits for the ID, so the
+// next start knows the question and gets its answer.
+func TestStopDuringSend(t *testing.T) {
+	t.Parallel()
+	w := newSim(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w.ctx = ctx
+	w.calling = func(name string) {
+		if name == "Send" {
+			cancel()
+		}
+	}
+	w.says("one")
+	w.works(time.Minute)
+	if len(w.questions) != 1 {
+		t.Fatalf("%d questions", len(w.questions))
+	}
+	if err := w.finish(); err != nil {
+		t.Fatal(err)
+	}
+	w.ctx, w.calling = t.Context(), nil
+	w.begins()
+	w.answer(w.questions[0], "hi")
+	w.works(time.Minute)
+	w.wants("the owner", w.heard(), "hi")
+}
+
+// An answer is there, and in the same moment something says that it must wait. The
+// homeserver of the test complains when it goes out too early.
+func TestAnswerMustWait(t *testing.T) {
+	t.Parallel()
+	for what, do := range map[string]func(*sim){
+		"the machine slept": func(w *sim) { w.woken = time.Hour },
+		"the members are in doubt": func(w *sim) {
+			w.batches = append(w.batches, matrix.Batch{Room: true, Third: true, RoomAt: 1})
+		},
+		"a wrong answer about the members": func(w *sim) {
+			w.came = func() { w.third = true; w.came = func() { w.third = false; w.came = nil } }
+		},
+	} {
+		w := newSim(t)
+		_, q := w.asks("one")
+		w.works(5 * time.Second)
+		w.atMail(func() { do(w) })
+		w.answer(q, "hi")
+		w.works(time.Minute)
+		w.wants(what, w.heard(), "hi")
+	}
+}
+
+// After a sleep of the machine nothing waits for the end of an old pause.
+func TestSleepEndsThePauses(t *testing.T) {
+	t.Parallel()
+	const soon = 3 * time.Second
+	w := newSim(t)
+	_, q := w.asks("one")
+	w.works(5 * time.Second)
+	fails, last := 0, time.Time{}
+	w.putErr = func(item) error { fails++; last = w.clock; return errCut }
+	w.answer(q, "hi")
+	for fails < 10 {
+		w.works(time.Second)
+	}
+	w.putErr = func(item) error { last = w.clock; return nil }
+	began := w.clock
+	w.in(time.Second, func() { w.woken = time.Hour })
+	w.works(2 * time.Minute)
+	w.wants("the owner", w.heard(), "hi")
+	if d := last.Sub(began); d > soon {
+		t.Errorf("the answer waited for %v", d)
+	}
+
+	w = newSim(t)
+	w.offline = true
+	tries := 0
+	w.says("one")
+	w.calling = func(string) { tries++ }
+	for tries < 10 {
+		w.works(time.Second)
+	}
+	w.offline = false
+	began, last = w.clock, time.Time{}
+	w.calling = func(name string) {
+		if last.IsZero() {
+			last = w.clock
+		}
+	}
+	w.in(time.Second, func() { w.woken = time.Hour })
+	w.works(2 * time.Minute)
+	if d := last.Sub(began); d > soon || len(w.questions) != 1 {
+		t.Errorf("orca was asked after %v, %d questions", d, len(w.questions))
+	}
+}
+
+// The clock was set back. What waits still gets too old after its time.
+func TestClockSetBackWhileItWaits(t *testing.T) {
+	t.Parallel()
+	const back = 30 * 24 * time.Hour
+	w := newSim(t)
+	w.asks("one")
+	w.works(answerWait + time.Minute)
+	w.clock = w.clock.Add(-back)
+	w.works(lateAge + time.Hour)
+	w.wants("a late question", w.heard(), "note: "+sayWaiting, "note: "+sayTooLate)
+
+	w = newSim(t)
+	_, q := w.asks("one")
+	w.works(5 * time.Second)
+	w.putErr = func(item) error { return errCut }
+	w.answer(q, "hi")
+	w.works(time.Minute)
+	w.clock = w.clock.Add(-back)
+	w.works(outboxAge + time.Hour)
+	w.putErr = nil
+	w.works(5 * time.Minute)
+	w.wants("an answer", w.heard(), "note: "+sayLapsed)
+}
+
+// Nobody misses a reaction that is too old.
+func TestOldReaction(t *testing.T) {
+	t.Parallel()
+	w := newSim(t)
+	w.state.react("$x", w.clock, received)
+	w.away = errCut
+	w.works(outboxAge + time.Hour)
+	w.away = nil
+	w.works(10 * time.Minute)
+	if len(w.got) != 0 || len(w.state.Outbox) != 0 {
+		t.Errorf("the owner got %+v", w.got)
+	}
 }
