@@ -1,0 +1,176 @@
+package engine
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/cortexobscura/orca-bridges/core/statefile"
+	"github.com/cortexobscura/orca-bridges/core/strict"
+	"github.com/cortexobscura/orca-bridges/peer/internal/job"
+	"github.com/cortexobscura/orca-bridges/peer/internal/message"
+)
+
+const (
+	stateFile = "state.json"
+	listFile  = "jobs.json"
+	yesFile   = "yes"
+	orders    = "orders"
+	answers   = "answers"
+)
+
+// state is state.json: all that must survive a crash. Each part of it has a limit, by a
+// number or by the caps and an age. So the file stays far below the 16 MB that can be
+// read again.
+type state struct {
+	Version int    `json:"version"`
+	Stopped string `json:"stopped,omitempty"` // why. only a yes makes it empty again
+	Stop    string `json:"stop,omitempty"`    // the id of this stop, which the yes must name
+
+	// All messages up to From are handled, and those in Handled.
+	From    uint64   `json:"from"`
+	Handled []uint64 `json:"handled,omitempty"`
+
+	// Seen is the ledger: the orders of the peer that got a job or an answer.
+	Seen map[string]time.Time `json:"seen"`
+	Jobs []accepted           `json:"jobs,omitempty"`
+	// Orders has the own orders.
+	Orders map[string]own `json:"orders"`
+	Outbox []item         `json:"outbox,omitempty"`
+
+	Day  string         `json:"day"`
+	Used map[string]int `json:"used"` // what counts for the caps of this day
+}
+
+// accepted is an order of the peer that has no answer yet.
+type accepted struct {
+	Order message.Message `json:"order"`
+	Tries int             `json:"tries"` // how often the job began
+}
+
+// own is an order for the peer.
+type own struct {
+	Job    string          `json:"job"`
+	Input  json.RawMessage `json:"input"`
+	Sent   time.Time       `json:"sent"`
+	Status string          `json:"status"` // of the answer. "" is open
+}
+
+// item is a message that the relay does not have yet.
+type item struct {
+	ID   string    `json:"id"`
+	Text string    `json:"text"`
+	At   time.Time `json:"at"`
+	Msg  uint64    `json:"msg"`  // its id in the transport, or 0
+	Gone int       `json:"gone"` // how often it was gone from there
+}
+
+const (
+	// keepHandled is how many handled messages are known one by one. A message that is
+	// not ready is given up when so many came after it.
+	keepHandled = 1000
+	// keepNotes is the same during a stop, when notes are handled before the messages
+	// that wait.
+	keepNotes = 100_000
+)
+
+func (s *state) isNew(id uint64) bool {
+	_, handled := slices.BinarySearch(s.Handled, id)
+	return id > s.From && !handled
+}
+
+func (s *state) handle(id uint64) {
+	if !s.isNew(id) {
+		return
+	}
+	at, _ := slices.BinarySearch(s.Handled, id)
+	s.Handled = slices.Insert(s.Handled, at, id)
+	s.forget(keepNotes, id)
+}
+
+// forget leaves the last handled messages, and those over upTo.
+func (s *state) forget(keep int, upTo uint64) {
+	for len(s.Handled) > keep && s.Handled[0] <= upTo {
+		s.From, s.Handled = s.Handled[0], s.Handled[1:]
+	}
+}
+
+func readState(dir string) (state, error) {
+	raw, found, err := statefile.Read(filepath.Join(dir, stateFile), stateFile)
+	if err != nil {
+		return state{}, err
+	}
+	if !found {
+		return state{Version: 1, Seen: map[string]time.Time{}, Orders: map[string]own{}, Used: map[string]int{}}, nil
+	}
+	var s state
+	if err := strict.Decode(raw, &s); err != nil {
+		return s, fmt.Errorf("%s: %w", stateFile, err)
+	}
+	if s.Version != 1 || s.Seen == nil || s.Orders == nil || s.Used == nil {
+		return s, errors.New(stateFile + " is damaged, or from another version")
+	}
+	return s, nil
+}
+
+func save(path string, v any, sync func(*os.File) error) error {
+	return statefile.Writer{Sync: sync}.Save(path, v)
+}
+
+// request is a file in the folder orders. Its name is the id of the order, so a crash
+// cannot order two times.
+type request struct {
+	Job   string          `json:"job"`
+	Input json.RawMessage `json:"input"`
+}
+
+// Place leaves an order for the peer and returns its id. The engine sends it.
+func Place(dir, name string, input json.RawMessage) (string, error) {
+	return place(dir, name, input, (*os.File).Sync)
+}
+
+func place(dir, name string, input json.RawMessage, sync func(*os.File) error) (string, error) {
+	if err := job.Check(name, input); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, orders), 0o700); err != nil {
+		return "", err
+	}
+	id := message.NewID()
+	return id, save(filepath.Join(dir, orders, id+".json"), request{name, input}, sync)
+}
+
+// Stopped returns why the engine is stopped, and the id of this stop. Both are empty
+// when it is not.
+func Stopped(dir string) (why, stop string, err error) {
+	s, err := readState(dir)
+	return s.Stopped, s.Stop, err
+}
+
+// Yes is the word of the owner for one stop. stop is the id that the owner saw, so a
+// change after that is not in it.
+func Yes(dir, stop string) error {
+	_, now, err := Stopped(dir)
+	if err != nil {
+		return err
+	}
+	if now == "" || stop != now {
+		return errors.New("this is not the stop of now")
+	}
+	return save(filepath.Join(dir, yesFile), stop, (*os.File).Sync)
+}
+
+// answerFile is what the owner reads. The text is from the peer.
+type answerFile struct {
+	Order  string          `json:"order"`
+	Job    string          `json:"job"`
+	Input  json.RawMessage `json:"input"`
+	Status string          `json:"status"`
+	Late   bool            `json:"late,omitempty"`
+	At     time.Time       `json:"at"`
+	Text   string          `json:"text"`
+}
