@@ -5,10 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -145,6 +150,7 @@ const (
 	passwordQuestion = "password of the bot account: "
 	ctrlBackslash    = "\x1c"
 	ctrlC            = "\x03"
+	ctrlU            = "\x15" // drops the line
 	ctrlZ            = "\x1a"
 )
 
@@ -183,60 +189,201 @@ func TestPromptEndsInOrder(t *testing.T) {
 	}
 }
 
-// TestPromptAfterStop is a person who presses ctrl-z at the password, and goes on
-// with fg in a real shell. The shell makes the terminal show all in between.
-func TestPromptAfterStop(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t)
+// shell starts a shell at a prompt, as in a terminal window.
+func (w *world) shell(t *testing.T) (person *os.File, s *screen) {
+	t.Helper()
 	cmd := w.command(t.Context())
 	cmd.Path, cmd.Args = "/bin/sh", []string{"sh", "-i"}
 	cmd.Env = append(cmd.Env, "ENV=", "PS1=ready> ", "TERM=dumb", "PROGRAM="+os.Args[0])
-	person, s := inTerminal(t, cmd)
+	person, s = inTerminal(t, cmd)
 	s.sees("ready> ", 1)
-	typed(t, person, "\"$PROGRAM\" setup\n")
-	for round := 1; round <= 2; round++ {
-		s.sees(passwordQuestion, round)
-		typed(t, person, "half")
-		typed(t, person, ctrlZ)
-		s.sees("ready> ", 2*round)
-		typed(t, person, "stty echo\n")
-		s.sees("ready> ", 2*round+1)
-		typed(t, person, "fg\n")
+	return person, s
+}
+
+// setup starts the program, with a shell or with none that could resume it.
+func (w *world) setup(t *testing.T, shell bool) (person *os.File, s *screen) {
+	t.Helper()
+	if !shell {
+		person, s, _ = w.run(t, "setup")
+		return person, s
 	}
-	s.sees(passwordQuestion, 3)
+	person, s = w.shell(t)
+	typed(t, person, "echo go; \"$PROGRAM\" setup\n")
+	s.sees("\ngo\r", 1)
+	return person, s
+}
+
+// showsAll checks that the terminal shows again what is typed.
+func showsAll(t *testing.T, person *os.File, s *screen, shell bool) {
+	t.Helper()
+	if !shell {
+		eventually(t, "a terminal that shows what is typed", func() bool { return echoes(t, person) }, s.shown)
+		return
+	}
+	// the shell can hide at its prompt, and show by itself.
+	typed(t, person, "stty -a; echo done\n")
+	s.sees("\ndone\r", 1)
+	if words := strings.Fields(strings.ReplaceAll(s.shown(), ";", " ")); slices.Contains(words, "-echo") || !slices.Contains(words, "echo") {
+		t.Errorf("the terminal still hides what is typed:\n%s", s.shown())
+	}
+}
+
+var withShell = map[string]bool{"with a shell": true, "with no shell": false}
+
+// TestPromptStays presses ctrl-z at the password. The program does not stop, and
+// at no time shows what is typed.
+func TestPromptStays(t *testing.T) {
+	for name, shell := range withShell {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			person, s := w.setup(t, shell)
+			for round := 1; round <= 3; round++ {
+				s.sees(passwordQuestion, round)
+				if echoes(t, person) {
+					t.Fatal("the terminal shows the password")
+				}
+				typed(t, person, "half"+ctrlZ)
+				for range 5 {
+					time.Sleep(time.Millisecond)
+					typed(t, person, "late")
+				}
+			}
+			s.sees(passwordQuestion, 4)
+			typed(t, person, ctrlU+w.password+"\n")
+			s.sees("next: kali-matrix pair", 1)
+			showsAll(t, person, s, shell)
+			for _, text := range []string{w.password, "half", "late", "topped"} {
+				if strings.Contains(s.shown(), text) {
+					t.Errorf("%q is on the screen:\n%s", text, s.shown())
+				}
+			}
+		})
+	}
+}
+
+// TestPromptAfterStop stops the program from outside at the password, and changes
+// the terminal in between, as a shell does.
+func TestPromptAfterStop(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	person, s, cmd := w.run(t, "setup")
+	s.sees(passwordQuestion, 1)
+	var shows syscall.Termios
+	err := settings(person, getSettings, &shows)
+	shows.Lflag |= syscall.ECHO
+	if err == nil {
+		err = cmd.Process.Signal(syscall.SIGSTOP)
+	}
+	if err == nil {
+		err = settings(person, setSettings, &shows)
+	}
+	if err == nil {
+		err = cmd.Process.Signal(syscall.SIGCONT)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.sees(passwordQuestion, 2)
 	if echoes(t, person) {
-		t.Error("the terminal shows the password after fg")
+		t.Error("the terminal shows the password after a stop")
 	}
 	typed(t, person, w.password+"\n")
 	s.sees("next: kali-matrix pair", 1)
-	if strings.Contains(s.shown(), w.password) || strings.Contains(s.shown(), "half") {
+	if strings.Contains(s.shown(), w.password) {
 		t.Errorf("the password is on the screen:\n%s", s.shown())
 	}
 }
 
-// TestStopShowsAgain has a shell that does not repair the terminal after a stop,
-// as one at a prompt does. It is there because a system can drop a ctrl-z for a
-// program that has no shell.
-func TestStopShowsAgain(t *testing.T) {
+// TestStopAfterPrompt presses ctrl-z after the password, while the homeserver takes
+// its time. There it stops the program, as in each other one.
+func TestStopAfterPrompt(t *testing.T) {
 	t.Parallel()
-	cmd := newWorld(t).command(t.Context())
-	cmd.Path, cmd.Args = "/bin/sh", []string{"sh", "-mc", `sh -c 'echo "pid=$$."; exec "$PROGRAM" setup'; true`}
-	cmd.Env = append(cmd.Env, "PROGRAM="+os.Args[0])
-	person, s := inTerminal(t, cmd)
+	w := newWorld(t)
+	path := filepath.Join(w.home, ".config", "kali-matrix", "config.json")
+	b, err := os.ReadFile(path) // #nosec G304 -- a file of this test
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]string
+	if err = json.Unmarshal(b, &config); err != nil {
+		t.Fatal(err)
+	}
+	target, err := url.Parse(config["homeserver"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	logsIn, goOn := make(chan bool, 1), make(chan bool)
+	forward := httputil.NewSingleHostReverseProxy(target)
+	slow := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/login") {
+			logsIn <- true
+			<-goOn
+		}
+		forward.ServeHTTP(rw, r)
+	}))
+	t.Cleanup(slow.Close)
+	config["homeserver"] = slow.URL
+	if b, err = json.Marshal(config); err == nil {
+		err = os.WriteFile(path, b, 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	person, s := w.setup(t, true)
 	s.sees(passwordQuestion, 1)
-	_, after, _ := strings.Cut(s.shown(), "pid=")
-	number, _, _ := strings.Cut(after, ".")
-	pid, err := strconv.Atoi(number)
-	if err != nil || pid <= 1 {
-		t.Fatal("the program has no pid:", s.shown())
-	}
-	defer func() { _ = syscall.Kill(pid, syscall.SIGKILL) }()
-	if echoes(t, person) {
-		t.Fatal("the terminal shows the password")
-	}
+	typed(t, person, w.password+"\n")
+	<-logsIn
 	typed(t, person, ctrlZ)
-	eventually(t, "a terminal that shows what is typed", func() bool { return echoes(t, person) }, s.shown)
+	eventually(t, "a stop", func() bool { return strings.Contains(s.shown(), "Stopped") }, func() string { close(goOn); return s.shown() })
+	close(goOn)
+	typed(t, person, "fg\n")
+	s.sees("next: kali-matrix pair", 1)
 }
+
+// TestStopAnyTime presses ctrl-z at a random time from the start on. The program
+// must never hang, and never leave a terminal that hides what is typed.
+func TestStopAnyTime(t *testing.T) {
+	for name, shell := range withShell {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for range 5 {
+				w := newWorld(t)
+				person, s := w.setup(t, shell)
+				wait := rand.N(stopWithin) // #nosec G404 -- no secret
+				time.Sleep(wait)
+				typed(t, person, ctrlZ)
+				resumed := 0
+				eventually(t, "the end after a ctrl-z at "+wait.String(), func() bool {
+					shown := s.shown()
+					switch {
+					case strings.Contains(shown, "next: kali-matrix pair"):
+						return true
+					case strings.Count(shown, "Stopped") > resumed:
+						resumed++
+						typed(t, person, "fg\n")
+					case strings.HasSuffix(shown, passwordQuestion) && !echoes(t, person):
+						// a new question drops what was typed before it.
+						time.Sleep(50 * time.Millisecond)
+						if s.shown() == shown {
+							typed(t, person, ctrlU+w.password+"\n")
+							time.Sleep(200 * time.Millisecond)
+						}
+					}
+					return false
+				}, s.shown)
+				t.Log(wait, "stops:", resumed, "questions:", strings.Count(s.shown(), passwordQuestion))
+				showsAll(t, person, s, shell)
+				if strings.Contains(s.shown(), w.password) {
+					t.Errorf("the password is on the screen:\n%s", s.shown())
+				}
+			}
+		})
+	}
+}
+
+// stopWithin is longer than the program needs to come to its question.
+const stopWithin = 30 * time.Millisecond
 
 // TestPairEndsInOrder ends a pairing while the bot is in the room. The bot must
 // leave it before the program ends, also when the terminal is gone.

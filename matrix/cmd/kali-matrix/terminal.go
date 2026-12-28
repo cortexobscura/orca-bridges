@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -58,9 +59,14 @@ func askPassword(ctx context.Context) (string, error) {
 // hidden asks for one line that the terminal does not show. What was typed before
 // the question does not count.
 //
-// After ctrl-z, the shell has the terminal and can change it. So the terminal
-// shows all again before the stop, and hides again when the program goes on. The
-// question is there again then, and what was typed before the stop is gone.
+// ctrl-z does not stop the program here: with no shell, that would be for good. It
+// drops what was typed, and the question is there again. The terminal gives it to
+// the program as the end of a line, and not as a signal, because Go never gives a
+// SIGTSTP back to the system after it caught one. So ctrl-z works as usual before
+// and after the question.
+//
+// After a stop from outside, a shell can have changed the terminal. So it hides
+// again when the program goes on, and the question is there again too.
 func hidden(ctx context.Context, terminal *os.File, question string) (text string, err error) {
 	var before syscall.Termios
 	if err = settings(terminal, getSettings, &before); err != nil {
@@ -69,6 +75,11 @@ func hidden(ctx context.Context, terminal *os.File, question string) (text strin
 	quiet := before
 	quiet.Lflag &^= syscall.ECHO | syscall.ECHONL
 	quiet.Lflag |= syscall.ICANON | syscall.ISIG
+	again := before.Cc[syscall.VSUSP]
+	quiet.Cc[syscall.VEOL] = again
+	for _, key := range stopKeys {
+		quiet.Cc[key] = noKey
+	}
 	ask := func() error {
 		if err := settings(terminal, setSettings, &quiet); err != nil {
 			return fmt.Errorf("the terminal cannot hide a password: %w", err)
@@ -85,8 +96,8 @@ func hidden(ctx context.Context, terminal *os.File, question string) (text strin
 		_, _ = fmt.Fprintln(terminal)
 		return err
 	}
-	signals := make(chan os.Signal, 4)
-	signal.Notify(signals, syscall.SIGTSTP, syscall.SIGCONT)
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGCONT)
 	defer signal.Stop(signals)
 	defer func() {
 		if e := show(); err == nil {
@@ -96,27 +107,44 @@ func hidden(ctx context.Context, terminal *os.File, question string) (text strin
 	if err = ask(); err != nil {
 		return "", err
 	}
-	got := start(func() (string, error) { return bridge.OnePassword(terminal) })
+	read := func() (string, error) { return bridge.OnePassword(keys{terminal, again}) }
+	got := start(read)
 	for {
 		select {
 		case r := <-got:
-			return r.text, r.err
+			if !errors.Is(r.err, errAgain) {
+				return r.text, r.err
+			}
+			_, _ = fmt.Fprintln(terminal)
+			if err = ask(); err != nil {
+				return "", err
+			}
+			got = start(read)
 		case <-ctx.Done():
 			return "", ctx.Err()
-		case s := <-signals:
-			if s == syscall.SIGTSTP {
-				err = show()
-				if err == nil {
-					err = syscall.Kill(os.Getpid(), syscall.SIGSTOP)
-				}
-			} else {
-				err = ask()
-			}
-			if err != nil {
+		case <-signals:
+			if err = ask(); err != nil {
 				return "", err
 			}
 		}
 	}
+}
+
+var errAgain = errors.New("the question must come again")
+
+// keys reads what is typed, line by line. A line that ends with the key again is
+// errAgain.
+type keys struct {
+	terminal *os.File
+	again    byte
+}
+
+func (k keys) Read(b []byte) (int, error) {
+	n, err := k.terminal.Read(b)
+	if n > 0 && b[n-1] == k.again && k.again != noKey {
+		return 0, errAgain
+	}
+	return n, err
 }
 
 func settings(f *os.File, what uintptr, t *syscall.Termios) error {
