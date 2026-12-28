@@ -20,7 +20,7 @@ A person also did the test with a real client, Sable v2 on Tuwunel 2.1.1, on 202
 
 ## The six proofs
 
-For these six, each kill was done 10 times: 167 runs, 0 failed. The last run of all proofs on Tuwunel, with one or more runs of each kill, was on 2026-12-28: 190 proofs, 0 failed.
+For these six, each kill was done 10 times: 167 runs, 0 failed. The last run of all proofs on Tuwunel, with one or more runs of each kill, was on 2026-12-28: 193 proofs, 0 failed.
 
 | # | What | Result |
 |---|---|---|
@@ -302,7 +302,10 @@ The proofs with 10 at the front run all of the bridge, with a fake Orca that is 
 | The answer comes while no bridge runs | The next start reads it. What the owner wrote meanwhile goes to the bot after that. | Checked, "11 the bridge restarted while the bot works, and the answer comes between", and with launchd and systemd |
 | A stop when the homeserver has an answer, and has not said so yet | The answer stays in the outbox, and the next start sends it with the same transaction ID. | Checked, "11 the bridge stopped while the homeserver takes an answer" |
 | The homeserver is off at login | The bridge stays on and tries again, with at most a minute between two tries. | Checked, "11 the homeserver is off at the start", and with launchd and systemd |
-| When does the service stay off | When only the owner can repair it: no setup, no pairing, a lost key store, a login that the homeserver has ended, a copy of the folder that runs. After all other errors it starts again 30 seconds later. | Checked, `TestServiceEnds` |
+| When does the service stay off | When only a command of the owner can repair it: a setup that is not complete, no login, no pairing that fits the keys of the bot, a key store that is lost or of another device, wrong content of `state.json`, `login.json` or `crypto.db`, a login that the homeserver refused three times in a row, a copy of the folder that runs. After each other error it starts again 30 seconds later. That is also so for everything that a repair of `config.json` alone can end, and such a try makes no request to a homeserver. | Checked, `TestServiceEnds` and `TestWhatStopsTheService` |
+| The homeserver refuses the login one time | The bridge stays on, and asks again after 30 seconds, and after 270 more. A good sync begins the count again, and another error does not. A stop in the pause works at once. | Checked, `TestLoginRefused...`, "11 the homeserver refuses the login one time", "11 the homeserver has ended the login" and "11 the bridge stopped in the pause after a refused login" |
+| What counts as a damaged `crypto.db` | The codes 11 and 26 of sqlite (corrupt, not a database), and an account or cross-signing keys that the database gives and the library cannot read. Each other error can pass: busy, disk, full, cannot open. A `crypto.db` of a newer version is also tried again, because the newer program makes it right. | Checked, `TestOpenDamaged...`, `TestPassingErrorIsNoDamage`, `TestLoadedValue` and `TestDamageByCode` |
+| Which paths systemd refuses | The path of the program can have no quote and no backslash, also when they are escaped. `install` refuses them before it ends anything. | Checked with systemd in the review, and `TestInstallFromAPathThatSystemdRefuses` |
 | How soon does launchd start a bridge again | Not before 30 seconds after its last start, also when it is asked with `kickstart`: that call then waits. So `start` takes a service whose bridge has ended out of launchd and puts it in again, which starts it at once. | Checked with launchd |
 
 ## Each rule and its proof

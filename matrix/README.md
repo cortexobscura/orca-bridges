@@ -205,15 +205,36 @@ the service runs as you, with launchd on macos and with systemd on linux. it sta
 - **a stop or a restart in the middle of a question loses nothing.** a stop waits for a question that is on its way to orca, for a minute at most. an answer that comes while no bridge runs is there after the start, and what you write in that time too.
 - **with no homeserver at login,** the bridge stays on and tries again, at least once a minute.
 - **after a change in `config.json`:** `restart`.
-- **when something needs you**, such as a new pairing or a new login, the service stays off. `status` shows the reason. repair it, then `start`. a wrong mode or an error in `config.json` only needs the repair: the service tries again each 30 seconds.
+- **when something needs you**, the service stays off or tries again, see [below](#what-the-service-does-after-an-error).
 - `setup` and `pair` need the folder for themselves. `stop` first, and `start` after them.
 - **the log** is `~/Library/Logs/kali-matrix/kali-matrix.log`, on linux `~/.local/state/kali-matrix/kali-matrix.log`. at 1 mib it moves to `.log.1`, and three old files stay. the report of a program crash goes to `.log.crash`.
-- **linux:** set `orca_bin` in `config.json`, because the service can have another `PATH` than your terminal. the service ends when you log out. without systemd, let the service manager of the host start `kali-matrix run`.
+- **linux:** the path of the program must have no quote (`"` or `'`) and no backslash, because systemd refuses it. `install` says so, and an installed service goes on. set `orca_bin` in `config.json`, because the service can have another `PATH` than your terminal. the service ends when you log out. without systemd, let the service manager of the host start `kali-matrix run`.
 - each data folder has a service of its own. for another folder, use `-dir` on each command. its log has a number in the name.
+
+### what the service does after an error
+
+`status` shows the last reason.
+
+| what is wrong | what the service does |
+| --- | --- |
+| an error in `config.json`: no valid json, a wrong or missing setting such as `bot_id`, no `orca_bin` when orca is not found by itself, another `owner`, `bot` or `homeserver` than before | tries again each 30 seconds, and asks no homeserver until it is right. the repair is enough. for a new owner, `pair`. for another bot, use a new folder |
+| a wrong mode of the folder or of a file in it | the same |
+| `state.json`, `login.json` or `crypto.db` cannot be read or written at the moment: the disk is full or has an error, too many files are open, another program has the file | the same |
+| another kali-matrix works in the folder | the same, until that one ends |
+| the homeserver or orca is off | stays on, and tries again by itself |
+| the homeserver refuses the login | stays on, and tries again after 30 seconds and after 270 more, because one refusal is no proof. a good answer begins the count again. after the third refusal in a row, **it stays off:** `setup`, then `start` |
+| the setup is not complete, or `login.json` or `crypto.db` is not there or is the one of another device | **stays off:** `setup`, and `pair` when it says so, then `start` |
+| no pairing, or one that does not fit the keys of the bot | **stays off:** `pair`, then `start` |
+| `state.json`, `login.json` or `crypto.db` is damaged | **stays off:** see [when something is lost](#when-something-is-lost), then `start` |
+| a copy of the folder runs on this computer | **stays off:** end the copy and delete the old one of the two, then `start` |
+
+when it stays off, it also comes back at the next login, and ends again if nothing was repaired.
 
 when you start a bridge in a terminal and the service comes on later, the service waits and takes over within 30 seconds after yours ends.
 
 ## a new version, and the way back
+
+these commands need `~/.local/bin` in your `PATH`. if it is not there, run `export PATH="$HOME/.local/bin:$PATH"` in this terminal first.
 
 1. `kali-matrix stop`.
 2. get the new version, and build it to the same path.
@@ -226,6 +247,8 @@ when you start a bridge in a terminal and the service comes on later, the servic
 
 ## move to another computer
 
+these commands need `~/.local/bin` in your `PATH`. if it is not there, run `export PATH="$HOME/.local/bin:$PATH"` first, on each of the two computers.
+
 **two computers with one folder break the encryption, and nothing stops them.** so the old one ends first.
 
 1. on the new computer, install orca with your bot, and build kali-matrix of the same version or a newer one.
@@ -236,7 +259,14 @@ when you start a bridge in a terminal and the service comes on later, the servic
    mv ~/.config/kali-matrix ~/.config/kali-matrix.moved
    ```
 
-4. copy this whole folder over an encrypted way to `~/.config/kali-matrix` on the new computer, with its modes, for example with `scp -rp`. it must have mode 700, and its files 600.
+4. copy this folder over an encrypted way to `~/.config/kali-matrix` on the new computer, with its modes. **the target must not exist yet**, or the copy lands inside of it:
+
+   ```sh
+   ssh new-computer 'mkdir -p ~/.config; ls -d ~/.config/kali-matrix'   # must say that there is none
+   scp -rp ~/.config/kali-matrix.moved new-computer:.config/kali-matrix
+   ```
+
+   the folder must have mode 700 there, and its files 600.
 5. there, change `mailbox_workspace`, and `bot_id` and `orca_bin` if they are different. set `chat_id` to `new`, and remove `mailbox_terminal`.
 6. `kali-matrix install`, then `status`. you do no setup and no pairing.
 7. write one message. exactly one answer must come. then delete the folder on the old computer, and never start it again.

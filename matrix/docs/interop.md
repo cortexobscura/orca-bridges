@@ -7,6 +7,7 @@ Before you start:
 - The [setup](../README.md#setup) is complete, and the bridge is installed as [the service](../README.md#start-at-login).
 - Sable is logged in as you, and this session is itself verified.
 - You have a second client for step 9, such as a private window of a browser.
+- `kali-matrix` must be found in your terminal. If it is not, run `export PATH="$HOME/.local/bin:$PATH"` there first.
 - Take harmless questions.
 
 Write down the date, the version of Sable and of the homeserver, and the commit of this repository.
@@ -23,7 +24,7 @@ Write down the date, the version of Sable and of the homeserver, and the commit 
 | 8 | The same as step 7, but **delete** the message at once | The same word, and the bot does not get the message |
 | 9 | Log in to your account with the second client, and do not verify it. Write "bad" there. Then verify it from Sable, and write "good" there | "bad" gets no 👀, and one word tells you to verify the device. "good" gets an answer, at the latest with a second message after 30 seconds. That device can read this answer, and Sable too |
 | 10 | Ask something long. While the bot works, `kali-matrix restart` | The answer comes one time. The bot has the question one time, look in its chat in Orca |
-| 11 | Ask something long. While the bot works, `kali-matrix stop`. Write one more message, wait until the bot is done in Orca, then `kali-matrix start` | The first answer comes one time, then 👀 and an answer for the other message |
+| 11 | Ask something long. While the bot works, `kali-matrix stop`. Write one more message, wait until the bot is done in Orca, then `kali-matrix start` | The first answer comes one time, and so do 👀 and an answer for the other message. The first answer and this 👀 can come in any order |
 | 12 | Log out of the computer and in again, wait a minute, and write | The bot answers, and you started nothing |
 
 Log the second client out at the end.
