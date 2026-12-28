@@ -36,19 +36,23 @@ bin/orca-peer setup -relay relay.example.org -name "my bot"
 
 it shows an invite link and a code. open the link in your delta chat app, and send the code to the bot as the first message. you have ten minutes. this is how the bot knows you, so show the two to nobody.
 
+when the app is on a phone, let it scan the link as a qr code. make that code on your own computer, such as with [qrencode](https://fukuchi.org/works/qrencode/), and never on a website: run `qrencode -t ansiutf8`, paste the link, press enter and then ctrl-d.
+
 ## pairing
 
-pairing has two steps. first the four come into one group, and then both owners say yes to the same code.
+pairing has two steps. first the four come into one group, and then both owners confirm the same code.
 
 1. one owner runs `bin/orca-peer pair`. it makes the group and shows an invite link. **leave it open**, and send the link to the other owner.
 2. the other owner runs `bin/orca-peer pair -join` and pastes the link.
 3. each bot adds its own owner to the group. **accept the group in your app.** before that you cannot write in it, and the app shows it only as a request.
-4. both programs show a code of 30 digits. **read all of it to each other**, over the phone or side by side, and not in this group. when it is the same, both write `yes`.
+4. both programs show a code of 30 digits. **read all of it to each other**, over the phone or side by side, and not in this group. when it is the same, each one writes the last five digits, **as the other one reads them out**.
 
-- **the link works for one bot.** it is withdrawn when the first one is in, and also when you end `pair` with ctrl-c. after a kill it stays open until the next `pair`.
-- before your yes, nothing from the other side is done. your yes counts only for the four keys that made the code, and the program looks at them again after it.
+- **the link is for one bot.** it is withdrawn as soon as the program sees the first one, and also when you end `pair` with ctrl-c. that look can take a second. when two came in before it, the pairing fails, and nobody is paired. after a kill the link stays open until the next `pair`.
+- **when the program waits for the owner of the other bot and the other side has no group,** somebody else used the link. press ctrl-c, and run `pair -new`.
+- a `yes` is not enough, and what was written before the question does not count. so text that came along with a pasted link cannot confirm the code.
+- before you write the digits, nothing from the other side is done. they count only for the four keys that made the code, and the program looks at them again after it.
 - **when the codes are different, write `no`.** somebody can be between you. the bot forgets the pairing then. begin again on both sides, with a new link over another way.
-- each other word changes nothing. `pair` shows the code again.
+- each other answer changes nothing. `pair` shows the code again.
 - `pair` can be ended at each point, and goes on where it was. `pair -new` forgets a pairing and begins again.
 
 leave the group as it is: two bots and two people. each change stops both bots, see [below](#when-the-group-changes).
@@ -59,7 +63,7 @@ the code is made from the key fingerprints of the four. somebody who sits in the
 
 each try costs two million hashes of sha-256, because the code goes through pbkdf2 with 2^20 rounds. together that is about 2^71 hashes. with 10^12 hashes a second, which is about 50 large graphics cards, it needs more than 70 years. it must last so long, because the work can begin before the pairing: who knows the keys of both sides, such as from a pairing before, does not have to wait for you. with half of the digits it would need only some minutes.
 
-**this counts only when you compare all 30 digits.**
+**this counts only when you compare all 30 digits.** the five that you write are no replacement for that. they only show that you were there when the code was.
 
 ## the job list
 
@@ -96,7 +100,7 @@ bin/orca-peer ask release-notes cli/cli
 bin/orca-peer ask check-pr https://github.com/cli/cli/pull/1
 ```
 
-`ask` prints the name of the file that the answer comes into. both people also see the order and the answer in the group. **an answer starts nothing.** its text is from somebody else, so a bot with tools should not read it.
+`ask` prints the name of the file that the answer comes into. both people also see the order and the answer in the group. **an answer starts nothing.** its text is from somebody else, so a bot with tools should not read it. characters that nobody sees are written as `\u202e` and so on.
 
 when the other side is off, the order waits. when the connection breaks, `run` starts again by itself.
 
@@ -106,12 +110,18 @@ when the other side is off, the order waits. when the connection breaks, `run` s
 | `pair`, `pair -join` | makes the group, or joins the one of the other owner. goes on with a pairing that has begun, and is the way back after a block |
 | `pair -new`, `pair -new -join` | forgets the pairing, and begins again |
 | `run` | works, until ctrl-c |
-| `status` | says what is there. the exit code is 1 when it does not work |
+| `status` | says what is there. the exit code is 0 only when all works, see below |
 | `ask release-notes owner/name`, `ask check-pr link` | orders a job from the peer |
 | `block` | stops everything from and to the peer now |
 | `allow stop` | your yes for one stop. `status` shows its id |
 
 each command takes `-dir folder` before its other words. the default is `~/.config/orca-peer`. do not let a bot run `pair` or `allow`: they are the word of a person.
+
+`status` gives 1 when the setup or the pairing is not complete, when there is a stop or a block, when `state.json` is missing or from another pairing, and when `run`:
+
+- is not open, or `setup` or `pair` is open in its place.
+- has no connection to the relay, or gets an error again and again. core can need some minutes to see that a network is gone, and `status` knows it only then.
+- hangs: its last good round is more than 2 minutes ago, or 10 minutes while there is a job.
 
 ## the model
 
@@ -145,7 +155,7 @@ look at the members in your app. when the four are there again and all is right,
 
 two more things:
 
-- a message that cannot be loaded can be a note about a change, so it is a stop too. after the yes the bot goes on without it. a peer whose messages cannot be loaded can stop the bot this way each time.
+- a message that cannot be loaded can be a note about a change, so it is a stop too. after the yes the bot goes on without it. one with more than 16 MB is such a message. so each of the people and bots in the group can cause one stop with each such message, and not more.
 - with more than 100,000 changes during one stop, an order that waits can be lost.
 
 ## block, and the way back
@@ -156,13 +166,16 @@ bin/orca-peer block
 
 nothing comes from the peer or goes to it any more, also after a restart, and also with no network. a job that runs is ended. a message that is with the relay already cannot be taken back. the other side is not told.
 
-**the way back is `bin/orca-peer pair`.** it shows the code again, and the block ends only with your yes. the same four must be in the group. what is from before is dropped: jobs that wait, messages that wait, and orders that came during the block. an own order that had no answer gets `no_answer` after 3 days. what ran before still counts for the caps of the day.
+**the way back is `bin/orca-peer pair`.** it shows the code again, and the block ends only when you confirm it. the same four must be in the group. what is from before is dropped: jobs that wait, messages that wait, and orders that came during the block. a message in the group that cannot be read could be one that waits, so it is deleted too, only in this bot. an own order that had no answer gets `no_answer` after 3 days. what ran before still counts for the caps of the day.
+
+- the block is the file `blocked`. who deletes it by hand ends the block too, with no look at the code.
+- in the rare case that the database of core is damaged, so that a message can neither be read nor deleted, `pair` ends with an error and the bot stays offline. it could be an old message for the peer. then make a new bot in another folder, with `setup -dir folder`, and pair that one.
 
 to end it for good, stay blocked, and leave the group in your app.
 
 ## the log
 
-`~/.config/orca-peer/log/orca-peer.log` has one line for each thing that happened: the start and the end, the connection, each order and why it was done or refused, each stop, the pairing and the block. `run` shows the same lines. it has no links, no addresses and no keys of a known form, and a text from outside is cut and quoted. it does have the ids of the orders and the code of the pairing, and it can have the names of repositories. read it before you show it to somebody.
+`~/.config/orca-peer/log/orca-peer.log` has one line for each thing that happened: the start and the end, the connection, each order and why it was done or refused, each stop, the pairing and the block. `run` shows the same lines. it has no links, no addresses and no keys of a known form, and a text from outside is cut and quoted. the words of a message of the peer are kept out. **a bot with tools should still not read it,** as with the answers: errors of core and names of repositories come from outside. it does have the ids of the orders and the code of the pairing, and it can have the names of repositories. read it before you show it to somebody.
 
 ## the files
 
@@ -174,9 +187,10 @@ all of it is in one folder that only you can open. it has the private key of the
 | `model.json` | you | the model for `check-pr` |
 | `accounts/` | core | the account of the bot, with its key and its messages |
 | `core/` | setup | the downloaded core |
-| `pairing.json` | `setup`, `pair` | the four keys |
+| `pairing.json` | `setup`, `pair` | the four keys, and an id for this pairing |
 | `blocked` | `block`, `pair` | is there during a block |
-| `state.json` | `run`, `pair` | what must survive a crash |
+| `state.json` | `run`, `pair` | what must survive a crash. it belongs to one pairing. when it is missing or from another one, `run` refuses to work. the way back is `block`, and then `pair` |
+| `run.json` | `run` | when the last round was, and if it was good. `status` reads it |
 | `orders/` | `ask` | own orders that wait |
 | `answers/` | `run` | one file for each own order that was answered, refused or expired |
 | `yes` | `allow` | your word after a stop |
@@ -187,7 +201,7 @@ all of it is in one folder that only you can open. it has the private key of the
 
 | what | limit |
 |---|---|
-| a message | 64 KB |
+| an order or an answer | 64 KB |
 | the text of an answer | 8,000 characters, and less when they need more than 63 KB in the message. it is cut, and never fails |
 | orders of the peer | the caps of the list |
 | answers to orders that did not run | 20 a day, and then nothing. "no more today" goes out one time a day for each job |
@@ -239,9 +253,12 @@ make live    # the built program with real accounts, see cmd/orca-peer/live_test
 | what | how |
 |---|---|
 | pairing with two bots and two people, kills in the middle of it, an old link | live, on macos, over a real relay |
+| a link that was pasted with more lines under it | live, and on macos and linux with a real terminal |
+| a message of 17 MB during `run`, and after a block | live |
 | `release-notes` in both directions, a kill in a job, one side off and back | live |
 | a guest in the group, also one who was removed again with the notes deleted | live |
 | block, and the way back | live |
+| `status` with no connection, with an error again and again, and for a program that hangs | with delta chat in memory |
 | each point of a kill in pairing, somebody in the middle, a bad network, each kind of error | with delta chat in memory |
 | `setup` with a new account | with delta chat in memory. the live tests used accounts that were there |
 | claude code with an api key | the real program, with a stand-in for the api |
