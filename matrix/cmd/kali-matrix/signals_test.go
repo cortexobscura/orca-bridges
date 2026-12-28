@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"net/http"
@@ -418,6 +419,55 @@ func TestPairEndsInOrder(t *testing.T) {
 			orderly(t, s, cmd)
 			if alone, err := w.owner.Alone(t.Context()); err != nil || !alone {
 				t.Error("the bot is still in the room:", err)
+			}
+		})
+	}
+}
+
+// TestHardKill has a kill that no program can answer. While pair waits for the key,
+// the terminal stays as it was. At the password it goes on hiding, and the README
+// says what to do.
+func TestHardKill(t *testing.T) {
+	for name, text := range map[string]string{"pair": "paste it here", "setup": passwordQuestion} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			if name == "pair" {
+				if out, err := w.command(t.Context(), "setup", "-password-file", filepath.Join(w.home, "password")).CombinedOutput(); err != nil {
+					t.Fatalf("%v: %s", err, out)
+				}
+			}
+			// a shell with no prompt, because the ones with a prompt can repair the
+			// terminal. it lives on, or the system would take the terminal away.
+			cmd := w.command(t.Context())
+			cmd.Path, cmd.Args = "/bin/sh", []string{"sh", "-c", `stty -a; "$PROGRAM" ` + name + ` & echo "number $! "; wait; echo killed; stty -a; stty sane; echo repaired; sleep 60`}
+			cmd.Env = append(cmd.Env, "PROGRAM="+os.Args[0])
+			person, s := inTerminal(t, cmd)
+			if name == "pair" {
+				s.sees("now open a new direct", 1)
+				if err := w.owner.Invite(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.sees(text, 1)
+			_, after, _ := strings.Cut(s.shown(), "number ")
+			pid := 0
+			if _, err := fmt.Sscan(after, &pid); err != nil || pid < 2 {
+				t.Fatalf("no number of the process: %v\n%s", err, s.shown())
+			}
+			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+			s.sees("repaired", 1)
+			shown := s.shown()
+			_, end, _ := strings.Cut(shown, "killed\r\n")
+			end, _, _ = strings.Cut(end, "repaired")
+			same := strings.HasPrefix(shown, end)
+			if hides := strings.Contains(end, "-echo "); end == "" || same != (name == "pair") || hides != (name == "setup") {
+				t.Errorf("the settings are the same: %v, it hides: %v\n%s", same, hides, shown)
+			}
+			if !echoes(t, person) {
+				t.Error("stty sane does not help")
 			}
 		})
 	}

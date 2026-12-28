@@ -91,7 +91,7 @@ func hidden(ctx context.Context, terminal *os.File, question string) (text strin
 		// this also drops a password that was only half typed.
 		err := settings(terminal, setSettings, &before)
 		if err != nil {
-			err = fmt.Errorf("the terminal still hides what you type, run stty echo: %w", err)
+			err = fmt.Errorf("the terminal still hides what you type, run stty sane: %w", err)
 		}
 		_, _ = fmt.Fprintln(terminal)
 		return err
