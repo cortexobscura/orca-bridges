@@ -92,6 +92,7 @@ func TestSendScriptChecksFirst(t *testing.T) {
 		`send messageText to theChat`,
 		`on valueOf(theValues, theName)`,
 		`if theValue is missing value then error number 1007`,
+		`if not ((theValue's isKindOfClass:(current application's NSString)) as boolean) then error number 1007`,
 		`if theValue is "" then error number 1007`,
 		`on tellStart()`,
 		`log "started"`,
@@ -169,6 +170,10 @@ func TestRealOsascriptWithNoValue(t *testing.T) {
 		inputs["empty "+name] = input(t, values)
 		delete(values, name)
 		inputs["no "+name] = input(t, values)
+		for _, value := range []string{"null", "5", "0", "true", "{}", `{"a":"b"}`, "[]", `["a"]`} {
+			rest := strings.TrimPrefix(string(input(t, values)), "{")
+			inputs[name+" is "+value] = []byte(`{"` + name + `":` + value + "," + rest)
+		}
 	}
 	for name, in := range inputs {
 		_, faults, err := a.run(t.Context(), script, in)

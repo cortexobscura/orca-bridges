@@ -33,10 +33,11 @@ on run
 	end tell
 end run
 
--- a value that is not there or empty must not go on as another text.
+-- a value that is not there, empty or no text must not go on as another text.
 on valueOf(theValues, theName)
 	set theValue to theValues's objectForKey:theName
 	if theValue is missing value then error number 1007
+	if not ((theValue's isKindOfClass:(current application's NSString)) as boolean) then error number 1007
 	set theValue to theValue as text
 	if theValue is "" then error number 1007
 	return theValue
