@@ -25,7 +25,7 @@ You need: a Mac with macOS 15 or newer and an administrator, your iPhone, a seco
 
 **Setup B.** In System Settings, Users & Groups, add a **standard** user, for example `imessagebot`. Log in as this user with fast user switching, so that your own user stays logged in. When the Mac asks for an Apple Account at the first login, choose to set it up later.
 
-**Setup A.** In your own user, first write down what is there now, for the end: is "Enable Messages in iCloud" on, and is Messages in the login items? Then open Messages, Settings, iMessage, and sign out.
+**Setup A.** In your own user, first write down what is there now, for the end: is "Enable Messages in iCloud" on, and is Messages in the login items? Look in Messages too: is there already a chat with **yourself**, with any of your own addresses or numbers? The test can land in this chat, and at the end you must not delete it. Then open Messages, Settings, iMessage, and sign out.
 
 Then, in both setups, in the user of the bot:
 
@@ -67,7 +67,7 @@ All commands from here on are for this folder and for the user of the bot.
 ./imessage-probe check
 ```
 
-**You must see:** `full disk access is missing`, and a question of macOS if Terminal can control Messages. Allow that. **Write down** if Terminal is on or off now in Full Disk Access. Then turn it on in System Settings, Privacy & Security, Full Disk Access, and open Terminal again. macOS can want an administrator for that. It can count for the Terminal of all users of the Mac.
+**You must see:** `full disk access is missing`, and a question of macOS if Terminal can control Messages. Allow that. If Terminal had full disk access before, the first line does not come, and that is right. **Write down** if Terminal is on or off now in Full Disk Access. Then turn it on in System Settings, Privacy & Security, Full Disk Access, and open Terminal again. macOS can want an administrator for that. It can count for the Terminal of all users of the Mac.
 
 ```sh
 cd ~/imessage-probe && ./imessage-probe check
@@ -112,6 +112,8 @@ tail -f ~/Library/Logs/imessage-probe/imessage-probe.log
 2. On the iPhone, turn iMessage off in the settings of Messages. Write to the address of the bot as a text message. **You must see:** nothing at all in the log, or `refused` with `its service is not iMessage`. **Never an answer.** The message can also land in the mailbox of the bot. **With nothing in the log, this step does not test the rule for SMS**: no SMS came to the gate. That is likely, because the bot has only an email address. Then only the tests with invented databases prove the rule. Write down which of the two it was.
 3. Turn iMessage on again. Write "back". **You must see:** one answer. If the log refuses it, look at Send & Receive: your address must be the paired one.
 4. React to an answer with a heart, and edit one of your messages. **You must see:** no answer to either.
+
+The bot also refuses a text that looks like one of its own, with `its text is an answer of the bot` in the log. So do not write "iMessage", "straight" or "answer 12" alone: no answer to them is right, and no lost message.
 
 ## 8. The four states
 
@@ -187,9 +189,9 @@ rm -r ~/imessage-probe ~/Library/Logs/imessage-probe
 ```
 
 1. System Settings, Privacy & Security: take `imessage-probe` out of Full Disk Access with the minus button. Set Terminal there to what you wrote down in step 4. In Automation, turn Messages off for `imessage-probe` and Terminal.
-2. In Messages, Settings, iMessage: delete the chat with your address, then sign the bot out. Take Messages out of the login items, but in setup A only if it was not there before.
+2. Remove the test from Messages. In setup B, delete the chat with your address. **In setup A, this chat can have your own old messages in it.** Delete the whole chat only if you wrote down in step 2 that there was no chat with yourself, and if its first message is from this test. If not, delete only the single messages of the test. When you are not sure, delete nothing. Then sign the bot out in Messages, Settings, iMessage. Take Messages out of the login items, but in setup A only if it was not there before.
 3. **Setup B:** log this user out. In your own user, delete it in Users & Groups, with its home folder.
-   **Setup A:** sign in to Messages with your own account again, and turn "Enable Messages in iCloud" on again if it was on. Look that the chat with the bot is gone here too.
+   **Setup A:** sign in to Messages with your own account again, and turn "Enable Messages in iCloud" on again if it was on. Look that the messages of the test are gone here too. A chat with yourself that was there before must **still** be there. If something of the test is left, the same rule as in point 2 counts.
 4. In your own user: `rm -r /Users/Shared/imessage-probe`, and `rm dist/imessage-probe` in the repository. Delete the certificate `imessage-probe` **and its key** in Keychain Access.
 5. On the iPhone, delete the chat with the bot. If you turned Contact Key Verification on in step 12, and it was off before, turn it off again.
 6. If you do not need the account any more, delete it at [privacy.apple.com](https://privacy.apple.com), and then the mailbox.
