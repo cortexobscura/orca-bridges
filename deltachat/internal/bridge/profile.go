@@ -14,7 +14,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
+	"github.com/cortexobscura/orca-bridges/core/deltachat"
 )
 
 const (

@@ -16,9 +16,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cortexobscura/orca-bridges/core/deltachat"
 	"github.com/cortexobscura/orca-bridges/core/statefile"
 	"github.com/cortexobscura/orca-bridges/core/strict"
-	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
 )
 
 const peerUsage = `usage: delta-probe peer <command> -dir folder [-core file]

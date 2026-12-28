@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
+	"github.com/cortexobscura/orca-bridges/core/deltachat"
 )
 
 // relay is a group in memory. Contact 1 is the account itself, as in core, and

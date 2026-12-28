@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/cortexobscura/orca-bridges/core/deltachat"
 	"github.com/cortexobscura/orca-bridges/deltachat/internal/bridge"
-	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
 )
 
 // maxEcho is the limit of the plan for one part of an answer.

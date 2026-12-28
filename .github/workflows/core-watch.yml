@@ -113,7 +113,7 @@ jobs:
           VERDICT: ${{ needs.test.outputs.verdict }}
           REPORT: ${{ needs.test.outputs.report }}
         run: |
-          pin=$(jq -r .version internal/deltachat/pin.json)
+          pin=$(jq -r .version ../core/deltachat/pin.json)
           base64 -d <<< "$REPORT" | go run ./cmd/core-watch issue "$VERSION" "$pin" "$VERDICT" > "$RUNNER_TEMP/issue"
           echo "issue=$(base64 -w 0 "$RUNNER_TEMP/issue")" >> "$GITHUB_OUTPUT"
 

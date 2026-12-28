@@ -30,7 +30,7 @@ vuln:
 # the tests that run the pinned core, with no network account. the core is kept
 # in bin/, and its digest is checked at each use.
 contract:
-	CORE="$$(go run ./cmd/delta-probe fetch -dir bin)" go test -tags core -count=1 -timeout 2m -run '^TestCore' ./internal/deltachat
+	CORE="$$(go run ./cmd/delta-probe fetch -dir bin)" go test -tags core -count=1 -timeout 2m -run '^TestCore' ../core/deltachat
 
 # makes three test accounts on $TEST_RELAY, or cm.dctui.me, and sends about 25 messages.
 live:

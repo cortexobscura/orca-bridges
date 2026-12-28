@@ -12,8 +12,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cortexobscura/orca-bridges/core/deltachat"
 	"github.com/cortexobscura/orca-bridges/core/orca"
-	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
 )
 
 // talk is a bubble in which Orca runs and the bot answers each question with

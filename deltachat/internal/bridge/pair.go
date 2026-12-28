@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
+	"github.com/cortexobscura/orca-bridges/core/deltachat"
 )
 
 const inviteTime = 10 * time.Minute

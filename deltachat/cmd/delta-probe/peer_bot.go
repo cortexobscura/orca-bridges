@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cortexobscura/orca-bridges/core/deltachat"
 	"github.com/cortexobscura/orca-bridges/core/secret"
 	"github.com/cortexobscura/orca-bridges/core/statefile"
 	"github.com/cortexobscura/orca-bridges/core/strict"
-	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
 )
 
 const (

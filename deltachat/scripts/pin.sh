@@ -18,4 +18,4 @@ gh api "repos/chatmail/core/releases/tags/$version" | jq --arg version "$version
           | if test("^sha256:[0-9a-f]{64}$") then ltrimstr("sha256:")
             else error("the release has no digest for a platform") end)})
       | add)}' > "$new"
-cat "$new" > internal/deltachat/pin.json
+cat "$new" > ../core/deltachat/pin.json

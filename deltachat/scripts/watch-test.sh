@@ -35,7 +35,7 @@ cp -R "$work/accounts" "$work/again"
 # check covers it.
 ./scripts/pin.sh "$version"
 go build -o "$work/new" ./cmd/delta-probe
-go test -c -tags core -o "$work/core.test" ./internal/deltachat
+go test -c -tags core -o "$work/core.test" ../core/deltachat
 core=$("$work/new" fetch -dir "$work")
 
 verdict=green

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
+	"github.com/cortexobscura/orca-bridges/core/deltachat"
 )
 
 const sayTakenBack = "A message of yours was changed or deleted before the bot got it. I left it out, with what you wrote within seconds of it. Please write again what you still need."

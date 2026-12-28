@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 version=${1:-}
 if [[ -z $version ]]; then
   version=$(gh api repos/chatmail/core/releases/latest --jq .tag_name)
-  pin=$(jq -r .version internal/deltachat/pin.json)
+  pin=$(jq -r .version ../core/deltachat/pin.json)
   newest=$(printf '%s\n%s\n' "$pin" "$version" | sort -V | tail -n 1)
   if [[ $newest == "$pin" ]]; then
     echo "the pin $pin is the latest release" >&2

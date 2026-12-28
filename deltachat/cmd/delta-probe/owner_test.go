@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cortexobscura/orca-bridges/core/deltachat"
 	"github.com/cortexobscura/orca-bridges/deltachat/internal/bridge"
-	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
 )
 
 // fakeCore has messages by id.

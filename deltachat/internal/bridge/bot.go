@@ -9,9 +9,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/cortexobscura/orca-bridges/core/bottext"
+	"github.com/cortexobscura/orca-bridges/core/deltachat"
 	"github.com/cortexobscura/orca-bridges/core/mailbox"
 	"github.com/cortexobscura/orca-bridges/core/orca"
-	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
 )
 
 // What the bridge itself says to the owner.

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
+	"github.com/cortexobscura/orca-bridges/core/deltachat"
 )
 
 // attack is one hostile input. nothing is a want of its own: the bot must not

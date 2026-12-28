@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cortexobscura/orca-bridges/core/deltachat"
 	"github.com/cortexobscura/orca-bridges/core/logfile"
 	"github.com/cortexobscura/orca-bridges/core/service"
-	"github.com/cortexobscura/orca-bridges/deltachat/internal/deltachat"
 )
 
 // The stand-in for launchctl and systemctl keeps one service. While the service
