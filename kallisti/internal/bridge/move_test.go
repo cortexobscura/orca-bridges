@@ -95,3 +95,16 @@ func TestSecondAttemptFromBeforeTheMove(t *testing.T) {
 		t.Errorf("late: got %+v", q)
 	}
 }
+
+// Only a state file that was edited by hand has a first attempt with no id.
+func TestNoQuestionHasAnEmptyID(t *testing.T) {
+	t.Parallel()
+	q := question{Message: 13, Failed: &attempt{}}
+	s := state{Open: &q, Late: []question{q}, Queue: []question{q}}
+	if got := s.find(""); got != nil {
+		t.Errorf("got %+v", got)
+	}
+	if s.settle(""); s.Open == nil || len(s.Late) != 1 || len(s.Queue) != 1 {
+		t.Errorf("a question was settled: %+v", s)
+	}
+}

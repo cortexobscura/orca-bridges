@@ -90,9 +90,10 @@ func (q question) chat(id string) string {
 }
 
 // Has reports whether Orca got the question with this id, in either attempt. It
-// takes the place of the one of mailbox.Question, which knows only the newest.
+// takes the place of the one of mailbox.Question, which knows only the newest. No
+// question has the id "", also when a state file was edited by hand.
 func (q question) Has(id string) bool {
-	return slices.ContainsFunc(q.attempts(), func(a attempt) bool { return a.ID == id })
+	return id != "" && slices.ContainsFunc(q.attempts(), func(a attempt) bool { return a.ID == id })
 }
 
 // key is an Orca id that finds the question, also before its second attempt.
