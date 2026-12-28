@@ -295,3 +295,33 @@ func TestNoPauseWhileOrcaIsSlow(t *testing.T) {
 		})
 	})
 }
+
+// Core refuses to read a message, then Orca is away, and then core still refuses
+// for a moment. Only refusals in a row count, and while Orca is away nobody looks.
+// So the message is not gone.
+func TestRefusalsWithOrcaAwayBetween(t *testing.T) {
+	t.Parallel()
+	talk(t, func(t *testing.T, x *fixture) {
+		away := func(is bool) { x.orca.change(func() { x.orca.offline = is }) }
+		x.orca.offline = true
+		x.ok(t, func() {
+			id := x.says("one")
+			nap(10 * time.Second)
+			x.change(func(d *database) { d.broken[id] = rpc("database is locked") })
+			away(false)
+			nap(time.Minute)
+			if !strings.Contains(x.log.String(), "could not be read again") {
+				t.Error("core did not refuse")
+			}
+			away(true)
+			nap(refusedFor + time.Minute)
+			away(false)
+			nap(time.Minute)
+			equal(t, "the number of questions while core refuses", len(x.questions(t)), 0)
+			x.change(func(d *database) { clear(d.broken) })
+			nap(time.Minute)
+		})
+		equal(t, "the questions", x.questions(t), [][]string{{"one"}})
+		equal(t, "the word", slices.Contains(x.phone(), sayTakenBack), false)
+	})
+}
