@@ -17,6 +17,13 @@ the repository is one go module. only the matrix part has dependencies, everythi
 
 **the record of a sent question** moved from kallisti and delta chat to `core/mailbox/question.go`: what orca knows about a question, the search for one that is open or late, and the limits for a late answer. the names in the state file did not change, so a new version reads the file of the one before, and the one before reads the file of a new one. these stay in the bridges: the second try of kallisti, its setting for the wait, which late question goes first when there are too many, and all texts.
 
+**the rest of the side that talks to orca is not shared.** the queue, the send, the look for answers and the record of an outage stay in `deltachat/internal/bridge/bot.go`, and the matrix bridge will get a copy of them. a shared package was tried, with the rule that it stops when it needs more than six functions of a bridge, or a rule of one network. it stopped at the first one, the last look at the waiting messages before they go to the bot:
+
+- delta chat reads each message again, and its core can refuse that for a moment. only refusals in a row count, so the bridge must also hear when no look was made. that is a second function for the same thing. without it, a message was lost in a test.
+- with the count of refusals in the shared package, that package has a rule that only delta chat needs. in matrix, an edit and a delete come as events, with no second read.
+
+so a fix in this part must be looked at in both bridges.
+
 ## development
 
 ```
