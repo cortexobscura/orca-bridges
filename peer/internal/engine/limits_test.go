@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -496,8 +497,12 @@ func TestOpen(t *testing.T) {
 		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if open(a.dir, a.keys) == nil {
-			t.Errorf("the state %q was read", text)
+		want := errDamaged
+		if strings.HasSuffix(text, `"used":{}}`) {
+			want = errOtherState
+		}
+		if err := open(a.dir, a.keys); !errors.Is(err, want) {
+			t.Errorf("the state %q: %v", text, err)
 		}
 	}
 	if err := os.Remove(path); err != nil {
@@ -525,6 +530,35 @@ func TestOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.open(a.dir) // for the end of the test
+}
+
+// TestStep: a round says that it goes on, after each message that it reads and that it does.
+func TestStep(t *testing.T) {
+	g := newGroup()
+	b := newSide(t, g, keyB, keyA, goodList)
+	for range 3 {
+		b.net.add(Message{Key: keyP, Text: "hello", Ready: true})
+	}
+	var seen []string
+	b.point = func(name string) { seen = append(seen, name) }
+	b.OnStep(func() error { seen = append(seen, "step"); return nil })
+	if err := b.Round(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if first := slices.Index(seen, "read"); first < 3 {
+		t.Errorf("no step while it read: %q", seen)
+	}
+	for n, name := range seen {
+		if name == "saved" && (n+1 == len(seen) || seen[n+1] != "step") {
+			t.Errorf("no step after a message was done: %q", seen)
+		}
+	}
+	broken := errors.New("the disk is full")
+	b.net.add(Message{Key: keyP, Text: "hello", Ready: true})
+	b.OnStep(func() error { return broken })
+	if err := b.Round(t.Context()); !errors.Is(err, broken) {
+		t.Errorf("got %v", err)
+	}
 }
 
 // TestBeforePairing: what is older than the pairing is no order.

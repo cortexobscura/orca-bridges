@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -107,6 +108,49 @@ func TestLongMessageInPairing(t *testing.T) {
 		w.pairUp(t)
 		if !sent {
 			t.Error("there was no long message")
+		}
+	})
+}
+
+// TestManyLongMessages: they do not hold the way back, because no second look can help.
+func TestManyLongMessages(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := paired(t)
+		for range 100 {
+			w.long(t)
+		}
+		if err := w.b.run(time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.b.f.Block(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		begin := time.Now()
+		if err := w.b.pair(How{}); err != nil || time.Since(begin) > 20*time.Second {
+			t.Errorf("%v after %s", err, time.Since(begin))
+		}
+	})
+}
+
+// TestNoteOfCore: a note with no sender is a change, and the way back leaves it there.
+func TestNoteOfCore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := paired(t)
+		w.b.bot.CoreNote(w.b.bot.Group())
+		if err := w.b.run(time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		if why, _, err := engine.Stopped(w.b.f.dir); err != nil || why != "something in the group was changed" {
+			t.Errorf("%q, %v", why, err)
+		}
+		if err := w.b.f.Block(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.b.pair(How{}); err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(w.b.bot.Calls, "Delete") {
+			t.Error("the note was deleted")
 		}
 	})
 }

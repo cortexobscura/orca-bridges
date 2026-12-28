@@ -12,6 +12,9 @@ import (
 // Values of core that the bridge compares with.
 const (
 	SelfID = 1 // the contact id of the account itself
+	// InfoID is the sender of the notes that core itself writes. No person can have it:
+	// core gives them the ids from 10 on.
+	InfoID = 2
 
 	StateFresh     = 10 // it came in, and no timer of it runs
 	StatePending   = 20 // core has the message, the relay does not

@@ -188,6 +188,7 @@ func (f *Folder) session(ctx context.Context, p pairing, last *round, begun func
 	if f.web != nil {
 		e.UseWeb(f.web)
 	}
+	e.OnStep(func() error { return f.good(last, true) })
 	begun()
 	// A block also ends a job that runs, and not only core.
 	ctx, cancel := l.while(ctx)

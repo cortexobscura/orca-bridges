@@ -150,7 +150,8 @@ func (g *Group) Message(ctx context.Context, id uint64) (engine.Message, error) 
 		if g.saysGone(err, id) && !slices.Contains(ids, uint32(id)) {
 			return m, engine.ErrGone
 		}
-		if try == tries {
+		// An answer that cannot be used is the same each time.
+		if try == tries || errors.Is(err, deltachat.ErrAnswer) {
 			return m, fmt.Errorf("%w: %w", engine.ErrUnreadable, err)
 		}
 		select {
@@ -179,9 +180,12 @@ func (g *Group) load(ctx context.Context, id uint32) (engine.Message, error) {
 	if err != nil {
 		return engine.Message{}, err
 	}
-	key, err := g.Key(ctx, in.FromID)
-	if err != nil {
-		return engine.Message{}, err
+	key := ""
+	// A note of core itself has no key. Both must be true, and neither comes from the sender.
+	if in.FromID != deltachat.InfoID || !in.IsInfo {
+		if key, err = g.Key(ctx, in.FromID); err != nil {
+			return engine.Message{}, err
+		}
 	}
 	own := in.FromID == deltachat.SelfID
 	m := engine.Message{Key: key, Text: in.Text, Change: in.IsInfo, Altered: in.IsEdited || in.IsForwarded,

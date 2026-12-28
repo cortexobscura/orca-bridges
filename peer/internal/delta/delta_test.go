@@ -190,7 +190,11 @@ func TestErrors(t *testing.T) {
 				case !errors.Is(err, c.want):
 					t.Errorf("%v and not %v", err, c.want)
 				}
-				if errors.Is(err, engine.ErrUnreadable) && calls != tries {
+				want := tries
+				if c.fail != nil && errors.Is(c.fail(1, uint32(id)), deltachat.ErrAnswer) {
+					want = 1 // it is the same each time
+				}
+				if errors.Is(err, engine.ErrUnreadable) && calls != want {
 					t.Errorf("unreadable after %d tries", calls)
 				}
 			})
@@ -280,6 +284,7 @@ func TestFields(t *testing.T) {
 		"edited":         {theirs, func(m *deltachat.Message) { m.IsEdited = true }, func(m *engine.Message) { m.Altered = true }},
 		"forwarded":      {theirs, func(m *deltachat.Message) { m.IsForwarded = true }, func(m *engine.Message) { m.Altered = true }},
 		"a note":         {theirs, func(m *deltachat.Message) { m.IsInfo = true }, func(m *engine.Message) { m.Change = true }},
+		"a note of core": {theirs, func(m *deltachat.Message) { m.FromID, m.IsInfo = deltachat.InfoID, true }, func(m *engine.Message) { m.Key, m.Change = "", true }},
 		"not whole":      {theirs, func(m *deltachat.Message) { m.DownloadState = "Available" }, func(m *engine.Message) { m.Ready = false }},
 		"not decrypted":  {theirs, func(m *deltachat.Message) { m.DownloadState = "Undecipherable" }, func(m *engine.Message) { m.Ready = false }},
 	} {
@@ -294,6 +299,13 @@ func TestFields(t *testing.T) {
 			t.Errorf("%s: %+v and not %+v, %v", name, got, want, err)
 		}
 		f.a.Change(uint32(c.id), func(m *deltachat.Message) { *m = before })
+	}
+	// Only core itself writes such notes, and all of them are notes.
+	for _, from := range []uint32{0, deltachat.InfoID, 5, 9, 99} {
+		f.a.Change(uint32(theirs), func(m *deltachat.Message) { m.FromID, m.IsInfo = from, from != deltachat.InfoID })
+		if got, err := f.Message(t.Context(), theirs); !errors.Is(err, engine.ErrUnreadable) {
+			t.Errorf("a message of the unknown sender %d: %+v, %v", from, got, err)
+		}
 	}
 	if _, err := f.Message(t.Context(), 1<<32+own); !errors.Is(err, engine.ErrGone) {
 		t.Errorf("an id that core cannot have: %v", err)

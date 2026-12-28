@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cortexobscura/orca-bridges/core/deltachat"
 	"github.com/cortexobscura/orca-bridges/peer/internal/delta"
 	"github.com/cortexobscura/orca-bridges/peer/internal/engine"
 )
@@ -460,6 +461,58 @@ func TestStatus(t *testing.T) {
 		if err := w.a.run(time.Minute); err == nil || !strings.Contains(err.Error(), "state.json is missing") {
 			t.Errorf("run with no state: %v", err)
 		}
+	})
+}
+
+// TestDamagedState: the error says the way out, and that way works.
+func TestDamagedState(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, text := range []string{"", `{"version":1,"seen`, `{"version":2}`} {
+			w := paired(t)
+			w.a.write("state.json", text)
+			const way = "delete this file, and then run orca-peer block and orca-peer pair"
+			if err := w.a.run(time.Minute); err == nil || !strings.Contains(err.Error(), way) {
+				t.Fatalf("run: %v", err)
+			}
+			if ok, err := w.a.f.Status(); ok || err != nil || !strings.Contains(w.a.out.String(), way) {
+				t.Errorf("status: %v, %v", ok, err)
+			}
+			if err := errors.Join(os.Remove(w.a.f.in("state.json")), w.a.f.Block(t.Context()), w.a.pair(How{})); err != nil {
+				t.Fatal(err)
+			}
+			one, two := w.a.order(), w.b.order()
+			w.both(t, time.Minute)
+			if !one() || !two() {
+				t.Errorf("they do not work after it:\n%s", &w.a.log)
+			}
+		}
+	})
+}
+
+// slowCore needs a second for each message.
+type slowCore struct{ Core }
+
+func (c slowCore) Message(ctx context.Context, account, id uint32) (deltachat.Message, error) {
+	time.Sleep(time.Second)
+	return c.Core.Message(ctx, account, id)
+}
+
+// TestFlood: a round that has many messages to read does not hang.
+func TestFlood(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := paired(t)
+		for range 600 {
+			if _, err := w.a.app.Send(t.Context(), 1, w.a.person.Group(), "hello", 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w.b.f.start = func(string, string) (Core, error) { return slowCore{w.b.bot.Start()}, nil }
+		go func() { _ = w.b.run(5 * time.Minute) }()
+		time.Sleep(4 * time.Minute)
+		if text, ok := w.b.f.program(false); !ok {
+			t.Error(text)
+		}
+		time.Sleep(time.Hour)
 	})
 }
 

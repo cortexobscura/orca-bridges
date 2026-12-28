@@ -680,6 +680,15 @@ func (c *Conn) Note(id uint32) {
 	c.post(c.note(id, c.Key, mid, "GroupNameChanged", ""), packet{kind: "name", to: c.chats[id].members, group: c.chats[id].group, mid: mid})
 }
 
+// CoreNote is a note that core writes for its own user only, such as one about encryption.
+// The relay does not know it, and its sender is no contact.
+func (a *Account) CoreNote(id uint32) {
+	a.net.mu.Lock()
+	defer a.net.mu.Unlock()
+	m := a.add(id, a.Key, a.mid(), "a note of core")
+	m.FromID, m.IsInfo, m.State = deltachat.InfoID, true, deltachat.StateFresh
+}
+
 // Unsay deletes the own notes of a chat for everyone.
 func (c *Conn) Unsay(id uint32) {
 	c.net.mu.Lock()

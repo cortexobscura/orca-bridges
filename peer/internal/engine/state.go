@@ -116,10 +116,10 @@ func readState(dir string) (state, error) {
 	}
 	var s state
 	if err := strict.Decode(raw, &s); err != nil {
-		return s, fmt.Errorf("%s: %w", stateFile, err)
+		return s, fmt.Errorf("%w (%w)", errDamaged, err)
 	}
 	if s.Version != 1 || s.Seen == nil || s.Orders == nil || s.Used == nil {
-		return s, errors.New(stateFile + " is damaged, or from another version")
+		return s, errDamaged
 	}
 	return s, nil
 }
@@ -128,6 +128,7 @@ const wayBack = ", so nobody knows which orders were done. run orca-peer block, 
 
 var (
 	errNoState    = errors.New(stateFile + " is missing" + wayBack)
+	errDamaged    = errors.New(stateFile + " is damaged, or from another version. delete this file, and then run orca-peer block and orca-peer pair")
 	errOtherState = errors.New(stateFile + " belongs to another pairing" + wayBack)
 )
 

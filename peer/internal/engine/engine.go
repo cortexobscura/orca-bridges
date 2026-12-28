@@ -69,6 +69,7 @@ type Engine struct {
 	now   func() time.Time
 	pause func(context.Context) error
 	point func(name string) // a place where a test kills the engine
+	step  func() error
 	sync  func(*os.File) error
 
 	st      state
@@ -96,7 +97,7 @@ func Open(dir, pairing string, t Transport, keys Keys, log *slog.Logger) (*Engin
 		return nil, err
 	}
 	e := &Engine{dir: dir, transport: t, keys: keys, log: log, unlock: unlock,
-		now: time.Now, pause: pause, point: func(string) {}, sync: (*os.File).Sync, given: map[uint64]time.Time{}}
+		now: time.Now, pause: pause, point: func(string) {}, step: func() error { return nil }, sync: (*os.File).Sync, given: map[uint64]time.Time{}}
 	if err = model.EndOld(dir); err == nil {
 		e.st, err = stateOf(dir, pairing)
 	}
@@ -113,6 +114,10 @@ func Open(dir, pairing string, t Transport, keys Keys, log *slog.Logger) (*Engin
 
 // UseWeb puts something else in the place of the web, for a test.
 func (e *Engine) UseWeb(w http.RoundTripper) { e.jobs.Web = w }
+
+// OnStep sets what is called after each message in a round, because a round with many of
+// them can take long.
+func (e *Engine) OnStep(f func() error) { e.step = f }
 
 // Lock takes a lock file. It is free again after the returned function, or when the
 // process ends.
@@ -251,6 +256,9 @@ func (e *Engine) look(ctx context.Context) (arrived []arrival, change string, er
 		case m.Ready:
 			arrived = append(arrived, arrival{id, m})
 		}
+		if err := e.step(); err != nil {
+			return nil, "", err
+		}
 	}
 	past, err := e.transport.Past(ctx)
 	if err != nil {
@@ -366,7 +374,7 @@ func (e *Engine) take(m arrival) error {
 		return err
 	}
 	e.point("saved")
-	return nil
+	return e.step()
 }
 
 func (e *Engine) read(m arrival) error {
