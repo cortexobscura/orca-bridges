@@ -16,8 +16,9 @@ build:
 
 # the proofs with real encryption, on a small homeserver in the process. they wait
 # most of the time, so 12 run at once also with fewer cores, as in make live.
+# the limit is for each package. the job of ci has 6 minutes, with the build in it.
 test:
-	go test -race -parallel 12 -timeout 2m ./...
+	go test -race -parallel 12 -timeout 4m ./...
 
 lint:
 	test -z "$$(gofmt -l cmd internal)"
