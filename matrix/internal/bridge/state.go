@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/cortexobscura/orca-bridges/core/mailbox"
 	"github.com/cortexobscura/orca-bridges/core/statefile"
 	"github.com/cortexobscura/orca-bridges/core/strict"
 	"github.com/cortexobscura/orca-bridges/matrix/internal/matrix"
@@ -31,7 +32,7 @@ type state struct {
 	// Order counts the events that came, and gives each its place in the room.
 	Order int `json:"order,omitempty"`
 	// Waiting has the events whose key is not there, Queue the messages for the bot
-	// and Outbox the texts for the owner. Nothing sends the last two yet.
+	// and Outbox the texts for the owner.
 	Waiting []waiting `json:"waiting,omitempty"`
 	Queue   []message `json:"queue,omitempty"`
 	Outbox  []item    `json:"outbox,omitempty"`
@@ -46,8 +47,44 @@ type state struct {
 	Unread time.Time `json:"unread,omitzero"`
 	// Owed is the last such event since then, of which the owner did not hear yet.
 	Owed *string `json:"owed,omitempty"`
-	// LastMessage is for the status.
+
+	// Open is the question that waits for an answer, and Late has those that waited
+	// for too long. Their answer still counts for a day.
+	Open *question  `json:"open,omitempty"`
+	Late []question `json:"late,omitempty"`
+	// Outage is there while Orca cannot be reached and a message waits for it.
+	Outage *outage `json:"outage,omitempty"`
+	// MailWarned is true when the owner knows that the answers cannot be read.
+	MailWarned bool `json:"mail_warned,omitempty"`
+	// Mailbox is the terminal that the bridge made, for this setting of the
+	// configuration.
+	Mailbox    string `json:"mailbox,omitempty"`
+	MailboxFor string `json:"mailbox_for,omitempty"`
+	// Bot and Chat got the last question.
+	Bot  string `json:"bot,omitempty"`
+	Chat string `json:"chat,omitempty"`
+
+	// The rest is for the status. Away is since when the homeserver gives no answer.
+	Away        time.Time `json:"away,omitzero"`
 	LastMessage time.Time `json:"last_message,omitzero"`
+	LastSent    time.Time `json:"last_sent,omitzero"`
+}
+
+// question is one time that the bot was asked.
+type question struct {
+	mailbox.Question
+	// Reply is the last message in it, which the answer goes to.
+	Reply string `json:"reply"`
+	// Messages is empty from the moment on that Orca has the question.
+	Messages []message `json:"messages,omitempty"`
+}
+
+type outage struct {
+	Since time.Time `json:"since"`
+	// Told is true when the owner knows that Orca does not run, and Warned when
+	// they know of another fault.
+	Told   bool `json:"told,omitempty"`
+	Warned bool `json:"warned,omitempty"`
 }
 
 // mark is the record of one session of the encryption. A session belongs to one
@@ -100,6 +137,7 @@ type item struct {
 	Text  string    `json:"text"`
 	Reply string    `json:"reply,omitempty"` // the event that it answers
 	React bool      `json:"react,omitempty"` // Text is an emoji
+	Note  bool      `json:"note,omitempty"`  // it is from the bridge, and not from the bot
 	At    time.Time `json:"at"`
 }
 
@@ -180,13 +218,31 @@ func (s *state) floor(sessions []string, word string, index uint) error {
 	return nil
 }
 
-// tell puts a text for the owner into the outbox. The same text one time is
-// enough while it waits.
+// tell puts a word of the bridge into the outbox. The same text one time is enough
+// while it waits.
 func (s *state) tell(reply string, now time.Time, text string) {
-	if !slices.ContainsFunc(s.Outbox, func(i item) bool { return i.Text == text }) {
-		s.Outbox = append(s.Outbox, item{Key: rand.Text(), Text: text, Reply: reply, At: now})
+	if !slices.ContainsFunc(s.Outbox, func(i item) bool { return i.Note && i.Text == text }) {
+		s.note(reply, now, text)
 	}
 }
+
+// note is tell for a word about one question. Each of them counts.
+func (s *state) note(reply string, now time.Time, text string) {
+	s.Outbox = append(s.Outbox, item{Key: rand.Text(), Text: text, Reply: reply, Note: true, At: now})
+}
+
+// answer puts the parts of an answer into the outbox. The first one names the
+// message that it answers.
+func (s *state) answer(reply string, now time.Time, parts ...string) {
+	for _, part := range parts {
+		s.Outbox = append(s.Outbox, item{Key: rand.Text(), Text: part, Reply: reply, At: now})
+		reply = ""
+	}
+}
+
+func (s *state) asked() []question        { return mailbox.Sent(s.Open, s.Late) }
+func (s *state) find(id string) *question { return mailbox.Find(id, s.Open, s.Late) }
+func (s *state) done(id string)           { mailbox.Settle(id, &s.Open, &s.Late) }
 
 // enqueue puts a message at its place among the others.
 func (s *state) enqueue(m message) {

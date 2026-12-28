@@ -21,7 +21,6 @@ func (b *Bridge) upToDate(now time.Time) bool { return b.current || !now.Before(
 
 // next returns the messages that the bot may get now, in the order of the room, or
 // none. Before that it drops those that the owner took back, and saves that.
-// Nothing calls it yet: the way to Orca is not there.
 func (b *Bridge) next(now time.Time) ([]message, error) {
 	s := &b.state
 	b.rewind(now)
@@ -38,10 +37,13 @@ func (b *Bridge) next(now time.Time) ([]message, error) {
 		}
 	}
 	if now.Sub(last) < quiet && now.Sub(first) < longest {
+		b.at(last.Add(quiet))
+		b.at(first.Add(longest))
 		return nil, nil
 	}
 	hold := func(w waiting) bool { return now.Sub(w.Got) < holdTime }
 	if now.Sub(first) < holdTime && slices.ContainsFunc(s.Waiting, hold) {
+		b.at(first.Add(holdTime))
 		return nil, nil
 	}
 	b.dropBack(now)

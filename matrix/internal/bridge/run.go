@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
+	"github.com/cortexobscura/orca-bridges/core/orca"
+	"github.com/cortexobscura/orca-bridges/core/secret"
 	"github.com/cortexobscura/orca-bridges/matrix/internal/matrix"
 )
 
@@ -24,24 +27,35 @@ const (
 	// refusals. After some of them, the bridge does other work for leaveShare times
 	// as long.
 	leaveShare = 10
+	// lookEach is how often the bridge asks again who is in the room, while it is not
+	// for the owner and the bot alone. An answer can be wrong for a moment.
+	lookEach = 5 * time.Minute
+	// awayAfter is how long the homeserver must be away for the status to say it.
+	awayAfter = time.Minute
 )
+
+func backoff(fails int) time.Duration { return min(retryMin<<min(fails, 16), retryMax) }
 
 // homeserver is the part of matrix.Client that the bridge uses.
 type homeserver interface {
-	Next(ctx context.Context, wait time.Duration, take func(matrix.Batch) error) error
+	Listen(ctx context.Context, wait time.Duration, wake <-chan struct{}, take func(matrix.Batch) error) error
+	Put(ctx context.Context, transaction string, o matrix.Out) (string, error)
 	Read(ctx context.Context, event string) (matrix.Refusal, error)
 	HasKey(ctx context.Context, session string) (bool, error)
 	Alone(ctx context.Context) (bool, error)
 	Leave(ctx context.Context, room string) error
 }
 
-// Bridge takes what the owner writes. One goroutine has all of it, also the
-// homeserver, which can do only one thing at a time.
+// Bridge connects the owner with the bot. One goroutine has all of it, also the
+// homeserver, which can do only one thing at a time. A call to Orca runs in a
+// goroutine of its own, and hands its result back as a function, see start.
 type Bridge struct {
-	folder *Folder
-	home   homeserver
-	log    *slog.Logger
-	state  state
+	folder  *Folder
+	home    homeserver
+	orca    Orca
+	secrets secret.Filter
+	log     *slog.Logger
+	state   state
 	// changed says that the state in memory is newer than the file, and failed is
 	// the first error of a save. Nothing is saved after it.
 	changed bool
@@ -51,35 +65,88 @@ type Bridge struct {
 	// one can stand still while a machine sleeps.
 	now   func() time.Time
 	save  func(state) error
-	pause func(context.Context, time.Duration)
+	pause func(ctx context.Context, d time.Duration, wake <-chan struct{})
 	// drift returns how far the two clocks went apart since the last call.
 	drift func() time.Duration
 
 	// The rest a restart may forget.
 
 	// looked says that the bridge has asked who is in the room since its start.
-	looked bool
-	// missed says that a message of this batch was not taken, because the room was not
-	// for the owner and the bot alone.
-	missed bool
+	looked   bool
+	lookedAt time.Time
 	// current is true after a good sync that is not older than a sleep of the
 	// machine. After syncBy nothing waits for it any more.
 	current bool
 	syncBy  time.Time
-	fails   int
+	// fails counts the syncs in a row with no good end, failing is when that began,
+	// and before homeAfter nothing asks the homeserver.
+	fails     int
+	failing   time.Time
+	homeAfter time.Time
+	// cut says that the last sync was ended for a result of Orca. The next one is not.
+	cut bool
+	// wakeAt is when the bridge has something to do, also with no news. See at.
+	wakeAt  time.Time
 	leaving bool
 	leaveAt time.Time // not before this time, see leaveShare
 	// tried is when a waiting message was asked for, since its key is there.
 	tried map[string]tries
+
+	sendAfter time.Time // the outbox waits until then
+	sendFails int
+	bot       bot
+
+	// pending counts the calls to Orca that run. results has what they gave back, and
+	// wake says that there is something in it.
+	pending int
+	lock    sync.Mutex
+	results []func() error
+	wake    chan struct{}
+}
+
+// start makes outside calls in a goroutine. The loop runs what it returns.
+func (b *Bridge) start(call func() func() error) {
+	b.pending++
+	go func() {
+		result := call()
+		b.lock.Lock()
+		b.results = append(b.results, result)
+		b.lock.Unlock()
+		select {
+		case b.wake <- struct{}{}:
+		default:
+		}
+	}()
+}
+
+// apply runs the results that are there, and says if there was one.
+func (b *Bridge) apply() (news bool, err error) {
+	select {
+	case <-b.wake:
+	default:
+	}
+	b.lock.Lock()
+	list := b.results
+	b.results = nil
+	b.lock.Unlock()
+	for _, result := range list {
+		b.pending--
+		err = errors.Join(err, result())
+	}
+	return len(list) > 0, err
+}
+
+// at makes the wait for news end at this time.
+func (b *Bridge) at(t time.Time) {
+	if t.Before(b.wakeAt) {
+		b.wakeAt = t
+	}
 }
 
 type tries struct{ first, last time.Time }
 
-// Run takes the messages of the owner until ctx ends, and keeps them in state.json.
-// The log gets the names of events and states, but no text, no Matrix ID, no room
-// and no key.
-//
-// There is no command for it yet, because nothing brings the messages to the bot.
+// Run connects the owner with the bot until ctx ends. The log gets the names of
+// events and states, but no text, no Matrix ID, no room and no key.
 func (f *Folder) Run(ctx context.Context, log *slog.Logger) error {
 	unlock, err := f.lock("run")
 	if err != nil {
@@ -93,6 +160,9 @@ func (f *Folder) Run(ctx context.Context, log *slog.Logger) error {
 	saved, _, err := matrix.ReadSaved(f.dir)
 	if err != nil {
 		return err
+	}
+	if what := f.config.missing(); what != "" && !f.deaf {
+		return errors.New(what)
 	}
 	switch {
 	case saved.MasterKey == "":
@@ -116,24 +186,31 @@ func (f *Folder) Run(ctx context.Context, log *slog.Logger) error {
 	if err = c.Use(s.Pairing.Pairing); err != nil {
 		return err
 	}
+	own, err := matrix.Secrets(f.dir)
+	if err != nil {
+		return err
+	}
 	log.Info("kali-matrix runs")
-	return newBridge(f, c, s, log).run(ctx)
+	return newBridge(f, c, orca.New(f.config.OrcaBin), s, log, own...).run(ctx)
 }
 
 var errPair = errors.New("there is no pairing that fits config.json and the keys of the bot: run kali-matrix pair")
 
-func newBridge(f *Folder, home homeserver, s state, log *slog.Logger) *Bridge {
-	return &Bridge{
-		folder: f, home: home, state: s, log: log, save: f.saveState,
+func newBridge(f *Folder, home homeserver, o Orca, s state, log *slog.Logger, secrets ...string) *Bridge {
+	b := &Bridge{
+		folder: f, home: home, orca: o, secrets: secretsOf(secrets...), state: s, log: log, save: f.saveState,
 		now: func() time.Time { return time.Now().Round(0) },
-		pause: func(ctx context.Context, d time.Duration) {
+		pause: func(ctx context.Context, d time.Duration, wake <-chan struct{}) {
 			select {
 			case <-ctx.Done():
+			case <-wake:
 			case <-time.After(d):
 			}
 		},
-		drift: drift(), tried: map[string]tries{}, leaving: len(s.Leave) > 0,
+		drift: drift(), tried: map[string]tries{}, leaving: len(s.Leave) > 0, wake: make(chan struct{}, 1),
 	}
+	b.bot = newBot(b.now())
+	return b
 }
 
 func drift() func() time.Duration {
@@ -160,10 +237,24 @@ func (b *Bridge) commit() error {
 	return b.failed
 }
 
-func (b *Bridge) run(ctx context.Context) error {
+func (b *Bridge) run(ctx context.Context) (err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer func() {
+		cancel()
+		// calls that already started end, and their results are kept.
+		for b.pending > 0 {
+			<-b.wake
+			if _, late := b.apply(); err == nil {
+				err = late
+			}
+		}
+	}()
 	b.syncBy = b.now().Add(upTime)
+	if err = b.begin(); err != nil {
+		return err
+	}
 	for ctx.Err() == nil {
-		if err := b.round(ctx); err != nil {
+		if err = b.round(ctx); err != nil {
 			if ctx.Err() != nil && b.failed == nil {
 				return nil // the end can come in the middle of anything
 			}
@@ -173,16 +264,66 @@ func (b *Bridge) run(ctx context.Context) error {
 	return nil
 }
 
-// round is one sync, and the work that it leaves. An error of it is one that a new
-// start, or the user, must repair.
+// round is what came back from Orca, one sync, and the work that they leave. An
+// error of it is one that a new start, or the user, must repair.
 func (b *Bridge) round(ctx context.Context) error {
-	start, wait, news := b.now(), pollTime, false
-	if !b.current {
-		wait = 0 // what is there already
-	} else if b.leaving {
-		wait = min(wait, max(0, b.leaveAt.Sub(start)))
+	news, err := b.apply()
+	if err != nil {
+		return err
 	}
-	err := b.home.Next(ctx, wait, func(batch matrix.Batch) error {
+	if err = b.listen(ctx, news); err != nil {
+		return err
+	}
+	b.wakeAt = b.now().Add(pollTime)
+	b.rewind(b.now())
+	if b.current {
+		if b.leaving && !b.now().Before(b.leaveAt) {
+			begin := b.now()
+			b.leaving = false
+			b.folder.leaveRooms(ctx, b.home, &b.state, func(string, ...any) {}, b.state.Leave...)
+			b.leaveAt = b.now().Add(leaveShare * max(0, b.now().Sub(begin)))
+			b.changed = true // leaveRooms only says it when it cannot save
+		}
+		if err = b.fatal(b.retry(ctx)); err != nil {
+			return err
+		}
+	}
+	b.expire(b.now())
+	b.settle(b.now())
+	if !b.folder.deaf {
+		b.expireQuestions(b.now())
+		b.lapse(b.now())
+		if err = b.work(ctx); err != nil {
+			return err
+		}
+		if err = b.send(ctx); err != nil {
+			return err
+		}
+	}
+	return b.commit()
+}
+
+// listen waits for news of the homeserver, or until there is something else to do.
+// After a result of Orca it asks and does not wait, so that what goes out next is not
+// older than what the homeserver knows.
+func (b *Bridge) listen(ctx context.Context, result bool) error {
+	start, wait, wake, news := b.now(), pollTime, b.wake, false
+	if left := b.homeAfter.Sub(start); left > 0 {
+		if !result {
+			b.pause(ctx, min(left, max(pollMin, b.wakeAt.Sub(start))), wake)
+		}
+		return nil
+	}
+	if !b.current || result || b.cut {
+		wait, wake = 0, nil // what is there already
+	} else {
+		if b.leaving {
+			wait = min(wait, max(0, b.leaveAt.Sub(start)))
+		}
+		wait = min(wait, max(pollMin, b.wakeAt.Sub(start)))
+	}
+	b.cut = false
+	err := b.home.Listen(ctx, wait, wake, func(batch matrix.Batch) error {
 		news = len(batch.Messages)+len(batch.Refused)+len(batch.Deleted)+len(batch.Invites) > 0 || batch.Room
 		return b.take(ctx, batch)
 	})
@@ -191,38 +332,43 @@ func (b *Bridge) round(ctx context.Context) error {
 		return fatal
 	}
 	woke := b.drift() >= slept
+	if woke {
+		b.bot.wakeUp(b.now())
+		b.sendAfter = time.Time{}
+	}
+	if errors.Is(err, matrix.ErrCut) {
+		b.cut = true
+		if woke {
+			b.current, b.syncBy = false, b.now().Add(upTime)
+		}
+		return nil
+	}
 	if woke || err != nil && b.current {
 		b.current, b.syncBy = false, b.now().Add(upTime)
 	}
+	s := &b.state
 	if err != nil {
-		again := min(retryMin<<min(b.fails, 16), retryMax)
+		if b.fails == 0 {
+			b.failing = start
+		}
+		again := backoff(b.fails)
 		b.fails++
+		b.homeAfter = b.now().Add(again)
 		b.log.Warn("no good sync", "reason", matrix.Why(err), "retry_in", again)
-		b.pause(ctx, again)
+		if s.Away.IsZero() && b.now().Sub(b.failing) >= awayAfter {
+			s.Away, b.changed = b.failing, true
+		}
 		return nil
 	}
 	if b.fails > 0 {
 		b.log.Info("the homeserver answers again")
 	}
+	if !s.Away.IsZero() {
+		s.Away, b.changed = time.Time{}, true
+	}
 	b.fails, b.current = 0, !woke
-	b.rewind(b.now())
-	if b.leaving && !b.now().Before(b.leaveAt) {
-		begin := b.now()
-		b.leaving = false
-		b.folder.leaveRooms(ctx, b.home, &b.state, func(string, ...any) {}, b.state.Leave...)
-		b.leaveAt = b.now().Add(leaveShare * max(0, b.now().Sub(begin)))
-		b.changed = true // leaveRooms only says it when it cannot save
-	}
-	if err = b.fatal(b.retry(ctx)); err != nil {
-		return err
-	}
-	b.expire(b.now())
-	b.settle(b.now())
-	if err = b.commit(); err != nil {
-		return err
-	}
 	if !news && wait > 0 && took >= 0 && took < pollMin {
-		b.pause(ctx, pollMin)
+		b.pause(ctx, pollMin, b.wake)
 	}
 	return nil
 }

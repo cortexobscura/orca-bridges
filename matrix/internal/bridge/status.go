@@ -14,8 +14,8 @@ const askTime = 15 * time.Second
 
 // Status says what is there, with no secret and no Matrix ID. It takes no lock and
 // changes nothing, so it works while another kali-matrix has the folder. ready is
-// false when something of the setup or the pairing is missing or wrong. What only
-// the bridge needs does not count, because there is no bridge yet.
+// false when something of the setup, the pairing or the settings for Orca is missing
+// or wrong.
 func (f *Folder) Status(ctx context.Context, out io.Writer) (ready bool, err error) {
 	say := func(name, format string, args ...any) {
 		if err == nil {
@@ -27,11 +27,10 @@ func (f *Folder) Status(ctx context.Context, out io.Writer) (ready bool, err err
 		ready = false
 		say(name, format, args...)
 	}
-	// there is no bridge yet, so this does not count.
 	if what := f.config.missing(); what != "" {
-		say("orca", "%s. only the bridge will need it, which is not there yet. it does not count for the exit code", what)
+		bad("orca", "%s", what)
 	} else {
-		say("orca", "the settings for the bridge are there. the bridge itself is not there yet")
+		say("orca", "the settings are there")
 	}
 	if h, lockErr := Running(f.dir); lockErr != nil {
 		return false, lockErr
@@ -94,6 +93,7 @@ func (f *Folder) Status(ctx context.Context, out io.Writer) (ready bool, err err
 	if len(s.Leave) > 0 {
 		say("rooms", "%d to leave, from a pairing that is not complete. the next setup or pair does it", len(s.Leave))
 	}
+	s.report(say)
 	if !saved.LoggedIn || err != nil {
 		return false, err
 	}
@@ -145,4 +145,45 @@ func (f *Folder) Status(ctx context.Context, out io.Writer) (ready bool, err err
 		say("room", "encrypted, with the owner and the bot alone")
 	}
 	return ready, err
+}
+
+// report says what waits, and since when something is away. It has no text and no ID.
+func (s *state) report(say func(name, format string, args ...any)) {
+	at := func(t time.Time) string {
+		if t.IsZero() {
+			return "never"
+		}
+		return t.Local().Format("2006-01-02 15:04")
+	}
+	if s.Pairing == nil {
+		return
+	}
+	say("last", "a message of the owner: %s, something sent to the owner: %s", at(s.LastMessage), at(s.LastSent))
+	texts := 0
+	for _, i := range s.Outbox {
+		if !i.React {
+			texts++
+		}
+	}
+	if n := len(s.Queue) + len(s.Waiting); n+texts > 0 {
+		say("waiting", "%d message(s) for the bot, %d text(s) for the owner", n, texts)
+	}
+	if s.Open != nil {
+		say("question", "the bot has one since %s", at(s.Open.Sent))
+	}
+	if len(s.Late) > 0 {
+		say("late", "%d question(s) with no answer yet", len(s.Late))
+	}
+	if s.Outage != nil {
+		say("bot", "it cannot be reached since %s", at(s.Outage.Since))
+	}
+	if s.MailWarned {
+		say("answers", "the bridge cannot read them. see its log")
+	}
+	if !s.Away.IsZero() {
+		say("network", "the bridge has no answer from the homeserver since %s", at(s.Away))
+	}
+	if s.Quiet {
+		say("silence", "the room was not for the owner and the bot alone. nothing goes in or out until that is over")
+	}
 }

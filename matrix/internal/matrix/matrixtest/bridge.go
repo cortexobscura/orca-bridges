@@ -101,7 +101,12 @@ func (e Env) place(ctx context.Context) (_ *place, err error) {
 }
 
 func (x *place) config(homeserver string, bot, owner id.UserID) error {
-	b, err := json.Marshal(obj{"homeserver": homeserver, "bot": bot, "owner": owner})
+	program, err := orcaScript(filepath.Dir(x.dir))
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(obj{"homeserver": homeserver, "bot": bot, "owner": owner,
+		"bot_id": orcaBot, "mailbox_workspace": orcaWorkspace, "orca_bin": program})
 	if err != nil {
 		return err
 	}
@@ -545,7 +550,7 @@ func (x *place) env(command, answer string) []string {
 // commandChild is kali-matrix in a process of its own. The answer is what the
 // person types.
 func commandChild(ctx context.Context, dir, command string, step func(string)) error {
-	f, err := bridge.Open(dir, bridge.Options{Shared: os.Getenv(childShared), Step: step, Word: childWord})
+	f, err := bridge.Open(dir, bridge.Options{Shared: os.Getenv(childShared), Step: step, Word: childWord, Deaf: command == "run"})
 	if err != nil {
 		return err
 	}
@@ -559,7 +564,7 @@ func commandChild(ctx context.Context, dir, command string, step func(string)) e
 	if command == "setup" {
 		return f.Setup(ctx, answer, os.Stdout)
 	}
-	if command == "run" {
+	if command == "run" || command == "loop" { // the first one is deaf
 		return f.Run(ctx, slog.New(slog.NewTextHandler(os.Stdout, nil)))
 	}
 	return f.Pair(ctx, answer, os.Stdout)
@@ -603,7 +608,7 @@ func (x *place) works(ctx context.Context, room id.RoomID) error {
 	if err := x.paired(ctx, room, x.owner.master()); err != nil {
 		return err
 	}
-	if err := x.status(ctx, true, "does not count for the exit code", "the same as at the pairing", "encrypted, with the owner and the bot alone"); err != nil {
+	if err := x.status(ctx, true, "the settings are there", "the same as at the pairing", "encrypted, with the owner and the bot alone"); err != nil {
 		return err
 	}
 	texts, sealed, err := x.owner.reads(ctx, room, x.bot.UserID)

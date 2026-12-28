@@ -21,7 +21,7 @@ import (
 )
 
 // These proofs use the bridge of the real program, from the homeserver to
-// state.json. What comes after it is not there yet.
+// state.json. It is deaf: what comes after that is in loop.go.
 func (e Env) listenProofs() []Proof {
 	list := []Proof{
 		{Name: "9 a text from before the pairing comes back as a new one", Run: func(ctx context.Context) error { return e.beforePairing(ctx, false) }},
@@ -140,9 +140,13 @@ func until(ctx context.Context, is func() (bool, error)) error {
 	return errors.New("it never came")
 }
 
-// listen runs the bridge until stop, which returns its error.
+// listen runs the bridge, with no way out, until stop, which returns its error.
 func (x *place) listen(ctx context.Context, step func(string)) (stop func() error, err error) {
-	f, err := x.open(bridge.Options{Step: step})
+	return x.goes(ctx, bridge.Options{Step: step, Deaf: true})
+}
+
+func (x *place) goes(ctx context.Context, o bridge.Options) (stop func() error, err error) {
+	f, err := x.open(o)
 	if err != nil {
 		return nil, err
 	}
@@ -607,8 +611,8 @@ func (e Env) thirdPerson(ctx context.Context) error {
 		return err
 	}
 	l, err := x.listened()
-	if err != nil || l.told("not for the two of us") != 1 {
-		return fmt.Errorf("the owner heard %d times of the third person: %w", l.told("not for the two of us"), orNil(err))
+	if err != nil || l.told("Somebody else was in this room") != 1 {
+		return fmt.Errorf("the owner heard %d times of the third person: %w", l.told("Somebody else was in this room"), orNil(err))
 	}
 	// the owner has no more power than the bot, so its account leaves by itself.
 	c, err := x.client()

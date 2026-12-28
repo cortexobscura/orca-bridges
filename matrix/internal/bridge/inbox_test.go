@@ -34,7 +34,11 @@ type home struct {
 	leaving func() // the same, for each room that the bot leaves
 }
 
-func (h *home) Next(_ context.Context, wait time.Duration, take func(matrix.Batch) error) error {
+func (h *home) Put(context.Context, string, matrix.Out) (string, error) {
+	return "", errors.New("this test has no way out")
+}
+
+func (h *home) Listen(_ context.Context, wait time.Duration, _ <-chan struct{}, take func(matrix.Batch) error) error {
 	h.waits = append(h.waits, wait)
 	if h.during != nil {
 		h.during()
@@ -88,7 +92,7 @@ const (
 
 func newTestWorld(t *testing.T) *world {
 	t.Helper()
-	f, err := Open(folder(t, `{`+good+`}`), Options{Shared: t.TempDir()})
+	f, err := Open(folder(t, `{`+good+`}`), Options{Shared: t.TempDir(), Deaf: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,9 +116,14 @@ func (w *world) restart() {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	w.Bridge = newBridge(w.folder, w.home, s, slog.New(slog.NewTextHandler(&w.log, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	w.Bridge = newBridge(w.folder, w.home, nil, s, slog.New(slog.NewTextHandler(&w.log, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	w.now = func() time.Time { return w.clock }
-	w.pause = func(_ context.Context, d time.Duration) { w.paused = append(w.paused, d) }
+	w.pause = func(_ context.Context, d time.Duration, _ <-chan struct{}) {
+		w.paused = append(w.paused, d)
+		if w.homeAfter.After(w.clock) {
+			w.pass(d)
+		}
+	}
 	w.drift = func() time.Duration { d := w.asleep; w.asleep = 0; return d }
 	w.syncBy = w.clock.Add(upTime)
 }
@@ -125,6 +134,11 @@ func (w *world) pass(d time.Duration) { w.clock = w.clock.Add(d) }
 func (w *world) gets(b matrix.Batch) {
 	w.t.Helper()
 	w.home.batches = append(w.home.batches, b)
+	for w.homeAfter.After(w.clock) { // this one is the pause
+		if err := w.round(w.t.Context()); err != nil {
+			w.t.Fatal(err)
+		}
+	}
 	if err := w.round(w.t.Context()); err != nil {
 		w.t.Fatal(err)
 	}
@@ -519,7 +533,7 @@ func TestThirdPerson(t *testing.T) {
 	one, two := w.text(2, "while"), w.text(4, "after")
 	w.gets(matrix.Batch{Room: true, Third: true, OnlyUs: true, RoomAt: 3, Messages: []matrix.Message{one, two}})
 	w.wants("the queue, after a batch with the change in it", w.queue(), "after")
-	w.wants("the owner, after a batch with the change in it", w.told(), sayThird, sayVisit)
+	w.wants("the owner, after a batch with the change in it", w.told(), sayThird)
 	if w.state.Quiet {
 		t.Error("the bridge is still quiet")
 	}
@@ -533,6 +547,18 @@ func TestThirdPerson(t *testing.T) {
 	w.gets(matrix.Batch{})
 	w.wants("the queue, with a third person from the start", w.queue())
 	w.wants("the owner, from the start", w.told(), sayThird)
+
+	// an answer can be wrong for a moment, so the bridge asks again.
+	w.home.third = false
+	w.gets(matrix.Batch{})
+	if !w.state.Quiet {
+		t.Error("it asks at once")
+	}
+	w.pass(lookEach)
+	w.gets(matrix.Batch{})
+	if w.state.Quiet {
+		t.Error("it never asks again")
+	}
 }
 
 // The homeserver says who is there now. What a batch has can be from before that.
@@ -550,7 +576,7 @@ func TestThirdPersonInTheMiddle(t *testing.T) {
 	w.wants("the queue, after the join", w.queue(), "before")
 	w.gets(went)
 	w.wants("the queue, after the leave", w.queue(), "before", "after")
-	w.wants("the owner", w.told(), sayThird, sayVisit)
+	w.wants("the owner", w.told(), sayThird)
 
 	// the same with a kill between the two.
 	w = newTestWorld(t)
@@ -566,19 +592,19 @@ func TestThirdPersonInTheMiddle(t *testing.T) {
 	w.gets(texts(w.text(5, "while, or after")))
 	w.gets(texts(w.text(6, "after")))
 	w.wants("the queue, with no leave", w.queue(), "after")
-	w.wants("the owner, with no leave", w.told(), sayThird, sayVisit)
+	w.wants("the owner, with no leave", w.told(), sayThird)
 
 	// the join and the leave, both in one batch.
 	w = newTestWorld(t)
 	w.gets(batch(matrix.Batch{Third: true, OnlyUs: true, RoomAt: 3}, w.text(2, "while"), w.text(4, "after")))
 	w.wants("the queue, after a visit", w.queue(), "after")
-	w.wants("the owner, after a visit", w.told(), sayVisit)
+	w.wants("the owner, after a visit", w.told(), sayThird)
 
 	// and in a gap, with no place.
 	w = newTestWorld(t)
 	w.gets(batch(matrix.Batch{Third: true, OnlyUs: true}, w.text(2, "nobody knows when")))
 	w.wants("the queue, after a visit in a gap", w.queue())
-	w.wants("the owner, after a visit in a gap", w.told(), sayVisit)
+	w.wants("the owner, after a visit in a gap", w.told(), sayThird)
 
 	// a new name of the owner is no third person.
 	w = newTestWorld(t)
@@ -725,15 +751,21 @@ func TestNoHomeserver(t *testing.T) {
 	w.gets(texts(w.text(2, "one")))
 	w.home.err = errors.New("cut: @owner:example.org")
 	w.pass(quiet)
+	var pauses []time.Duration
 	for range 9 {
 		w.gets(matrix.Batch{})
+		pauses = append(pauses, w.homeAfter.Sub(w.clock))
 	}
+	if since := noon.Add(quiet); !w.state.Away.Equal(since) {
+		t.Errorf("the homeserver is away since %v", w.state.Away)
+	}
+	w.syncBy = w.clock.Add(upTime)
 	want := []time.Duration{1, 2, 4, 8, 16, 32, 60, 60, 60}
 	for i := range want {
 		want[i] *= time.Second
 	}
-	if !slices.Equal(w.paused, want) {
-		t.Errorf("the pauses: %v", w.paused)
+	if !slices.Equal(pauses, want) {
+		t.Errorf("the pauses: %v", pauses)
 	}
 	w.wants("the bot, when the bridge does not know the newest", w.bot())
 	w.pass(upTime - time.Second)
@@ -744,6 +776,9 @@ func TestNoHomeserver(t *testing.T) {
 	w.home.batches = []matrix.Batch{{Deleted: []string{"$2"}}}
 	w.gets(matrix.Batch{})
 	w.wants("after a good sync", w.bot())
+	if !w.state.Away.IsZero() {
+		t.Error("the homeserver is still away")
+	}
 	for _, fatal := range []error{matrix.ErrStore, matrix.ErrToken} {
 		w.home.err = fmt.Errorf("x: %w", fatal)
 		if err := w.run(t.Context()); !errors.Is(err, fatal) {
@@ -822,6 +857,8 @@ func TestRunNeedsPairing(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.DiscardHandler)
+	fails(t, "with no bot", f.Run(t.Context(), log), `"bot_id" is not set`)
+	f.config.OrcaBot, f.config.Workspace, f.config.OrcaBin = "x", "/a", "/b"
 	fails(t, "with no setup", f.Run(t.Context(), log), "run kali-matrix setup")
 	p := &pairing{Pairing: matrix.Pairing{Room: "r", Owner: "@owner:example.org", MasterKey: "m", Word: "$w"}, BotKey: "b"}
 	if !f.fits(p, "b") {

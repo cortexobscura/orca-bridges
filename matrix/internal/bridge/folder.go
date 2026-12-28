@@ -27,6 +27,7 @@ type Folder struct {
 	// pairTime is how long a pairing can take.
 	pairTime time.Duration
 	word     string
+	deaf     bool
 }
 
 // Options are for tests. The zero value is right for a user.
@@ -37,6 +38,9 @@ type Options struct {
 	PairTime time.Duration
 	// Word is in the place of the random word that ends a pairing.
 	Word string
+	// Deaf leaves out Orca and all that goes to the owner. What came in stays in the
+	// state then, where a proof can look at it.
+	Deaf bool
 	// Step is called after each save and request, with its name.
 	Step func(string)
 }
@@ -80,7 +84,7 @@ func Open(dir string, o Options) (*Folder, error) {
 	if o.PairTime == 0 {
 		o.PairTime = pairTime
 	}
-	return &Folder{dir: dir, config: c, shared: o.Shared, step: o.Step, pairTime: o.PairTime, word: o.Word}, nil
+	return &Folder{dir: dir, config: c, shared: o.Shared, step: o.Step, pairTime: o.PairTime, word: o.Word, deaf: o.Deaf}, nil
 }
 
 func (f *Folder) options() matrix.Options {

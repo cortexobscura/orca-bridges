@@ -1,6 +1,6 @@
 // Package bridge connects one person on Matrix with one Orca bot. It has the
-// setup, the pairing, the status and the way in: from the homeserver into the
-// state file. The way to Orca is not there yet, and no command runs the loop.
+// setup, the pairing, the status and the bridge itself: from the homeserver into the
+// state file, to Orca, and back.
 package bridge
 
 import (
@@ -25,7 +25,7 @@ type Config struct {
 	// Bot and Owner are Matrix IDs. The bot has an account of its own.
 	Bot   string `json:"bot"`
 	Owner string `json:"owner"`
-	// Only the bridge itself will need the rest, which is as in kali-delta.
+	// Only the bridge itself needs the rest, which is as in kali-delta.
 	OrcaBot   string `json:"bot_id"`
 	Chat      string `json:"chat_id"`
 	Terminal  string `json:"mailbox_terminal"`

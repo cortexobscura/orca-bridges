@@ -453,8 +453,8 @@ func (p *pairer) prove(ctx context.Context, room string) (matrix.Pairing, error)
 // greet writes into the room, so that the owner can compare the key of the bot.
 func (p *pairer) greet(ctx context.Context, got matrix.Pairing) {
 	p.say("\npaired. the bot takes this master key as yours:\n\n  %s\n", got.MasterKey)
-	_, err := p.c.Send(ctx, "paired-"+rand.Text(),
-		"paired. now look at the source of this message: its sender_identity.master_key must be the key that kali-matrix shows in the terminal.")
+	_, err := p.c.Put(ctx, "paired-"+rand.Text(), matrix.Out{Note: true, Text: ownMark +
+		"paired. now look at the source of this message: its sender_identity.master_key must be the key that kali-matrix shows in the terminal."})
 	if err != nil {
 		p.say("the bot could not say so in the room: %v", err)
 		return

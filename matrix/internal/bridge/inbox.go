@@ -38,8 +38,7 @@ const (
 	sayUnread   = "I could not read one or more of your messages. Please send them again. If this happens again, your client may not trust my device, or you have not verified the device that you write from."
 	sayFull     = "I got so many messages that I could not read that I cannot tell old ones from new ones any more. I may leave out what you write from now on. Please pair again, in a new chat. The homeserver, or somebody with your password, may have made them up."
 	sayLost     = "I was away for a long time, and could not read all that you wrote. Please send again what I did not mark with " + received + "."
-	sayThird    = "This room is not for the two of us alone any more: somebody else is in it or was invited, or it is not encrypted. I take no messages and give no answers until that is over. Please send your messages again then."
-	sayVisit    = "Somebody else was in this room, or was invited, or it was not encrypted. That is over, but I did not use what you wrote up to then. Please send it again."
+	sayThird    = "Somebody else was in this room, or was invited, or it was not encrypted. That is over now. I did not use what you wrote in that time. Please send it again."
 	sayUnsigned = "I did not use a message from one of your devices, because you have not verified this device. Please verify it in your client, and then send the message again."
 	sayRemoved  = "I did not use a message from a device that was removed from your account before. If it is yours, log it out and in again, verify it, and then send the message again."
 	sayClosed   = "I did not use a message from a device that was in this room before the pairing, because I cannot tell its old messages from its new ones. Please write from the device that sent the word of the pairing, or pair again in a new chat."
@@ -52,12 +51,12 @@ const (
 // fail and be right the next time comes before the first change of the state.
 func (b *Bridge) take(ctx context.Context, batch matrix.Batch) error {
 	alone := !b.state.Quiet
-	if !b.looked || batch.Room {
+	if again := b.now().Sub(b.lookedAt).Abs() >= lookEach; !b.looked || batch.Room || !alone && again {
 		var err error
 		if alone, err = b.home.Alone(ctx); err != nil {
 			return err
 		}
-		b.looked = true
+		b.looked, b.lookedAt = true, b.now()
 	}
 	if alone && batch.Room && !batch.OnlyUs {
 		// the end of it comes with the next batch, and what the owner writes until then
@@ -66,13 +65,9 @@ func (b *Bridge) take(ctx context.Context, batch matrix.Batch) error {
 	}
 	s, now := &b.state, b.now()
 	was := s.Quiet
-	b.missed = false
 	if s.Quiet == alone {
 		s.Quiet, b.changed = !alone, true
 		b.log.Warn("who is in the room has changed", "only_the_owner", alone)
-		if s.Quiet {
-			s.tell("", now, sayThird)
-		}
 	}
 	if batch.Unreadable > 0 {
 		// one that can be a message of the owner is in Refused too.
@@ -99,10 +94,6 @@ func (b *Bridge) take(ctx context.Context, batch matrix.Batch) error {
 		b.decide(e, s.Order, now)
 	}
 	s.Quiet = !alone
-	if alone && b.missed {
-		s.tell("", now, sayVisit)
-		b.changed = true
-	}
 	for _, event := range batch.Deleted {
 		b.takeBack(event, now)
 	}
@@ -169,7 +160,8 @@ func (b *Bridge) decide(e matrix.Refusal, order int, now time.Time) {
 	case e.Edits != "":
 		b.takeBack(e.Edits, now)
 	case s.Quiet:
-		b.missed = true
+		// nothing goes out before that is over, see send. so the word fits then.
+		s.tell("", now, sayThird)
 		b.log.Info("message ignored", "event", e.Event, "reason", "the room is not for the owner and the bot alone")
 	case e.Reason == matrix.NotText:
 		if e.Content {
@@ -216,7 +208,7 @@ func (b *Bridge) await(e matrix.Refusal, order int, now time.Time) {
 		b.unread(e.Event, now)
 	case !s.isNew(e.Session, e.Index):
 	case s.Quiet:
-		b.missed = true
+		s.tell("", now, sayThird)
 		b.handle(e.Session, e.Index, true, now)
 	case len(s.Waiting) >= maxWaiting:
 		b.handle(e.Session, e.Index, true, now)
@@ -379,6 +371,28 @@ func (b *Bridge) rewind(now time.Time) {
 	}
 	if b.syncBy.Sub(now) > upTime {
 		b.syncBy = now.Add(upTime)
+	}
+	for i := range s.Outbox {
+		back(&s.Outbox[i].At)
+	}
+	if s.Open != nil {
+		back(&s.Open.Sent)
+	}
+	for i := range s.Late {
+		back(&s.Late[i].Sent)
+	}
+	for _, t := range []*time.Time{&b.lookedAt, &b.failing, &b.bot.began, &b.bot.madeAt, &b.bot.mailSince, &b.bot.faultSince} {
+		if t.After(now) {
+			*t = now
+		}
+	}
+	for _, t := range []*time.Time{&b.homeAfter, &b.bot.askAfter, &b.bot.checkAfter} {
+		if t.Sub(now) > retryMax {
+			*t = now
+		}
+	}
+	if b.sendAfter.Sub(now) > matrix.MaxAlone {
+		b.sendAfter = now
 	}
 	if b.leaveAt.Sub(now) > leaveShare*leaveTime {
 		b.leaveAt = now

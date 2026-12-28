@@ -58,6 +58,13 @@ func load(dir string) (r record, err error) {
 // Child runs the child when this process is one. A program that runs the proofs
 // calls it first.
 func Child() {
+	if top := os.Getenv(childOrca); top != "" {
+		if err := runOrca(top, os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	dir := os.Getenv(childDir)
 	if dir == "" {
 		return
