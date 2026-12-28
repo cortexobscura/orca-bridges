@@ -495,7 +495,7 @@ func TestCopyStoreIsOfOneMoment(t *testing.T) {
 	}()
 	good := 0
 	for end := time.Now().Add(time.Second); time.Now().Before(end); {
-		got, err := copyStore(t.Context(), path)
+		got, err := copyStore(t.Context(), path, 3*time.Second)
 		if errors.Is(err, ErrChanging) {
 			continue
 		}
@@ -510,5 +510,17 @@ func TestCopyStoreIsOfOneMoment(t *testing.T) {
 	close(stop)
 	if err := <-ended; err != nil || good == 0 {
 		t.Fatalf("%d copies, and the writer says %v", good, err)
+	}
+}
+
+// TestCopyStoreOnASlowComputer has no time at all. A store that nobody writes to is
+// copied also then, and nobody is said to write to it.
+func TestCopyStoreOnASlowComputer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), cryptoFile)
+	if err := os.WriteFile(path, []byte("a store"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := copyStore(t.Context(), path, 0); err != nil || string(got[cryptoFile]) != "a store" {
+		t.Errorf("%q, %v", got[cryptoFile], err)
 	}
 }

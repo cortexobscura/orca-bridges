@@ -51,7 +51,7 @@ func ReadKeys(ctx context.Context, dir string) (*Keys, error) {
 	if !found || l.Token == "" {
 		return nil, ErrNoLogin
 	}
-	files, err := copyStore(ctx, filepath.Join(dir, cryptoFile))
+	files, err := copyStore(ctx, filepath.Join(dir, cryptoFile), 3*time.Second)
 	if errors.Is(err, fs.ErrNotExist) || err == nil && len(files[cryptoFile]) == 0 {
 		return nil, ErrLostStore
 	}
@@ -145,9 +145,12 @@ func decodeSeeds(text string) (*crypto.CrossSigningKeysCache, error) {
 // They are when both files stay the same over two rounds: the -wal was then read
 // while the database did not change. Half of a write at the end of the -wal, and
 // half of such a move, is what sqlite also finds after a kill.
-func copyStore(ctx context.Context, path string) (memory, error) {
+//
+// It gives up when no two rounds were the same within that time. Two rounds are made
+// in any case: a computer that is slow to read is not another process that writes.
+func copyStore(ctx context.Context, path string, within time.Duration) (memory, error) {
 	var last memory
-	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); {
+	for round, end := 0, time.Now().Add(within); round < 2 || time.Now().Before(end); round++ {
 		now := memory{}
 		for _, name := range []string{path, path + "-wal"} {
 			b, err := os.ReadFile(name) // #nosec G304 -- the folder of the bot is operator configuration
