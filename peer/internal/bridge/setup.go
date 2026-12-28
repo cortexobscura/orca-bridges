@@ -22,7 +22,12 @@ var hostName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]
 
 // Setup downloads core, makes the account of the bot, and then lets the owner write to it,
 // so that the bot knows the key of the owner. What is there already stays.
-func (f *Folder) Setup(ctx context.Context, t Terminal, relay, name string) error {
+func (f *Folder) Setup(ctx context.Context, t Terminal, relay, name string) (err error) {
+	defer func() {
+		if err != nil && ctx.Err() != nil {
+			err = fmt.Errorf("setup was stopped. run orca-peer setup to go on: %w", err)
+		}
+	}()
 	unlock, err := f.lock()
 	if err != nil {
 		return err
@@ -39,6 +44,13 @@ func (f *Folder) Setup(ctx context.Context, t Terminal, relay, name string) erro
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
+	}
+	path, err := deltachat.Path(f.coreDir())
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); err != nil {
+		f.say("downloading the core of delta chat, %s", deltachat.Version())
 	}
 	if _, err := f.fetch(ctx, f.coreDir()); err != nil {
 		return err

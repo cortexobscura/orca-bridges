@@ -524,6 +524,30 @@ func TestNobodySendsTheCode(t *testing.T) {
 	})
 }
 
+// TestSetupStopped: setup says that it downloads, and after a ctrl-c how to go on. The
+// invite is closed then, and the account stays.
+func TestSetupStopped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		ctx, stop := context.WithCancel(t.Context())
+		terminal := &showTo{w.a, func(string, string) { stop() }}
+		err := w.a.f.Setup(ctx, terminal, "relay.example.org", "x")
+		if err == nil || !strings.Contains(err.Error(), "run orca-peer setup to go on") {
+			t.Errorf("%v", err)
+		}
+		if w.a.bot.Open(0) {
+			t.Error("the invite is open")
+		}
+		if out := w.a.out.String(); !strings.HasPrefix(out, "downloading the core of delta chat, v") {
+			t.Errorf("it does not say what it does: %q", out)
+		}
+		w.a.setup()
+		if n := slices.Index(w.a.bot.Calls, "AddTransport"); n < 0 || slices.Contains(w.a.bot.Calls[n+1:], "AddTransport") {
+			t.Error("the account was not made one time")
+		}
+	})
+}
+
 // repeats is a core that repeats a link in its error, like the real one can.
 type repeats struct{ Core }
 
