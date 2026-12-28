@@ -28,6 +28,7 @@ import (
 const programEnv = "KALI_MATRIX_TEST_PROGRAM"
 
 func TestMain(m *testing.M) {
+	matrixtest.Child()
 	if os.Getenv(programEnv) != "" {
 		main()
 		os.Exit(0)

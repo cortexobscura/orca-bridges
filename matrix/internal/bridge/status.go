@@ -35,7 +35,7 @@ func (f *Folder) Status(ctx context.Context, out io.Writer) (ready bool, err err
 	}
 	if h, lockErr := Running(f.dir); lockErr != nil {
 		return false, lockErr
-	} else if h.Held {
+	} else if h.Held && !h.Runs() { // the service tells of the bridge itself
 		say("now", "%v", h)
 	}
 	saved, found, loginErr := matrix.ReadSaved(f.dir)

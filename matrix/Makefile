@@ -1,4 +1,4 @@
-.PHONY: check build test lint gosec vuln live
+.PHONY: check build test lint gosec vuln live service
 
 check: build test lint gosec vuln
 
@@ -33,3 +33,8 @@ vuln:
 # the same proofs against tuwunel. it needs docker, and removes its container.
 live:
 	CGO_ENABLED=0 go run ./cmd/matrix-probe live
+
+# the service with the real launchd or systemd of this user. it adds a service with a
+# name of its own for about a minute, and removes it. it touches no other one.
+service:
+	KALI_MATRIX_REAL_SERVICE=1 go test -count=1 -timeout 4m -v -run TestRealService ./cmd/kali-matrix

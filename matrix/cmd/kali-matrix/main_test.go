@@ -28,7 +28,9 @@ func TestRun(t *testing.T) {
 		}
 	}
 	run("usage:")
-	run("usage:", "service") // milestone 6
+	run("usage:", "service") // with no log
+	run("usage:", "restarts")
+	run("usage:", "stop", "now")
 	run("usage:", "setup", "hunter2")
 	run("usage:", "setup", "-password", "hunter2")
 	run("usage:", "pair", "-password-file", "x")
