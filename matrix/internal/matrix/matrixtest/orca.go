@@ -59,7 +59,7 @@ func orcaScript(top string) (string, error) {
 
 // orca changes or reads what the program knows.
 func orca(top string, use func(*orcaState)) error {
-	lock, err := os.OpenFile(filepath.Join(top, "orca.lock"), os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- a file of the proof
+	lock, err := os.OpenFile(filepath.Join(top, "orca.lock"), os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 G703 -- a file of the proof
 	if err != nil {
 		return err
 	}
