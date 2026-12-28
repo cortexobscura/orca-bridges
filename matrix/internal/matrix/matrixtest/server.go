@@ -122,6 +122,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusUnauthorized, obj{"session": "one", "flows": []obj{{"stages": []string{"m.login.password"}}}})
 		return
 	}
+	if out == tooLarge {
+		fail(w, http.StatusRequestEntityTooLarge, "M_TOO_LARGE")
+		return
+	}
 	if out == nil {
 		fail(w, http.StatusForbidden, "M_FORBIDDEN")
 		return
@@ -155,7 +159,7 @@ func (s *server) enter(how string, body obj) any {
 	} else if how == "register" || u == nil || u.password != str(body, "password") {
 		return nil
 	}
-	token, id := s.id("token"), str(body, "device_id")
+	token, id := s.id("a-long-token"), str(body, "device_id")
 	if id == "" {
 		id = s.id("DEVICE")
 	}
@@ -203,6 +207,12 @@ func (s *server) deviceCall(d *device, r *http.Request, p []string, body obj) an
 
 // askPassword is the answer to a call that needs the password.
 const askPassword = "password"
+
+const (
+	// maxEvent is the limit of a homeserver, less what it adds to an event.
+	maxEvent = 65_000
+	tooLarge = "too large"
+)
 
 func (s *server) keyCall(d *device, call string, body obj) any {
 	u := s.users[d.user]
@@ -382,6 +392,9 @@ func (s *server) roomCall(d *device, req *http.Request, r *room, p []string, bod
 		}
 		return obj{"event_id": s.add(r, d.user, "m.room.redaction", nil, obj{"redacts": p[3]})}
 	case "send":
+		if b, err := json.Marshal(body); err != nil || len(b) > maxEvent {
+			return tooLarge
+		}
 		transaction := d.id + "|" + p[4]
 		if s.sent[transaction] == "" {
 			s.sent[transaction] = s.add(r, d.user, p[3], nil, body)
