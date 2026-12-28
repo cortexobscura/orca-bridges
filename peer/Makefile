@@ -37,6 +37,6 @@ claude:
 	ORCA_PEER_CLAUDE="$$(command -v claude)" go test -count=1 -v -run TestNothingPrivate ./internal/model
 
 # the built program with real accounts over their relay, on macos. ORCA_PEER_LIVE is a
-# folder outside of a repository, see cmd/orca-peer/live_test.go. it needs four minutes.
+# folder outside of a repository, see cmd/orca-peer/live_test.go. it needs about six minutes.
 live:
-	go test -tags live -count=1 -v -timeout 8m -run '^TestLive' ./cmd/orca-peer
+	go test -tags live -count=1 -v -timeout 15m -run '^TestLive' ./cmd/orca-peer

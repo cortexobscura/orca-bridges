@@ -26,10 +26,11 @@ import (
 // These tests use real accounts over their relay, and the built program with only its own
 // commands. ORCA_PEER_LIVE is a folder with a/ and b/, the data folders of the two
 // programs, and person-a/, person-b/ and guest/, the accounts folders of three people. It
-// has private keys, so it must be outside of a repository. TestLivePair comes first.
+// has private keys, so it must be outside of a repository. TestLivePaste
+// and TestLivePair come first.
 //
-// All four send 7 own orders of a. The limit is 10 a day, also after a new pairing, so for a
-// second run on the same day, move both state.json away before TestLivePair.
+// All of them send 9 own orders of a. The limit is 10 a day, also after a new pairing, so for a
+// second run on the same day, move both state.json away before the first test.
 //
 // A person here is a second core and no app. They run on macos, because of script.
 
@@ -262,6 +263,15 @@ func (p *program) write(line string) {
 	p.l.check(err)
 }
 
+// confirm writes the end of the code, as the other owner reads it out.
+func (p *program) confirm(code string) {
+	p.l.t.Helper()
+	p.find("when it is not, write no: ")
+	p.write(code[len(code)-5:])
+	p.find("paired. next")
+	p.end()
+}
+
 // kill is a SIGKILL to the program itself.
 func (p *program) kill() {
 	raw, err := os.ReadFile(p.pidFile)
@@ -323,6 +333,50 @@ const (
 	codeLine  = `(\d{5}(?: \d{5}){5})`
 )
 
+// begin forgets the pairing that is there, and begins a new one.
+func (l *live) begin(name string, args ...string) *program {
+	l.t.Helper()
+	p := l.start(name, append([]string{"pair", "-new"}, args...)...)
+	if strings.HasPrefix(p.find(`(this forgets the peer|connecting to the relay)`), "this") {
+		p.write("yes")
+	}
+	return p
+}
+
+// TestLivePaste: the owner copies a whole message with the link in it, and the lines under
+// the link confirm nothing. A yes after the code does not either.
+func TestLivePaste(t *testing.T) {
+	l := openLive(t)
+	people := []*person{l.person("person-a"), l.person("person-b")}
+	a := l.begin("a")
+	link := a.find(groupLink)
+	b := l.begin("b", "-join")
+	b.find("paste the invite link")
+	b.write(link + "\nyes\nyes\nyes\n\nyes")
+	code := b.find(codeLine)
+	b.find("when it is not, write no: ")
+	time.Sleep(5 * time.Second)
+	if strings.Contains(b.text(), "paired. next") || strings.Contains(b.text(), "nothing was changed") {
+		t.Fatal("a line under the link was an answer to the question about the code")
+	}
+	b.write("yes")
+	b.find("not the end of the code")
+	b.end()
+	if out, err := l.call("b", "ask", "release-notes", "cli/cli"); err == nil || !strings.Contains(out, "not paired") {
+		t.Errorf("a yes was enough: %v, %s", err, out)
+	}
+	b = l.start("b", "pair", "-join")
+	if a.find(codeLine) != code || b.find(codeLine) != code {
+		t.Fatal("the codes are not the same")
+	}
+	b.confirm(code)
+	a.confirm(code)
+	for _, p := range people {
+		p.findGroup(l.shared.Group[p.name])
+	}
+	l.save()
+}
+
 // TestLivePair pairs two bots with the commands of the README, with four kills on the way.
 func TestLivePair(t *testing.T) {
 	l := openLive(t)
@@ -347,21 +401,14 @@ func TestLivePair(t *testing.T) {
 	}
 	step("both bots know their owner")
 
-	begun := func(name string, args ...string) *program {
-		p := l.start(name, append([]string{"pair", "-new"}, args...)...)
-		if strings.HasPrefix(p.find(`(this forgets the peer|connecting to the relay)`), "this") {
-			p.write("yes")
-		}
-		return p
-	}
-	a := begun("a")
+	a := l.begin("a")
 	first := a.find(groupLink)
 	a.kill()
 	step("a was killed while it showed the link")
 	a = l.start("a", "pair")
 	link := a.find(groupLink)
 
-	b := begun("b", "-join")
+	b := l.begin("b", "-join")
 	b.find("paste the invite link")
 	b.write(link)
 	b.find("paste the invite link[^\n]*https") // the echo
@@ -391,13 +438,9 @@ func TestLivePair(t *testing.T) {
 			t.Errorf("ask before the yes: %v, %s", err, out)
 		}
 	}
-	a.write("yes")
-	b.write("yes")
-	a.find("paired. next")
-	b.find("paired. next")
-	a.end()
-	b.end()
-	step("both said yes")
+	a.confirm(one)
+	b.confirm(one)
+	step("both confirmed it")
 	for _, p := range people {
 		p.findGroup(l.shared.Group[p.name])
 	}
@@ -582,9 +625,7 @@ func TestLiveBlock(t *testing.T) {
 	if out, _ := l.call("a", "status"); !strings.Contains(out, code) {
 		t.Error("a has another code")
 	}
-	b.write("yes")
-	b.find("paired. next")
-	b.end()
+	b.confirm(code)
 	b = l.start("b", "run")
 	b.find("msg=connected")
 	one, two := l.ask("a"), l.ask("b")
@@ -593,6 +634,73 @@ func TestLiveBlock(t *testing.T) {
 	if during() {
 		t.Error("an order from the time of the block was done")
 	}
+	a.kill()
+	b.kill()
+}
+
+// TestLiveLong: a message of 17 MB, which core takes and the client refuses, is one stop
+// for each bot while they run. After a block it does not close the way back.
+func TestLiveLong(t *testing.T) {
+	l := openLive(t)
+	p := l.person("person-a")
+	long := func() {
+		_, err := p.Send(t.Context(), p.account, l.shared.Group[p.name], strings.Repeat("a", 17<<20), 0)
+		l.check(err)
+	}
+	count := func(text string) map[string]int {
+		return map[string]int{"a": l.logged("a", text), "b": l.logged("b", text)}
+	}
+	stops, again := count("msg=stopped"), count("begins again")
+	a, b := l.workers()
+	l.until("a good status", func() bool { _, err := l.call("b", "status"); return err == nil })
+	long()
+	l.until("both to stop", func() bool {
+		now := count("msg=stopped")
+		return now["a"] > stops["a"] && now["b"] > stops["b"]
+	})
+	if out, err := l.call("b", "status"); err == nil || !strings.Contains(out, "cannot be loaded") {
+		t.Errorf("status in the stop: %v, %s", err, out)
+	}
+	l.allow(stops)
+	one, two := l.ask("a"), l.ask("b")
+	l.until("an answer for a", one)
+	l.until("an answer for b", two)
+	for name, n := range count("msg=stopped") {
+		if n != stops[name]+1 || count("begins again")[name] != again[name] {
+			t.Errorf("%s: %d stops, and %d new starts", name, n-stops[name], count("begins again")[name]-again[name])
+		}
+	}
+
+	if out, err := l.call("b", "block"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	b.end()
+	stops = count("msg=stopped")
+	long()
+	l.until("a to stop", func() bool { return l.logged("a", "msg=stopped") > stops["a"] })
+	begin := time.Now()
+	b = l.start("b", "pair")
+	b.confirm(b.find(codeLine))
+	t.Logf("the way back took %s", time.Since(begin).Round(time.Second))
+	b = l.start("b", "run")
+	b.find("msg=connected")
+	time.Sleep(5 * time.Second)
+	for name, n := range count("msg=stopped") {
+		if n == stops[name] {
+			continue // b had it before the owner confirmed
+		}
+		out, _ := l.call(name, "status")
+		stop := regexp.MustCompile(`orca-peer allow (\S+)`).FindStringSubmatch(out)
+		if stop == nil {
+			t.Fatalf("no stop in the status of %s: %s", name, out)
+		}
+		if out, err := l.call(name, "allow", stop[1]); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	one, two = l.ask("a"), l.ask("b")
+	l.until("an answer for a", one)
+	l.until("an answer for b", two)
 	a.kill()
 	b.kill()
 }
