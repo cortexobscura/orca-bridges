@@ -6,7 +6,7 @@ bridges between chat networks and an [orca](https://github.com/stablyai/orca) bo
 |---|---|---|
 | [kallisti/](kallisti/README.md) | kallisti: one channel, with roles for its users | works |
 | [deltachat/](deltachat/README.md) | delta chat: one person, in an encrypted private chat | works, new |
-| [matrix/](matrix/README.md) | matrix: one person, in an encrypted room | new: it works in tests with real encryption and real kills, nobody has used it yet, and it has no service |
+| [matrix/](matrix/README.md) | matrix: one person, in an encrypted room | new: it works in tests with real encryption and real kills. one real question got its answer, and no more than that was seen with a real client |
 | [imessage/](imessage/README.md) | imessage: one person, through messages on a mac | started: a probe for the test by hand, no bridge yet |
 | | xmpp | planned |
 
@@ -14,7 +14,7 @@ each bridge is a program of its own, with its own setup guide, configuration and
 
 the repository is one go module. only the matrix part has dependencies, everything else uses the standard library alone. [core/](core) has the code that the bridges share: the orca client, the work with launchd and systemd, the log file of a service, the state file and its lock, the filter for secrets, the strict reader of json files, the look at the mailbox terminal and the chat of the bot, the record of the questions that were sent, and the forms of the texts to and from the bot.
 
-**next:** the matrix bridge. the full loop is there, and its service and first use come next. the gates, the delivery, the pairing and the instructions stay in each bridge, because they depend on its network and its users.
+**next:** the matrix bridge. the full loop and its service are there, and its first use comes next: the list in [matrix/docs/interop.md](matrix/docs/interop.md), and a week of work. the gates, the delivery, the pairing and the instructions stay in each bridge, because they depend on its network and its users.
 
 **the record of a sent question** moved from kallisti and delta chat to `core/mailbox/question.go`: what orca knows about a question, the search for one that is open or late, and the limits for a late answer. the names in the state file did not change, so a new version reads the file of the one before, and the one before reads the file of a new one. these stay in the bridges: the second try of kallisti, its setting for the wait, which late question goes first when there are too many, and all texts.
 

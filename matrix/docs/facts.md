@@ -20,7 +20,7 @@ A person also did the test with a real client, Sable v2 on Tuwunel 2.1.1, on 202
 
 ## The six proofs
 
-For these six, each kill was done 10 times: 167 runs, 0 failed. The last run of all proofs on Tuwunel, with one or more runs of each kill, was on 2026-12-28: 177 proofs, 0 failed.
+For these six, each kill was done 10 times: 167 runs, 0 failed. The last run of all proofs on Tuwunel, with one or more runs of each kill, was on 2026-12-28: 190 proofs, 0 failed.
 
 | # | What | Result |
 |---|---|---|
@@ -292,6 +292,19 @@ The proofs with 10 at the front run all of the bridge, with a fake Orca that is 
 | Nothing can go out for a day | What waits is dropped after that, and the owner is told when the bridge can write again. | Checked |
 | Orca hangs | Each call has a limit. The bridge takes messages meanwhile, and a stop ends the call. A send is the exception: a stop waits for it for up to a minute. | Checked, "10 orca hangs" |
 
+## The service
+
+`make service` runs the real program with the real launchd or systemd of the user, under a name of its own, with the small homeserver and the fake Orca. CI does that for both. The proofs with 11 end the bridge with `SIGTERM`, as both service managers do, in the small homeserver and on Tuwunel.
+
+| Question | Answer | Status |
+|---|---|---|
+| A stop or a restart in the middle of a question | Nothing is lost and nothing comes two times. A send to Orca that has begun ends first, and its ID is saved. So after a stop in order, the bridge always knows if the bot has the question, which it does not after a kill. | Checked at the 10 moments of the table below, "11 the bridge stopped ..." |
+| The answer comes while no bridge runs | The next start reads it. What the owner wrote meanwhile goes to the bot after that. | Checked, "11 the bridge restarted while the bot works, and the answer comes between", and with launchd and systemd |
+| A stop when the homeserver has an answer, and has not said so yet | The answer stays in the outbox, and the next start sends it with the same transaction ID. | Checked, "11 the bridge stopped while the homeserver takes an answer" |
+| The homeserver is off at login | The bridge stays on and tries again, with at most a minute between two tries. | Checked, "11 the homeserver is off at the start", and with launchd and systemd |
+| When does the service stay off | When only the owner can repair it: no setup, no pairing, a lost key store, a login that the homeserver has ended, a copy of the folder that runs. After all other errors it starts again 30 seconds later. | Checked, `TestServiceEnds` |
+| How soon does launchd start a bridge again | Not before 30 seconds after its last start, also when it is asked with `kickstart`: that call then waits. So `start` takes a service whose bridge has ended out of launchd and puts it in again, which starts it at once. | Checked with launchd |
+
 ## Each rule and its proof
 
 A name with a number is a proof in `matrixtest`, on Tuwunel with real encryption. A name with `Test` is a test with a homeserver or an Orca of the test.
@@ -358,10 +371,11 @@ The proofs with 5 and 9 kill at 10 and 8 smaller steps of the way in, such as be
 
 ## Not tested
 
-- More than the steps of [hand-test.md](hand-test.md) with a real client. All owners in the proofs are the same library as the bot. A fault that both sides share would not show there. The test by hand was with `matrix-probe`; `kali-matrix` itself was not used with a real client yet.
+- More than the steps of [hand-test.md](hand-test.md) with a real client. All owners in the proofs are the same library as the bot. A fault that both sides share would not show there. That test was with `matrix-probe`. `kali-matrix` itself was used one time, on 2026-12-28, in Sable v2 with a real homeserver and a real Orca bot: the setup, the pairing, one question and one answer worked. The list for the rest is [interop.md](interop.md), and it has no results yet.
 - A server with federation, a proxy with TLS, or real delays.
 - Loss of power. A `kill -9` does not lose what the system has not yet written to the disk. The database syncs at each commit.
 - What a real client does after a room upgrade: if it still lets the owner write in the old room, and if it invites the bot into the newer one.
-- A real Orca bot, and how Sable shows a reply, a reaction and a notice of the bot.
+- A real Orca bot with more than one question, and how Sable shows a reply, a reaction and a notice of the bot.
+- The service with a real login at macOS. That launchd starts it when the file is loaded is checked, and launchd does this at each login. With systemd, a new start of the systemd of the user was checked one time by hand. A shutdown of the computer was not tried.
 - A disk that is really full or broken. The proofs make them up.
 - Whether goolm is right in itself. We know of no audit.

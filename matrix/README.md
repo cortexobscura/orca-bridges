@@ -1,6 +1,6 @@
 # matrix
 
-a bridge between one person on matrix and an orca bot, in encrypted rooms. you write to the bot, it gets your message in orca, and its answer comes back as a reply. **it is new:** all of it was tested with made up accounts and a fake orca, and nobody has used it with a real bot yet. it does not run as a service yet. [the first real question](docs/first-question.md) is a list of all steps, and says which ones change the account of the bot.
+a bridge between one person on matrix and an orca bot, in encrypted rooms. you write to the bot, it gets your message in orca, and its answer comes back as a reply. **it is new:** on 2026-12-28 one real owner paired it in sable v2, and one real question got one answer from a real bot. no more than that was seen with a real client. all the rest was tested with made up accounts and a fake orca. it works in a terminal and as a service that starts at login, and nobody has used the service with a real bot yet. [the first real question](docs/first-question.md) is a list of all steps, and says which ones change the account of the bot.
 
 ## what you need
 
@@ -94,7 +94,7 @@ at the end the program prints the master key that it took as yours.
 bin/kali-matrix run
 ```
 
-it works until ctrl-c, and writes its log to the terminal. the log has no text, no matrix id, no room and no key.
+it works until ctrl-c, and writes its log to the terminal. the log has no text, no matrix id, no room and no key. to run it without a terminal, see [start at login](#start-at-login).
 
 - **you write a text.** the bot reacts with 👀 when it has it safe on the disk. after 6 seconds with nothing new from you, all that waits goes to the bot as one question.
 - **you edit or delete a message** before the bot has it: the bridge leaves it out, with what you wrote within seconds of it, and tells you. after that it changes nothing.
@@ -131,7 +131,7 @@ the bridge can end at any moment, also in the middle of a send.
 
 ### what is not tested
 
-a real bot and a real orca, kali-matrix with a real client, how a client shows its answers, federation, a loss of power, weeks of work without a stop, and two computers with the same folder. all of it is in [docs/facts.md](docs/facts.md#not-tested).
+with a real client, a real bot and a real orca: all but the pairing, one question and its answer. also federation, a loss of power, weeks of work without a stop, and two computers with the same folder. all of it is in [docs/facts.md](docs/facts.md#not-tested), and [docs/interop.md](docs/interop.md) is the list to do by hand.
 
 ## status
 
@@ -139,20 +139,23 @@ a real bot and a real orca, kali-matrix with a real client, how a client shows i
 bin/kali-matrix status
 ```
 
-it says what is there. it checks that `crypto.db` is whole and has the keys of this login, and asks the homeserver if it still takes the login, if your key is the same, if you have a signed device and who is in the room. it changes nothing, and works while another kali-matrix runs. it shows no secret, no matrix id and no text.
+it says what is there, if a bridge runs and who started it, and if the [service](#start-at-login) is there and on. then it shows the last lines of the log of the service. it checks that `crypto.db` is whole and has the keys of this login, and asks the homeserver if it still takes the login, if your key is the same, if you have a signed device and who is in the room. it changes nothing, and works while another kali-matrix runs. it shows no secret, no matrix id and no text.
 
 it also says what waits, since when a question is open, and since when orca or the homeserver cannot be reached.
 
 | line | what it tells you |
 | --- | --- |
-| `now` | which kali-matrix works in this folder. with no such line, none runs |
+| `now` | a `setup` or a `pair` that works in this folder at the moment |
 | `login`, `keys`, `bot key` | the login of the bot and its keys. each of these can ask for `setup` |
 | `owner`, `owner key` | the pairing, and if the homeserver still shows your key. **CHANGED** means that you or somebody else made a new identity |
 | `room` | if the room is encrypted and has you and the bot alone |
 | `waiting`, `question`, `late` | what is on its way in both directions |
 | `bot`, `answers`, `network`, `silence` | something is away or in the way now. with none of these lines, all is well |
+| `bridge` | if a bridge runs, as which process, and if the service started it |
+| `service` | if the service is installed, and if it is on |
+| `log` | the log of the service, or why it cannot be written |
 
-the exit code is 0 when the setup, the pairing and the settings for orca are complete and right, and 1 when something of them is missing or wrong.
+the exit code is 0 when the setup, the pairing and the settings for orca are complete and right **and a bridge runs**, as in the other bridges. it is 1 when something is missing or wrong, when the homeserver gives no answer, or when no bridge runs.
 
 **the log** has one line for each step of a message. `message` is the id of the event, and `question` the id in orca:
 
@@ -168,10 +171,84 @@ the exit code is 0 when the setup, the pairing and the settings for orca are com
 
 when it says that there were too many messages that nobody could read, somebody made them up: your homeserver, or a person with your password. change the password, look at your devices, and pair again.
 
+## start at login
+
+the service runs as you, with launchd on macos and with systemd on linux. it starts when you log in, and again 30 seconds after a crash.
+
+1. do the [setup](#setup) and [pair](#pair), and see one answer of your bot with [run](#run).
+2. **stop the bridge in the terminal with ctrl-c.** `install` refuses while it runs.
+3. build the program at a path that stays, because the service keeps this path:
+
+   ```sh
+   mkdir -p ~/.local/bin
+   go build -trimpath -o ~/.local/bin/kali-matrix ./cmd/kali-matrix
+   ```
+
+4. install the service and look at it:
+
+   ```sh
+   ~/.local/bin/kali-matrix install
+   ~/.local/bin/kali-matrix status
+   ```
+
+   macos says that a new item can run in the background. leave it on in system settings, general, login items.
+
+| command | what it does |
+| --- | --- |
+| `install` | writes the service file and starts the bridge, now and at each login |
+| `stop` | stops the bridge, also one in a terminal. the service starts again at the next login |
+| `start` | starts the service again after a stop |
+| `restart` | stops the service and starts it again. when it could not start, for example after a wrong edit of `config.json`, it says so and the running bridge goes on |
+| `uninstall` | ends the service. the data folder and the log stay |
+| `plist` | prints the file for launchd or systemd and changes nothing |
+
+- **a stop or a restart in the middle of a question loses nothing.** a stop waits for a question that is on its way to orca, for a minute at most. an answer that comes while no bridge runs is there after the start, and what you write in that time too.
+- **with no homeserver at login,** the bridge stays on and tries again, at least once a minute.
+- **after a change in `config.json`:** `restart`.
+- **when something needs you**, such as a new pairing or a new login, the service stays off. `status` shows the reason. repair it, then `start`. a wrong mode or an error in `config.json` only needs the repair: the service tries again each 30 seconds.
+- `setup` and `pair` need the folder for themselves. `stop` first, and `start` after them.
+- **the log** is `~/Library/Logs/kali-matrix/kali-matrix.log`, on linux `~/.local/state/kali-matrix/kali-matrix.log`. at 1 mib it moves to `.log.1`, and three old files stay. the report of a program crash goes to `.log.crash`.
+- **linux:** set `orca_bin` in `config.json`, because the service can have another `PATH` than your terminal. the service ends when you log out. without systemd, let the service manager of the host start `kali-matrix run`.
+- each data folder has a service of its own. for another folder, use `-dir` on each command. its log has a number in the name.
+
+when you start a bridge in a terminal and the service comes on later, the service waits and takes over within 30 seconds after yours ends.
+
+## a new version, and the way back
+
+1. `kali-matrix stop`.
+2. get the new version, and build it to the same path.
+3. `kali-matrix start`, and then `status`. the login and the pairing stay.
+
+**the way back** is the same with the old version, on the present folder. **do not put an old copy of the folder in its place**, see [below](#when-something-is-lost). two things can be in the way:
+
+- a version from before the service does not know the command that the service calls. do `uninstall` before you go back to one, and use `run`.
+- a new version can change `crypto.db` or `state.json` in a way that an old one cannot read. then the old one stops with an error about that file and changes nothing. go forward again, or begin anew with the old one: delete `login.json`, `state.json` and `crypto.db` with its `-wal` and `-shm`, then `setup` and `pair`. what waited is lost, and the bot has a new master key. log its old device out in a client.
+
+## move to another computer
+
+**two computers with one folder break the encryption, and nothing stops them.** so the old one ends first.
+
+1. on the new computer, install orca with your bot, and build kali-matrix of the same version or a newer one.
+2. on the old one, wait until `kali-matrix status` has no line `waiting`, `question` or `late`.
+3. on the old one: `kali-matrix uninstall`. `status` must say that no bridge runs. then rename the folder, so that it cannot start by mistake:
+
+   ```sh
+   mv ~/.config/kali-matrix ~/.config/kali-matrix.moved
+   ```
+
+4. copy this whole folder over an encrypted way to `~/.config/kali-matrix` on the new computer, with its modes, for example with `scp -rp`. it must have mode 700, and its files 600.
+5. there, change `mailbox_workspace`, and `bot_id` and `orca_bin` if they are different. set `chat_id` to `new`, and remove `mailbox_terminal`.
+6. `kali-matrix install`, then `status`. you do no setup and no pairing.
+7. write one message. exactly one answer must come. then delete the folder on the old computer, and never start it again.
+
 ## when something is lost
+
+`stop` the service first, and `start` it when you are done. the service can be off already, because it ends when it needs you.
 
 | what | what to do |
 | --- | --- |
+| your key: you have no verified device any more, and no recovery key | reset your identity in your client, which makes a new key. then `pair`, and paste the new one. do not type `no` |
+| one device of yours | change your password, then log the device out. the pairing stays. `status` must count one signed device less |
 | `state.json` | `pair`. the bot stays in the old room, so remove it there. what waited for the bot is lost |
 | `crypto.db` or `login.json` | `setup`, then `pair`. the bot is a new device with a new master key. your client can warn you, and you compare the key again. setup logs the old device out |
 | the whole folder | the same, with a new `config.json`. log out the old device of the bot in a client |
@@ -181,7 +258,7 @@ when it says that there were too many messages that nobody could read, somebody 
 | you have reset your identity | `pair`, and paste your new key. do not type `no` |
 
 - when a file is damaged and not lost, the program stops and changes nothing. if the disk is well, move that file away and do what the table says.
-- **never use an old copy of the folder.** the keys go forward with each message, and an old copy breaks the encryption. to move to another computer, stop the program, copy the whole folder and delete the old one.
+- **never use an old copy of the folder.** the keys go forward with each message, and an old copy breaks the encryption. so a backup of the folder is of no use, and there is none to make. how to take the folder to another computer is [above](#move-to-another-computer).
 - on one computer, two copies cannot run at the same time. on two computers nothing stops you, and both break.
 - the files are not encrypted with a password. what protects them is their mode and the encryption of your disk.
 
@@ -192,8 +269,10 @@ when it says that there were too many messages that nobody could read, somebody 
 | [docs/facts.md](docs/facts.md) | what was proved, what was wrong in the plan, and what is not tested |
 | [docs/hand-test.md](docs/hand-test.md) | the test by hand with a real client, and its result |
 | [docs/first-question.md](docs/first-question.md) | the steps to the first real question |
+| [docs/interop.md](docs/interop.md) | the list to do by hand with a real client and the service. it has no results yet |
 | [cmd/kali-matrix](cmd/kali-matrix/main.go) | the program |
 | [internal/bridge](internal/bridge) | the configuration, the locks, setup, pair, status, and the bridge: the way in, orca, and the way out |
+| [internal/service](internal/service) | the service for launchd and systemd |
 | [internal/matrix](internal/matrix) | login, pairing, the gate, the sync, the send |
 | [cmd/matrix-probe](cmd/matrix-probe/main.go) | runs the proofs against tuwunel, and a small echo bot for the test by hand |
 
@@ -202,11 +281,13 @@ when it says that there were too many messages that nobody could read, somebody 
 ```
 make check   # build, tests, lint, gosec, govulncheck. no server is needed
 make live    # the proofs against tuwunel in a local container. needs docker
+make service # the service with your real launchd or systemd, under a name of its own
 ```
 
 in ci, next to `make check`:
 
 - `matrix-live` runs `make live` for each pull request that touches this folder, `core/` or the modules.
+- `matrix-service` runs `make service` for the same pull requests, on macos and on linux.
 - `matrix-watch` runs the same proofs each day against the newest image of tuwunel. when they fail, it writes one issue, and no second one while that is open. a failed run of the workflow says nothing about the image: the test could not run, and the next day tries again.
 
 by hand, another image than the pinned one: `go run ./cmd/matrix-probe live -image ghcr.io/matrix-construct/tuwunel:latest`.

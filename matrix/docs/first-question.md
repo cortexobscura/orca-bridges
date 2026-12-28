@@ -4,7 +4,7 @@ the steps from `config.json` to the answer in your client. all names here are ma
 
 **live** marks a step that changes the real account of the bot on the homeserver, or gives work to the real bot. all other steps only read, or change files on this computer.
 
-nobody has done this with a real bot yet. so take a harmless question, and stop at the first thing that is not as it says here.
+one owner has done this one time, on 2026-12-28, with sable v2 and a real homeserver: setup, the pairing, one question and one answer worked. nothing else was seen with a real client. so take a harmless question, and stop at the first thing that is not as it says here.
 
 ## before
 
@@ -49,7 +49,7 @@ steps 8 to 11 must be done within 10 minutes. the program shows until when. if t
 10. write `test`. open the source of this message, look that `sender_identity.verified` is `true`, and paste `sender_identity.master_key` into the terminal. **live:** the bot signs your key.
 11. write the word that the terminal shows into the chat. **live:** the bot writes "paired".
 12. open the source of that message. its `sender_identity.master_key` must be the key of step 6. **if it is another one, stop, and do not write to the bot.**
-13. `bin/kali-matrix status`. all is right, and the exit code is 0.
+13. `bin/kali-matrix status`. the setup, the pairing and the room are right. its exit code is still 1, because no bridge runs.
 
 ## the question
 
@@ -59,10 +59,12 @@ steps 8 to 11 must be done within 10 minutes. the program shows until when. if t
     - 👀 is on your message, within some seconds.
     - the log says `message taken`, and after 6 seconds `question sent`.
     - the answer is a reply to your message, and the log says `answer` and then `sent`.
-17. ctrl-c. then `bin/kali-matrix status`: nothing waits, and no question is open.
+17. in a second terminal, `bin/kali-matrix status`: nothing waits, no question is open, a bridge runs, and the exit code is 0. then ctrl-c in the first one.
+
+next: [start at login](../README.md#start-at-login), and then the list in [interop.md](interop.md).
 
 when it does not go like this, keep the terminal with the log. it has no text, no matrix id and no key. do not send the question again before you have looked into the chat of the bot in orca: it can be there already.
 
 ## to undo it
 
-**live:** log the device of the bot out in a client, and leave the chat. then delete `~/.config/kali-matrix`. the new identity of the bot stays on the homeserver. the mailbox terminal in orca can be closed.
+when the service is installed, first `kali-matrix uninstall`. **live:** log the device of the bot out in a client, and leave the chat. then delete `~/.config/kali-matrix`. the new identity of the bot stays on the homeserver. the mailbox terminal in orca can be closed.
