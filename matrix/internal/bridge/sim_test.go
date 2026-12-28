@@ -24,6 +24,10 @@ const (
 	workspace = "/a/workspace"
 )
 
+// maxBusy is how many rounds can follow each other with no pause. The clock of the
+// test stands still in them, so without a limit a busy loop is a test with no end.
+const maxBusy = 1000
+
 func uuidOf(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-1%011d", n) }
 
 var (
@@ -240,7 +244,14 @@ func (w *sim) in(d time.Duration, do func()) { w.later = append(w.later, event{w
 // run lets the bridge work for so long. It returns the error that ended it.
 func (w *sim) run(d time.Duration) error {
 	w.t.Helper()
+	busy, last := 0, w.clock
 	for end := w.clock.Add(d); w.clock.Before(end) && !w.dead && w.ctx.Err() == nil; {
+		if busy++; !w.clock.Equal(last) {
+			busy, last = 0, w.clock
+		}
+		if busy > maxBusy {
+			w.t.Fatalf("%d rounds with no pause", busy)
+		}
 		w.lock.Lock()
 		err := w.round(w.ctx)
 		w.release()

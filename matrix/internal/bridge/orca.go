@@ -425,7 +425,7 @@ func (b *Bridge) mailWorks(now time.Time, wait, all bool, lostErr error) {
 		b.bot.checkAfter = now.Add(5 * time.Second)
 	case !wait: // only late answers are missing, and that can take a day.
 		b.bot.checkAfter = now.Add(time.Minute)
-	case !all:
+	case !all, lostErr != nil: // a look at all mail that was not good can come again at once
 		b.bot.checkAfter = now.Add(time.Second)
 	}
 }

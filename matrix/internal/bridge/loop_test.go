@@ -925,6 +925,27 @@ func TestWaitThatDoesNotWait(t *testing.T) {
 	}
 }
 
+// The end of a question waits for a good look at all mail, and each look finds a chat
+// that does not work. That must not keep the computer busy.
+func TestLookThatIsNeverGood(t *testing.T) {
+	t.Parallel()
+	w := newSim(t)
+	_, one := w.asks("one")
+	w.works(answerWait + time.Minute)
+	w.closed[one.box] = true
+	w.asks("two")
+	w.fail["Turns"] = errCut
+	calls := 0
+	w.calling = func(string) { calls++ }
+	w.works(answerWait - time.Minute)
+	calls = 0
+	w.works(2*time.Minute + faultWait)
+	if calls < 10 || calls > 500 {
+		t.Errorf("%d calls in 4 minutes", calls)
+	}
+	w.wants("the owner", w.heard(), "note: "+sayWaiting, "note: "+sayWaiting)
+}
+
 // The machine sleeps while the end of a question waits for a look at the mail. The
 // time of the sleep does not count as a try.
 func TestSleepBeforeTheLastLook(t *testing.T) {
