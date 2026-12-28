@@ -23,7 +23,8 @@ const usage = `usage:
                                     password of the bot account when it needs it, or
                                     reads it from a file with mode 600
   kali-matrix pair   [-dir folder]  wait for a chat with the owner, and pair the bot with
-                                    the master key that the owner pastes
+                                    the master key that the owner pastes, and a word that
+                                    the owner writes into the room
   kali-matrix status [-dir folder]  say what is there; exit code 1 when something of the
                                     setup or the pairing is missing or wrong
 the folder must have a config.json, see README.md. the default is ~/.config/kali-matrix

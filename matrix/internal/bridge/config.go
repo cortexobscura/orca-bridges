@@ -1,5 +1,6 @@
 // Package bridge connects one person on Matrix with one Orca bot. It has the
-// setup, the pairing and the status. The loop is not there yet.
+// setup, the pairing, the status and the way in: from the homeserver into the
+// state file. The way to Orca is not there yet, and no command runs the loop.
 package bridge
 
 import (

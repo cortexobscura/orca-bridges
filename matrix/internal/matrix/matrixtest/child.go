@@ -27,6 +27,8 @@ const (
 	childCommand = "MATRIX_PROOF_COMMAND"
 	childShared  = "MATRIX_PROOF_SHARED"
 	childAnswer  = "MATRIX_PROOF_ANSWER"
+	// childWord ends the pairing of a child.
+	childWord = "wordword"
 )
 
 // record is the state.json of the child.

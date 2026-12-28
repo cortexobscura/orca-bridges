@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -368,7 +369,28 @@ const (
 	asks  = "paste it here"
 	// this is there only when the bot has a key from before.
 	saysNo = "type no and press enter"
+	// after this comes the word that ends the pairing.
+	asksWord = "write this word into the room"
 )
+
+// confirm writes the word of the terminal into the room, and waits for the end.
+func (x *place) confirm(ctx context.Context, s *session, room id.RoomID) error {
+	const last = "does not go to the bot."
+	if err := s.sees(last); err != nil {
+		return err
+	}
+	_, after, _ := strings.Cut(s.shown(), asksWord)
+	_, after, _ = strings.Cut(after, "\n\n")
+	word, _, _ := strings.Cut(strings.TrimSpace(after), "\n")
+	// a client knows the device of the bot, also when it is a new one.
+	if err := x.owner.catchUp(ctx); err != nil {
+		return err
+	}
+	if _, err := x.owner.tell(ctx, room, x.bot.UserID, " "+strings.ToUpper(word)+"\n"); err != nil {
+		return err
+	}
+	return s.end()
+}
 
 func (x *place) pair(ctx context.Context, o bridge.Options) (*session, error) {
 	f, err := x.open(o)
@@ -407,7 +429,7 @@ func (x *place) pairWith(ctx context.Context, key string) (id.RoomID, error) {
 		}
 	}
 	s.typed <- key
-	if err = s.end(); err != nil {
+	if err = x.confirm(ctx, s, room); err != nil {
 		return room, err
 	}
 	if _, after, _ := strings.Cut(s.shown(), "paired. "); !strings.Contains(after, taken) {
@@ -523,7 +545,7 @@ func (x *place) env(command, answer string) []string {
 // commandChild is kali-matrix in a process of its own. The answer is what the
 // person types.
 func commandChild(ctx context.Context, dir, command string, step func(string)) error {
-	f, err := bridge.Open(dir, bridge.Options{Shared: os.Getenv(childShared), Step: step})
+	f, err := bridge.Open(dir, bridge.Options{Shared: os.Getenv(childShared), Step: step, Word: childWord})
 	if err != nil {
 		return err
 	}
@@ -536,6 +558,9 @@ func commandChild(ctx context.Context, dir, command string, step func(string)) e
 	}
 	if command == "setup" {
 		return f.Setup(ctx, answer, os.Stdout)
+	}
+	if command == "run" {
+		return f.Run(ctx, slog.New(slog.NewTextHandler(os.Stdout, nil)))
 	}
 	return f.Pair(ctx, answer, os.Stdout)
 }
@@ -894,7 +919,7 @@ func (e Env) wrongRooms(ctx context.Context) error {
 	for _, text := range []string{"", x.owner.master()[:42], " " + x.owner.master() + "\r\n"} {
 		s.typed <- text
 	}
-	if err = s.end(); err != nil {
+	if err = x.confirm(ctx, s, room); err != nil {
 		return err
 	}
 	return x.works(ctx, room)
@@ -969,7 +994,7 @@ func (e Env) leaveRefused(ctx context.Context) error {
 		return err
 	}
 	s.typed <- x.owner.master()
-	if err = s.end(); err != nil {
+	if err = x.confirm(ctx, s, room); err != nil {
 		return err
 	}
 	if strings.Contains(s.shown(), "refused an invite") {
@@ -1201,6 +1226,20 @@ func (e Env) killedPair(ctx context.Context, step string) error {
 		}
 		rooms = append(rooms, room)
 	}
+	// a child that is killed later waits for the word. the bot looks at one of the
+	// rooms alone, and nobody knows which. it reads the word only after it has asked.
+	ctx2, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if step == "paired" {
+		go func() {
+			for ctx2.Err() == nil {
+				for _, room := range rooms[:2] {
+					_, _ = x.owner.tell(ctx2, room, x.bot.UserID, childWord)
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+		}()
+	}
 	answer := x.owner.master()
 	if step == "left" {
 		answer = x.owner.mach.OwnIdentity().SigningKey.String() // a wrong key
@@ -1208,6 +1247,7 @@ func (e Env) killedPair(ctx context.Context, step string) error {
 	if killed, err := x.child(ctx, "pair", answer, step); err != nil || !killed {
 		return fmt.Errorf("the child was not killed: %w", orNil(err))
 	}
+	cancel()
 	c, err := x.client()
 	if err != nil {
 		return err

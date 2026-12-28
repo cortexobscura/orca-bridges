@@ -26,6 +26,7 @@ type Folder struct {
 	step   func(string)
 	// pairTime is how long a pairing can take.
 	pairTime time.Duration
+	word     string
 }
 
 // Options are for tests. The zero value is right for a user.
@@ -34,6 +35,8 @@ type Options struct {
 	Shared string
 	// PairTime is in the place of the 10 minutes for a pairing.
 	PairTime time.Duration
+	// Word is in the place of the random word that ends a pairing.
+	Word string
 	// Step is called after each save and request, with its name.
 	Step func(string)
 }
@@ -77,7 +80,7 @@ func Open(dir string, o Options) (*Folder, error) {
 	if o.PairTime == 0 {
 		o.PairTime = pairTime
 	}
-	return &Folder{dir: dir, config: c, shared: o.Shared, step: o.Step, pairTime: o.PairTime}, nil
+	return &Folder{dir: dir, config: c, shared: o.Shared, step: o.Step, pairTime: o.PairTime, word: o.Word}, nil
 }
 
 func (f *Folder) options() matrix.Options {
@@ -172,9 +175,10 @@ func explain(err error) error {
 }
 
 // fits reports whether a pairing is with the owner of config.json and with this
-// key of the bot.
+// key of the bot. One of an older version has no word, so nobody knows which
+// messages are from before it.
 func (f *Folder) fits(p *pairing, botKey string) bool {
-	return p != nil && p.Owner == f.config.Owner && botKey != "" && p.BotKey == botKey
+	return p != nil && p.Owner == f.config.Owner && botKey != "" && p.BotKey == botKey && p.Word != ""
 }
 
 const leaveTime = 10 * time.Second
@@ -182,7 +186,9 @@ const leaveTime = 10 * time.Second
 // leaveRooms leaves rooms of an earlier or a failed pairing, and refuses invites,
 // also after ctrl-c. What it cannot leave stays in the state for the next start. It
 // returns how many rooms it left.
-func (f *Folder) leaveRooms(ctx context.Context, c *matrix.Client, s *state, say func(string, ...any), rooms ...string) (left int) {
+func (f *Folder) leaveRooms(ctx context.Context, c interface {
+	Leave(ctx context.Context, room string) error
+}, s *state, say func(string, ...any), rooms ...string) (left int) {
 	if len(rooms) == 0 {
 		return 0
 	}

@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -15,13 +16,165 @@ import (
 
 const stateFile = "state.json"
 
-// state is state.json, the record of the bridge.
+// state is state.json, the record of the bridge. One write of it has all that a
+// batch of the homeserver decides.
 type state struct {
 	Pairing *pairing `json:"pairing"` // nil before the first one
 	// Leave has the rooms that the bot must leave, and the invites that it must
 	// refuse. An invite is in it before the bot does anything with it, and until the
 	// pairing is saved. So a kill leaves no room and no invite behind.
 	Leave []string `json:"leave,omitempty"`
+
+	// Sessions says which texts of the owner were handled. See mark.
+	Sessions []mark `json:"sessions,omitempty"`
+	// Order counts the events that came, and gives each its place in the room.
+	Order int `json:"order,omitempty"`
+	// Waiting has the events whose key is not there, Queue the messages for the bot
+	// and Outbox the texts for the owner. Nothing sends the last two yet.
+	Waiting []waiting `json:"waiting,omitempty"`
+	Queue   []message `json:"queue,omitempty"`
+	Outbox  []item    `json:"outbox,omitempty"`
+	// Quiet is true while the room is not for the owner and the bot alone.
+	Quiet bool `json:"quiet,omitempty"`
+	// Devices has the keys of the refused devices that the owner knows of.
+	Devices []string `json:"devices,omitempty"`
+	// Unread is when the owner last heard of a message that nobody can read.
+	Unread time.Time `json:"unread,omitzero"`
+	// LastMessage is for the status.
+	LastMessage time.Time `json:"last_message,omitzero"`
+}
+
+// mark is the record of one session of the encryption. A session belongs to one
+// device, and its index goes up with each event that the device writes. The
+// homeserver can change neither of the two. So the record needs no name of an event
+// and no time, and an old text never comes back as a new one. A session is never
+// forgotten, or its texts would be new again. There is a new one after about 100
+// texts or a week.
+type mark struct {
+	Session string `json:"session"`
+	// From is the first index that can be new. Seen has the handled ones after it.
+	From uint   `json:"from,omitempty"`
+	Seen []uint `json:"seen,omitempty"`
+	// Closed is a session from before the pairing, in which the bot cannot tell an
+	// old text from a new one. Told is true when the owner knows that.
+	Closed bool `json:"closed,omitempty"`
+	Told   bool `json:"told,omitempty"`
+	// Foreign is a session with refused events alone. Whoever has the password of
+	// the owner can make many, so only the last ones stay.
+	Foreign bool `json:"foreign,omitempty"`
+}
+
+// waiting is an event of the owner that cannot be read yet.
+type waiting struct {
+	Event   string    `json:"event"`
+	Session string    `json:"session"`
+	Index   uint      `json:"index"`
+	Order   int       `json:"order"`
+	Got     time.Time `json:"got"`
+}
+
+// message is a text of the owner that waits for the bot.
+type message struct {
+	Event string    `json:"event"`
+	Text  string    `json:"text"`
+	Sent  time.Time `json:"sent"` // as the homeserver says
+	Got   time.Time `json:"got"`
+	Order int       `json:"order"`
+	// Missing says that a message before it could not be read.
+	Missing bool `json:"missing,omitempty"`
+	// Back is true when the owner changed or deleted it.
+	Back bool `json:"back,omitempty"`
+}
+
+// item is a text or a reaction for the owner. Key is the transaction ID, which is
+// saved here before the first try to send it.
+type item struct {
+	Key   string    `json:"key"`
+	Text  string    `json:"text"`
+	Reply string    `json:"reply,omitempty"` // the event that it answers
+	React bool      `json:"react,omitempty"` // Text is an emoji
+	At    time.Time `json:"at"`
+}
+
+const (
+	// keepSeen is how many texts can come out of their order in one session.
+	keepSeen    = 100
+	keepForeign = 50
+)
+
+func (s *state) mark(session string) *mark {
+	for i := range s.Sessions {
+		if s.Sessions[i].Session == session {
+			return &s.Sessions[i]
+		}
+	}
+	return nil
+}
+
+// isNew reports whether the event at this place was not handled yet.
+func (s *state) isNew(session string, index uint) bool {
+	m := s.mark(session)
+	return m == nil || !m.Closed && index >= m.From && !slices.Contains(m.Seen, index)
+}
+
+// handle notes that the event at this place needs nothing more. foreign says that
+// it was refused.
+func (s *state) handle(session string, index uint, foreign bool) {
+	if !s.isNew(session, index) {
+		return
+	}
+	m := s.mark(session)
+	if m == nil {
+		is := func(m mark) bool { return m.Foreign }
+		if old := slices.IndexFunc(s.Sessions, is); foreign && s.foreign() >= keepForeign {
+			s.Sessions = slices.Delete(s.Sessions, old, old+1)
+		}
+		s.Sessions = append(s.Sessions, mark{Session: session, Foreign: foreign})
+		m = &s.Sessions[len(s.Sessions)-1]
+	}
+	m.Foreign = m.Foreign && foreign
+	at, _ := slices.BinarySearch(m.Seen, index)
+	m.Seen = slices.Insert(m.Seen, at, index)
+	for len(m.Seen) > 0 && (m.Seen[0] == m.From || len(m.Seen) > keepSeen) {
+		m.From, m.Seen = m.Seen[0]+1, m.Seen[1:]
+	}
+}
+
+func (s *state) foreign() (n int) {
+	for _, m := range s.Sessions {
+		if m.Foreign {
+			n++
+		}
+	}
+	return n
+}
+
+// floor makes the record of a new pairing. The word came at this place, so what the
+// same device wrote up to then is old. Of each other session whose key is there,
+// nobody can tell what is old.
+func (s *state) floor(sessions []string, word string, index uint) {
+	s.Sessions = []mark{{Session: word, From: index + 1}}
+	for _, one := range sessions {
+		if one != word {
+			s.Sessions = append(s.Sessions, mark{Session: one, Closed: true})
+		}
+	}
+}
+
+// tell puts a text for the owner into the outbox. The same text one time is
+// enough while it waits.
+func (s *state) tell(reply string, now time.Time, text string) {
+	if !slices.ContainsFunc(s.Outbox, func(i item) bool { return i.Text == text }) {
+		s.Outbox = append(s.Outbox, item{Key: rand.Text(), Text: text, Reply: reply, At: now})
+	}
+}
+
+func (s *state) react(event string, now time.Time, emoji string) {
+	s.Outbox = append(s.Outbox, item{Key: rand.Text(), Text: emoji, Reply: event, React: true, At: now})
+}
+
+func (s *state) unreact(event string) {
+	s.Outbox = slices.DeleteFunc(s.Outbox, func(i item) bool { return i.React && i.Reply == event })
 }
 
 type pairing struct {

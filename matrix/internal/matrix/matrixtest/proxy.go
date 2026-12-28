@@ -39,6 +39,14 @@ func newProxy(target string) *proxy {
 	return p
 }
 
+func mustURL(text string) *url.URL {
+	u, err := url.Parse(text)
+	if err != nil {
+		panic(err)
+	}
+	return u
+}
+
 // lie changes each answer to a request whose path ends like this.
 func (p *proxy) lie(end string, change func(obj)) {
 	p.lock.Lock()

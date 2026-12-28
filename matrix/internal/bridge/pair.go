@@ -96,6 +96,7 @@ type pairer struct {
 	s    state
 	line Line
 	out  io.Writer
+	said string // the last error of a sync
 }
 
 func (p *pairer) say(format string, args ...any) { _, _ = fmt.Fprintf(p.out, format+"\n", args...) }
@@ -105,12 +106,30 @@ func (p *pairer) say(format string, args ...any) { _, _ = fmt.Fprintf(p.out, for
 func (p *pairer) wait(ctx context.Context) error {
 	// the invites that nobody needs any more, and what a failed pairing joined.
 	defer func() { p.leaveRooms(ctx, p.c, &p.s, p.say, p.s.Leave...) }()
-	said := ""
 	for {
 		var rooms []string
+		err := p.sync(ctx, func(b matrix.Batch) (err error) {
+			rooms, err = p.invited(ctx, b.Invites)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		for _, room := range rooms {
+			if done, err := p.try(ctx, room); done || err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// sync takes one batch. It tries again until the homeserver gives a good answer,
+// and ends with each other error, also one of take.
+func (p *pairer) sync(ctx context.Context, take func(matrix.Batch) error) error {
+	for {
 		var failed error
 		err := p.c.Next(ctx, syncTime, func(b matrix.Batch) error {
-			rooms, failed = p.invited(ctx, b.Invites)
+			failed = take(b)
 			return failed
 		})
 		switch {
@@ -118,26 +137,19 @@ func (p *pairer) wait(ctx context.Context) error {
 			return ctx.Err()
 		case failed != nil:
 			return failed
-		case errors.Is(err, matrix.ErrStore):
+		case errors.Is(err, matrix.ErrStore), err == nil:
 			return err
 		case errors.Is(err, matrix.ErrToken):
 			return explain(err)
-		case err != nil:
-			if said != err.Error() {
-				said = err.Error()
-				p.say("trying again: %v", err)
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(retryTime):
-			}
-			continue
 		}
-		for _, room := range rooms {
-			if done, err := p.try(ctx, room); done || err != nil {
-				return err
-			}
+		if p.said != err.Error() {
+			p.said = err.Error()
+			p.say("trying again: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(retryTime):
 		}
 	}
 }
@@ -208,19 +220,88 @@ func (p *pairer) try(ctx context.Context, room string) (done bool, err error) {
 	if err = p.look(ctx, room); err != nil {
 		return false, fmt.Errorf("not paired: %w", err)
 	}
-	next := p.s
-	if old := next.Pairing; old != nil && old.Room != room {
+	if err = p.confirm(ctx, got); err != nil {
+		return false, fmt.Errorf("not paired: %w", err)
+	}
+	p.greet(ctx, got)
+	return true, nil
+}
+
+// confirm ends the pairing when the owner writes a word into the room that only the
+// terminal shows. So the bot knows a place in the encryption that is surely after
+// the start of the pairing, and the homeserver cannot bring an older text as a new
+// one. The pairing is saved before the token, so a kill between the two only
+// brings the word again, and that is old then.
+func (p *pairer) confirm(ctx context.Context, got matrix.Pairing) error {
+	if err := p.c.Use(got); err != nil {
+		return err
+	}
+	word := p.word
+	if word == "" {
+		word = strings.ToLower(rand.Text()[:8])
+	}
+	p.say("\n"+asksWord+"\n\n  %s\n\nwhat you wrote before it does not go to the bot.", word)
+	for done := false; !done; {
+		err := p.sync(ctx, func(b matrix.Batch) error {
+			if _, err := p.invited(ctx, b.Invites); err != nil {
+				return err
+			}
+			i := slices.IndexFunc(b.Messages, func(m matrix.Message) bool {
+				return strings.EqualFold(strings.TrimSpace(m.Text), word)
+			})
+			if i < 0 {
+				return nil
+			}
+			// somebody can have come in the meantime.
+			if err := p.look(ctx, got.Room); err != nil {
+				return err
+			}
+			if err := p.finish(ctx, got, b.Messages[i], b); err != nil {
+				return err
+			}
+			done = true
+			return nil
+		})
+		// a pairing that is saved counts, also when the token after it was not saved.
+		if err != nil && !done {
+			return err
+		}
+	}
+	return nil
+}
+
+const asksWord = "one more step. write this word into the room, from the same client:"
+
+// finish saves the pairing with its floor. Nothing of an older pairing stays: its
+// messages are in another room, and the owner can have a new identity since then.
+func (p *pairer) finish(ctx context.Context, got matrix.Pairing, word matrix.Message, b matrix.Batch) error {
+	sessions, err := p.c.Sessions(ctx)
+	if err != nil {
+		return err
+	}
+	last := word.Index
+	for _, m := range b.Messages {
+		if m.Session == word.Session {
+			last = max(last, m.Index) // the bot does not see this batch again
+		}
+	}
+	got.Word = word.Event
+	next := state{Leave: p.s.Leave}
+	if old := p.s.Pairing; old != nil && old.Room != got.Room {
 		next.mustLeave(old.Room)
 	}
-	next.stays(room)
+	next.stays(got.Room)
 	next.Pairing = &pairing{Pairing: got, BotKey: p.c.MasterKey(), At: time.Now().UTC().Truncate(time.Second)}
+	next.floor(sessions, word.Session, last)
 	if err = p.saveState(next); err != nil {
-		return false, err
+		return err
+	}
+	if n := len(p.s.Queue); n > 0 {
+		p.say("%d message(s) of the old chat did not get to the bot. write again what you still need.", n)
 	}
 	p.s = next
 	p.step("paired")
-	p.greet(ctx, got)
-	return true, nil
+	return nil
 }
 
 var errRoom = errors.New("the room is not encrypted, or somebody else than the owner and the bot is in it")
@@ -289,11 +370,8 @@ func (p *pairer) prove(ctx context.Context, room string) (matrix.Pairing, error)
 // greet writes into the room, so that the owner can compare the key of the bot.
 func (p *pairer) greet(ctx context.Context, got matrix.Pairing) {
 	p.say("\npaired. the bot takes this master key as yours:\n\n  %s\n", got.MasterKey)
-	err := p.c.Use(got)
-	if err == nil {
-		_, err = p.c.Send(ctx, "paired-"+rand.Text(),
-			"paired. now look at the source of this message: its sender_identity.master_key must be the key that kali-matrix shows in the terminal.")
-	}
+	_, err := p.c.Send(ctx, "paired-"+rand.Text(),
+		"paired. now look at the source of this message: its sender_identity.master_key must be the key that kali-matrix shows in the terminal.")
 	if err != nil {
 		p.say("the bot could not say so in the room: %v", err)
 		return
