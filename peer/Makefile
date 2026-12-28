@@ -1,21 +1,23 @@
-.PHONY: check build test lint gosec vuln fuzz claude
+.PHONY: check build test lint gosec vuln fuzz claude live
 
 check: build test lint gosec vuln
 
-# there is no program yet, so this only compiles the code for macos and linux.
+# the program for macos and linux. the output is thrown away.
 build:
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ./...
-	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build ./...
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ./...
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...
+	go build ./...
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/orca-peer
+	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/orca-peer
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/orca-peer
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/orca-peer
 
 # no network, no model and no orca: all of them have a stand-in.
 test:
 	go test -race -timeout 2m ./...
 
 lint:
-	test -z "$$(gofmt -l internal)"
+	test -z "$$(gofmt -l cmd internal)"
 	go vet ./...
+	go vet -tags live ./...
 
 gosec:
 	gosec ./...
@@ -33,3 +35,8 @@ fuzz:
 # place of the api. run it before another version goes into `tested`.
 claude:
 	ORCA_PEER_CLAUDE="$$(command -v claude)" go test -count=1 -v -run TestNothingPrivate ./internal/model
+
+# the built program with real accounts over their relay, on macos. ORCA_PEER_LIVE is a
+# folder outside of a repository, see cmd/orca-peer/live_test.go. it needs four minutes.
+live:
+	go test -tags live -count=1 -v -timeout 8m -run '^TestLive' ./cmd/orca-peer
