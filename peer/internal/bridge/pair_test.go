@@ -135,28 +135,44 @@ func TestNothingBeforeTheYes(t *testing.T) {
 	})
 }
 
-// TestOnlyTheEnd: only the last five digits of the code are a yes to it.
-func TestOnlyTheEnd(t *testing.T) {
+// TestOnlyTheGroup: only the group of the code that the question names is a yes to it, and
+// nobody knows before which one that is.
+func TestOnlyTheGroup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := paired(t)
 		shown := code(w.b.pairing().keys(), fewRounds)
 		if err := w.b.f.Block(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		for _, word := range []string{"YES", " yes", "y", "", shown, shown[:5], shown[len(shown)-4:], "0" + shown[len(shown)-5:]} {
+		words := []string{"YES", " yes", "y", "", shown, shown[:4], "0" + shown[:5], "0" + shown[30:]}
+		for _, word := range append(words, slices.Repeat([]string{"other"}, 20)...) {
 			w.b.say = word
-			if err := w.b.pair(How{}); err == nil || !strings.Contains(err.Error(), "not the end of the code") || w.b.f.blocked().ID == "" {
+			if err := w.b.pair(How{}); err == nil || !strings.Contains(err.Error(), "not this group of the code") || w.b.f.blocked().ID == "" {
 				t.Errorf("%q: %v", word, err)
 			}
 		}
-		w.b.say = " " + shown[len(shown)-5:len(shown)-2] + " " + shown[len(shown)-2:] + " "
+		if slices.Sort(w.b.asked); len(slices.Compact(w.b.asked)) < 2 {
+			t.Error("it is always the same group")
+		}
+		w.b.say = "yes"
 		if err := w.b.pair(How{}); err != nil {
 			t.Error(err)
 		}
 	})
+	seen := map[int]bool{}
+	for range 1000 {
+		n, err := anyGroup()
+		if err != nil || n < 1 || n > codeGroups {
+			t.Fatal(n, err)
+		}
+		seen[n] = true
+	}
+	if len(seen) != codeGroups {
+		t.Errorf("only the groups %v", seen)
+	}
 }
 
-// TestPaste: lines that came with the link answer nothing, also when they have the end of
+// TestPaste: lines that came with the link answer nothing, also when they have a group of
 // the code. Somebody in the middle can know all four keys before.
 func TestPaste(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -167,8 +183,8 @@ func TestPaste(t *testing.T) {
 		w.b.paste = "\n\nyes\n" + strings.Repeat(shown[len(shown)-5:]+"\n", 5)
 		w.b.say = "-" // nothing more
 		go func() { _ = w.a.pair(How{}) }()
-		if err := w.b.pair(How{Join: true}); err == nil || w.b.pairing().complete() {
-			t.Error("a paste said yes to the code")
+		if err := w.b.pair(How{Join: true}); err == nil || !strings.Contains(err.Error(), "was stopped") || w.b.pairing().complete() {
+			t.Errorf("a paste answered the question about the code: %v", err)
 		}
 		if !strings.Contains(w.b.shown.String(), shown) {
 			t.Error("there was no code")

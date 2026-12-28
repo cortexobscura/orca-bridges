@@ -38,7 +38,7 @@ func TestInTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	shown := code(engine.Keys{Self: w.a.bot.Key, Peer: w.b.bot.Key, People: [2]string{w.a.person.Key, w.b.person.Key}}, fewRounds)
-	fmt.Printf("LINK=%s END=%s.\n", link, shown[len(shown)-endDigits:])
+	fmt.Printf("LINK=%s CODE=%s.\n", link, strings.ReplaceAll(shown, " ", "-"))
 	err = w.b.f.Pair(t.Context(), real, How{Join: true})
 	fmt.Printf("RESULT=%v %v.\n", err, w.b.pairing().complete())
 	a.Wait()
@@ -76,17 +76,19 @@ func TestPasteInTerminal(t *testing.T) {
 		t.Fatalf("no %q in %s", form, bytes.ReplaceAll([]byte(out.String()), []byte("\r"), nil))
 		return ""
 	}
-	link, end := find(`LINK=(\S+)`), find(`END=(\d{5})\.`)
+	link, groups := find(`LINK=(\S+)`), strings.Split(find(`CODE=([\d-]{35})\.`), "-")
 	find("paste the invite link")
-	if _, err := io.WriteString(in, link+"\n\nyes\nyes\n"+strings.Repeat(end+"\n", 4)); err != nil {
+	if _, err := io.WriteString(in, link+"\n\nyes\nyes\n"+strings.Repeat(groups[5]+"\n", 4)+"999"); err != nil {
 		t.Fatal(err)
 	}
-	find("last five digits")
+	number := find(groupForm.String())
+	find("write no: ")
 	time.Sleep(time.Second)
 	if strings.Contains(out.String(), "RESULT") {
 		t.Fatalf("the paste answered the question: %s", find(`RESULT=([^\n]*)`))
 	}
-	if _, err := io.WriteString(in, end+"\n"); err != nil {
+	// The 999 has no line end, and is not a part of the answer.
+	if _, err := io.WriteString(in, groups[number[0]-'1']+"\n"); err != nil {
 		t.Fatal(err)
 	}
 	if got := find(`RESULT=([^\r\n]*)\.`); got != "<nil> true" {

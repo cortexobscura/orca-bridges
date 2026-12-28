@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -18,6 +19,8 @@ var errClosed = errors.New("the terminal was closed")
 
 type terminal struct {
 	io.ReadWriter
+	// flush throws away what was written and not read yet, also a line with no end.
+	flush func() error
 	lines chan string
 	ended chan struct{}
 }
@@ -29,11 +32,27 @@ func OpenTerminal() (Terminal, error) {
 	if err != nil {
 		return nil, fmt.Errorf("this shows secrets and asks you, so it needs a terminal: %w", err)
 	}
-	return newTerminal(f), nil
+	return newTerminal(f, func() error { return flushInput(f) }), nil
 }
 
-func newTerminal(rw io.ReadWriter) *terminal {
-	t := &terminal{rw, make(chan string), make(chan struct{})}
+// flushInput is tcflush with TCIFLUSH.
+func flushInput(f *os.File) error {
+	raw, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var failed syscall.Errno
+	if err := raw.Control(func(fd uintptr) { failed = flush(fd) }); err != nil {
+		return err
+	}
+	if failed != 0 {
+		return fmt.Errorf("the terminal cannot forget what was written before: %w", failed)
+	}
+	return nil
+}
+
+func newTerminal(rw io.ReadWriter, flush func() error) *terminal {
+	t := &terminal{rw, flush, make(chan string), make(chan struct{})}
 	go func() {
 		defer close(t.lines)
 		for r := bufio.NewReader(rw); ; {
@@ -70,6 +89,10 @@ func (t *terminal) Ask(ctx context.Context, question string) (string, error) {
 		case <-ctx.Done():
 			return "", context.Cause(ctx)
 		}
+	}
+	// The program sees only whole lines, so the rest of a paste can still wait here.
+	if err := t.flush(); err != nil {
+		return "", err
 	}
 	if err := t.Show(question); err != nil {
 		return "", err

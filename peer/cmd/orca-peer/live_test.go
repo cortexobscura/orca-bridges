@@ -263,11 +263,13 @@ func (p *program) write(line string) {
 	p.l.check(err)
 }
 
-// confirm writes the end of the code, as the other owner reads it out.
+// confirm writes the group of the code that is asked for, as the other owner reads it out.
 func (p *program) confirm(code string) {
 	p.l.t.Helper()
+	number, err := strconv.Atoi(p.find(`write group ([1-6]) of the 6,`))
+	p.l.check(err)
 	p.find("when it is not, write no: ")
-	p.write(code[len(code)-5:])
+	p.write(strings.Fields(code)[number-1])
 	p.find("paired. next")
 	p.end()
 }
@@ -344,7 +346,8 @@ func (l *live) begin(name string, args ...string) *program {
 }
 
 // TestLivePaste: the owner copies a whole message with the link in it, and the lines under
-// the link confirm nothing. A yes after the code does not either.
+// the link confirm nothing, also the last one with no line end. A yes after the code does
+// not either.
 func TestLivePaste(t *testing.T) {
 	l := openLive(t)
 	people := []*person{l.person("person-a"), l.person("person-b")}
@@ -352,24 +355,26 @@ func TestLivePaste(t *testing.T) {
 	link := a.find(groupLink)
 	b := l.begin("b", "-join")
 	b.find("paste the invite link")
-	b.write(link + "\nyes\nyes\nyes\n\nyes")
+	_, err := io.WriteString(b.in, link+"\nyes\nyes\nyes\n\n999")
+	l.check(err)
 	code := b.find(codeLine)
 	b.find("when it is not, write no: ")
 	time.Sleep(5 * time.Second)
 	if strings.Contains(b.text(), "paired. next") || strings.Contains(b.text(), "nothing was changed") {
 		t.Fatal("a line under the link was an answer to the question about the code")
 	}
-	b.write("yes")
-	b.find("not the end of the code")
-	b.end()
-	if out, err := l.call("b", "ask", "release-notes", "cli/cli"); err == nil || !strings.Contains(out, "not paired") {
+	b.confirm(code)
+	a.find("when it is not, write no: ")
+	a.write("yes")
+	a.find("not this group of the code")
+	a.end()
+	if out, err := l.call("a", "ask", "release-notes", "cli/cli"); err == nil || !strings.Contains(out, "not paired") {
 		t.Errorf("a yes was enough: %v, %s", err, out)
 	}
-	b = l.start("b", "pair", "-join")
-	if a.find(codeLine) != code || b.find(codeLine) != code {
+	a = l.start("a", "pair")
+	if a.find(codeLine) != code {
 		t.Fatal("the codes are not the same")
 	}
-	b.confirm(code)
 	a.confirm(code)
 	for _, p := range people {
 		p.findGroup(l.shared.Group[p.name])

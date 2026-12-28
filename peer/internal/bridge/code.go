@@ -14,6 +14,7 @@ import (
 const (
 	// codeDigits is the length of the code, see "why the code is so long" in the README.
 	codeDigits = 30
+	codeGroups = codeDigits / 5
 	// codeRounds makes each try of an attacker cost a million hashes, and the owner less
 	// than a second.
 	codeRounds = 1 << 20

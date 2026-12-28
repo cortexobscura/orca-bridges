@@ -2,8 +2,10 @@ package bridge
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"slices"
 	"strings"
@@ -404,7 +406,11 @@ func (f *Folder) confirm(ctx context.Context, l *link, t Terminal, p pairing, wa
 		return err
 	}
 	f.point("showed the code")
-	answer, err := f.answer(ctx, l, t)
+	number, err := anyGroup()
+	if err != nil {
+		return err
+	}
+	answer, err := f.answer(ctx, l, t, number)
 	if err != nil {
 		return err
 	}
@@ -416,9 +422,9 @@ func (f *Folder) confirm(ctx context.Context, l *link, t Terminal, p pairing, wa
 		f.log.Warn("the owner said no to the code")
 		return errors.New("the bot forgot this pairing. somebody can be between you, or one of you has a pairing from before. " +
 			"begin again on both sides, with a new link over another way")
-	case strings.Join(strings.Fields(answer), "") != shown[len(shown)-endDigits:]:
+	case strings.Join(strings.Fields(answer), "") != strings.Fields(shown)[number-1]:
 		// A yes is not enough: it can be written before the code is there.
-		return errors.New("that is not the end of the code, so nothing was changed. run orca-peer pair to see the code again")
+		return errors.New("that is not this group of the code, so nothing was changed. run orca-peer pair to see the code again")
 	}
 	now, g, err := f.see(ctx, l, p)
 	if err != nil {
@@ -453,16 +459,23 @@ func (f *Folder) confirm(ctx context.Context, l *link, t Terminal, p pairing, wa
 	return nil
 }
 
-// endDigits is how much of the code the owner writes: its last group.
-const endDigits = 5
+// anyGroup says which group of the code the owner writes, from 1 on. Who knows the code
+// before, such as a peer from before, cannot know this.
+func anyGroup() (int, error) {
+	n, err := rand.Int(rand.Reader, big.NewInt(codeGroups))
+	if err != nil {
+		return 0, err
+	}
+	return int(n.Int64()) + 1, nil
+}
 
 func isYes(answer string) bool { return strings.EqualFold(strings.TrimSpace(answer), "yes") }
 
-// answer asks for the end of the code, and does not wait for it any more when core ends.
-func (f *Folder) answer(ctx context.Context, l *link, t Terminal) (string, error) {
+// answer asks for one group of the code, and does not wait for it any more when core ends.
+func (f *Folder) answer(ctx context.Context, l *link, t Terminal, number int) (string, error) {
 	ctx, cancel := l.while(ctx)
 	defer cancel()
-	return t.Ask(ctx, "when it is the same, write the last five digits, as the other owner reads them to you.\nwhen it is not, write no: ")
+	return t.Ask(ctx, fmt.Sprintf("when it is the same, write group %d of the %d, as the other owner reads it to you.\nwhen it is not, write no: ", number, codeGroups))
 }
 
 // while returns a context that also ends with core.

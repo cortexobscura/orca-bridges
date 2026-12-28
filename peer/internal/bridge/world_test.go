@@ -42,7 +42,8 @@ type side struct {
 
 	to, from *way   // the other owner
 	paste    string // what the other owner sends after the link
-	say      string // yes is the end of the code, and each other word is written as it is
+	say      string // yes is the right group, other is a wrong one, and each other word is written as it is
+	asked    []int  // the numbers of the groups
 	before   func() // runs before that answer
 	term     *terminal
 	keys     *keyboard
@@ -144,8 +145,9 @@ func (s *side) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 var (
-	linkForm = regexp.MustCompile(`https://i\.delta\.chat/#\S+`)
-	wordForm = regexp.MustCompile(`code: (\S+)`)
+	linkForm  = regexp.MustCompile(`https://i\.delta\.chat/#\S+`)
+	groupForm = regexp.MustCompile(`write group ([1-6]) of the 6,`)
+	wordForm  = regexp.MustCompile(`code: (\S+)`)
 )
 
 // Show is what the owner reads, and does with it.
@@ -176,7 +178,7 @@ func (s *side) hello(link, word string) {
 func (s *side) Ask(ctx context.Context, question string) (string, error) {
 	if s.term == nil {
 		s.keys = &keyboard{side: s, typed: make(chan string), gone: make(chan struct{})}
-		s.term = newTerminal(s.keys)
+		s.term = newTerminal(s.keys, func() error { return nil })
 		s.t.Cleanup(s.hangUp)
 	}
 	return s.term.Ask(ctx, question)
@@ -218,13 +220,18 @@ func (k *keyboard) Write(p []byte) (int, error) {
 	_, _ = s.shown.Write(p)
 	link := strings.Contains(question, "paste the invite link")
 	word := s.say
-	if strings.Contains(question, "last five digits") {
+	if number := groupForm.FindStringSubmatch(question); number != nil {
 		if s.before != nil {
 			s.before()
 		}
-		if codes := codeForm.FindAllString(s.shown.String(), -1); word == "yes" {
-			last := codes[len(codes)-1]
-			word = last[len(last)-endDigits:]
+		codes := codeForm.FindAllString(s.shown.String(), -1)
+		groups, n := strings.Fields(codes[len(codes)-1]), int(number[1][0]-'0')
+		s.asked = append(s.asked, n)
+		switch word {
+		case "yes":
+			word = groups[n-1]
+		case "other":
+			word = groups[n%codeGroups]
 		}
 	}
 	if word == "-" && !link {
