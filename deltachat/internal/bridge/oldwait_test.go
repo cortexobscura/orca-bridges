@@ -213,3 +213,16 @@ func TestNoLookAtTheEnd(t *testing.T) {
 		equal(t, "the questions", x.questions(t), [][]string{{"one"}, {"two"}})
 	})
 }
+
+// An Orca that gives the same mail each time must not keep the computer busy.
+func TestSameMailAgainAndAgain(t *testing.T) {
+	t.Parallel()
+	talk(t, func(t *testing.T, x *fixture) {
+		x.orca.reply = nil
+		x.orca.junk = []orca.Message{{ID: "msg_x", Body: "x"}}
+		x.ok(t, func() { x.says("one"); nap(5 * time.Minute) })
+		if n := x.orca.waits; n < 60 || n > 301 {
+			t.Errorf("%d checks in 5 minutes", n)
+		}
+	})
+}

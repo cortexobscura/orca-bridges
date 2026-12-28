@@ -53,6 +53,9 @@ type fakeOrca struct {
 	// orphan is the end of the wait for mail of a bridge that was killed. Orca gives
 	// new mail to the oldest wait, and marks it as read.
 	orphan time.Time
+	// junk is mail that each wait gives at once, and waits counts them.
+	junk  []orca.Message
+	waits int
 	// slow is the time between the answer of the bot and the end of Send.
 	slow time.Duration
 }
@@ -189,6 +192,15 @@ func (o *fakeOrca) post(q asked, m orca.Message) {
 func (o *fakeOrca) Wait(ctx context.Context, box string, wait time.Duration) (mail []orca.Message, err error) {
 	if err := o.enter(ctx, "Wait"); err != nil {
 		return nil, err
+	}
+	var junk []orca.Message
+	hangs := false
+	o.change(func() { o.waits++; junk, hangs = o.junk, o.waits > 10_000 })
+	if hangs { // a loop with no pause would stop the fake clock
+		<-ctx.Done()
+	}
+	if junk != nil {
+		return junk, ctx.Err()
 	}
 	end := time.After(wait)
 	for {

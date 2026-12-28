@@ -463,8 +463,9 @@ func (b *Bridge) readMail(ctx context.Context) {
 				} else if !wait {
 					// Only late answers are missing, and that can take a day.
 					b.bot.checkAfter = now.Add(time.Minute)
-				} else if !all && len(fresh) == 0 || lostErr != nil {
-					// A wait that ends at once must not make a busy loop.
+				} else if !all || lostErr != nil {
+					// A wait that ends at once must not make a busy loop, also when it
+					// gives the same mail each time.
 					b.bot.checkAfter = now.Add(time.Second)
 				}
 			}
