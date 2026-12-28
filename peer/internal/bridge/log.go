@@ -5,6 +5,9 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"unicode"
 
 	"github.com/cortexobscura/orca-bridges/core/logfile"
 	"github.com/cortexobscura/orca-bridges/core/secret"
@@ -36,6 +39,31 @@ func NewLog(dir string, also io.Writer) (*slog.Logger, func() error, error) {
 	return newLogger(io.MultiWriter(file, also)), file.Close, nil
 }
 
+// maxError is how much of an error the terminal shows.
+const maxError = 1000
+
+// CleanError is the text of an error for the terminal, in one line, with no secret and
+// with nothing that changes the terminal.
+func CleanError(err error) string {
+	text := strings.ReplaceAll(cut(secrets.Redact(err.Error()), maxError), "\n", "; ")
+	var line strings.Builder
+	for _, r := range text {
+		if unicode.IsPrint(r) {
+			line.WriteRune(r)
+		} else {
+			line.WriteString(strings.Trim(strconv.QuoteRune(r), "'"))
+		}
+	}
+	return line.String()
+}
+
+func cut(text string, limit int) string {
+	if runes := []rune(text); len(runes) > limit {
+		return string(runes[:limit]) + "..."
+	}
+	return text
+}
+
 func newLogger(w io.Writer) *slog.Logger {
 	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 		var text string
@@ -50,10 +78,6 @@ func newLogger(w io.Writer) *slog.Logger {
 		default:
 			return a
 		}
-		text = secrets.Redact(text)
-		if runes := []rune(text); len(runes) > maxValue {
-			text = string(runes[:maxValue]) + "..."
-		}
-		return slog.String(a.Key, text)
+		return slog.String(a.Key, cut(secrets.Redact(text), maxValue))
 	}}))
 }

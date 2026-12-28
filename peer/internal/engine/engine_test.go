@@ -28,6 +28,9 @@ const (
 	smallCap = `{"jobs":{"release-notes":{"repos":["` + repo + `"],"a_day":2},"check-pr":{"repos":["*"],"a_day":1}}}`
 )
 
+// pairingID is the id of the pairing in each test.
+const pairingID = "one"
+
 // points are all places where an engine can be killed.
 var points = []string{"read", "written", "saved", "ordered", "running", "ran", "queued", "checked", "sending", "sent"}
 
@@ -98,6 +101,9 @@ func newSide(t testing.TB, g *group, self, peer, list string) *side {
 		t.Fatal(err)
 	}
 	s.setList(dir, list)
+	if err := Begin(dir, pairingID, 0, nil); err != nil {
+		t.Fatal(err)
+	}
 	s.open(dir)
 	t.Cleanup(func() { s.Close() })
 	return s
@@ -117,7 +123,7 @@ func (s *side) setList(dir, list string) {
 
 func (s *side) open(dir string) {
 	s.t.Helper()
-	s.Engine = must[*Engine](s.t)(Open(dir, s.net, s.keys, slog.New(s)))
+	s.Engine = must[*Engine](s.t)(Open(dir, pairingID, s.net, s.keys, slog.New(s)))
 	s.now = func() time.Time { return s.clock }
 	s.pause = func(context.Context) error { return nil }
 	s.sync = func(*os.File) error {

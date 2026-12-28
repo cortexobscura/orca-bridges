@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/cortexobscura/orca-bridges/core/deltachat"
+	"github.com/cortexobscura/orca-bridges/peer/internal/delta"
 )
 
 const inviteTime = 10 * time.Minute
@@ -29,6 +30,9 @@ func (f *Folder) Setup(ctx context.Context, t Terminal, relay, name string) erro
 	defer unlock()
 	p, err := f.load()
 	if err != nil {
+		return err
+	}
+	if err := f.noRound(); err != nil {
 		return err
 	}
 	for _, dir := range []string{f.in("accounts"), f.coreDir()} {
@@ -123,7 +127,7 @@ func (f *Folder) owner(ctx context.Context, l *link, t Terminal) (contact uint32
 	// The wall clock, because the other one can stand still while a computer sleeps.
 	until := time.Now().Round(0).Add(inviteTime)
 	if err := t.Show(fmt.Sprintf("\ninvite link of your bot:\n%s\n\ncode: %s\n\n"+
-		"open the link in your delta chat app, and send the code as the first message before %s.\n"+
+		"open the link in your delta chat app. a phone can scan it as a qr code, see the readme.\nthen send the code as the first message before %s.\n"+
 		"whoever has both can become the owner of this bot, so show them to nobody.\n", invite, word, until.Format("15:04"))); err != nil {
 		return 0, "", "", err
 	}
@@ -136,8 +140,8 @@ func (f *Folder) owner(ctx context.Context, l *link, t Terminal) (contact uint32
 			continue
 		}
 		m, err := l.Message(ctx, l.account, e.MsgID)
-		if _, gone := errors.AsType[*deltachat.RPCError](err); gone {
-			continue // the sender deleted it
+		if err != nil && delta.AboutOne(err) {
+			continue // the sender deleted it, or it is far too long
 		}
 		if err != nil {
 			return 0, "", "", err

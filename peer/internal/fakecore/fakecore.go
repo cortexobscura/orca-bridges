@@ -1,7 +1,8 @@
 // Package fakecore is a small Delta Chat in memory: accounts with their database, a relay
 // between them, and groups. It is only for tests. It does what docs of the real core say,
 // with their traps: a link that is withdrawn two times is open again, an unknown chat is an
-// empty one, and a deleted note leaves nothing.
+// empty one, and a deleted note leaves nothing. A text can have any length, and the client
+// gives none that is over its limit.
 package fakecore
 
 import (
@@ -347,6 +348,10 @@ func (a *Account) receive(p packet) {
 			c.leave(p.about)
 			a.note(id, p.from, p.mid, "MemberRemovedFromGroup", p.about)
 		}
+	case "name":
+		if id, c := a.find(p.group, ""); c != nil {
+			a.note(id, p.from, p.mid, "GroupNameChanged", "")
+		}
 	case "delete":
 		maps.DeleteFunc(a.messages, func(_ uint32, m *message) bool { return m.mid == p.mid })
 	}
@@ -446,6 +451,18 @@ func (c *Conn) StartIO(ctx context.Context, _ uint32) error {
 	return nil
 }
 
+// Connectivity is 4000 with a way to the relay, and 1000 with none.
+func (c *Conn) Connectivity(ctx context.Context, _ uint32) (uint32, error) {
+	if err := c.enter(ctx, "Connectivity", 0); err != nil {
+		return 0, err
+	}
+	defer c.leave()
+	if !c.online || c.down {
+		return 1000, nil
+	}
+	return 4000, nil
+}
+
 // MessageIDs lists a chat, and nothing for an unknown one.
 func (c *Conn) MessageIDs(ctx context.Context, _, chat uint32) ([]uint32, error) {
 	if err := c.enter(ctx, "MessageIDs", 0); err != nil {
@@ -470,6 +487,9 @@ func (c *Conn) Message(ctx context.Context, account, id uint32) (deltachat.Messa
 	m, there := c.messages[id]
 	if !there {
 		return deltachat.Message{}, refuse("Message Msg#%d does not exist for account %d", id, account)
+	}
+	if len(m.Text) > deltachat.MaxLine {
+		return deltachat.Message{}, fmt.Errorf("get_message: %w: too long", deltachat.ErrAnswer)
 	}
 	return m.Message, nil
 }
@@ -650,6 +670,14 @@ func (c *Conn) RemoveMember(ctx context.Context, _, id, contact uint32) error {
 	mid := c.mid()
 	c.post(c.note(id, c.Key, mid, "MemberRemovedFromGroup", key), packet{kind: "gone", to: to, group: found.group, about: key, mid: mid})
 	return nil
+}
+
+// Note writes a note that is about no member, like a new name of the group.
+func (c *Conn) Note(id uint32) {
+	c.net.mu.Lock()
+	defer c.leave()
+	mid := c.mid()
+	c.post(c.note(id, c.Key, mid, "GroupNameChanged", ""), packet{kind: "name", to: c.chats[id].members, group: c.chats[id].group, mid: mid})
 }
 
 // Unsay deletes the own notes of a chat for everyone.

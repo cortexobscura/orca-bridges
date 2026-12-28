@@ -38,6 +38,7 @@ type Core interface {
 	SetConfig(ctx context.Context, account uint32, key, value string) error
 	AddTransport(ctx context.Context, account uint32, link string) error
 	StartIO(ctx context.Context, account uint32) error
+	Connectivity(ctx context.Context, account uint32) (uint32, error)
 	Events(ctx context.Context, account uint32) ([]deltachat.Event, error)
 	Chat(ctx context.Context, account, contact uint32) (uint32, error)
 	InviteLink(ctx context.Context, account uint32) (string, error)
@@ -74,6 +75,7 @@ type Folder struct {
 	web   http.RoundTripper
 	// rounds is codeRounds.
 	rounds int
+	now    func() time.Time // the wall clock
 }
 
 // pairing is pairing.json. The keys in it are the only proof of who somebody is. The
@@ -96,6 +98,8 @@ type pairing struct {
 	// PeerOwner and Paired are there only after the yes of the owner.
 	PeerOwner string    `json:"peer_owner,omitempty"`
 	Paired    time.Time `json:"paired,omitzero"`
+	// ID is new with each yes. The state of the engine has it too.
+	ID string `json:"id,omitempty"`
 }
 
 const (
@@ -134,7 +138,7 @@ func Open(dir string, out io.Writer, log *slog.Logger) (*Folder, error) {
 	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("%s must be a folder that only you can open: run chmod 700 on it", dir)
 	}
-	return &Folder{dir: dir, out: out, log: log, fetch: deltachat.Fetch, sync: (*os.File).Sync, rounds: codeRounds, point: func(string) {},
+	return &Folder{dir: dir, out: out, log: log, fetch: deltachat.Fetch, sync: (*os.File).Sync, rounds: codeRounds, now: func() time.Time { return time.Now().Round(0) }, point: func(string) {},
 		start: func(binary, accounts string) (Core, error) { return deltachat.Start(binary, accounts) }}, nil
 }
 

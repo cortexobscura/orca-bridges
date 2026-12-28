@@ -2,7 +2,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,7 +11,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 
 	"github.com/cortexobscura/orca-bridges/peer/internal/bridge"
@@ -33,21 +31,33 @@ pair goes on with a pairing that has begun, and is the way back after a block. p
 forgets the pairing, and begins again.
 each command takes -dir folder before its other words. the default is ~/.config/orca-peer`
 
-var errNotReady = errors.New("not ready")
+var (
+	errNotReady = errors.New("not ready")
+	errUsage    = errors.New(usage)
+)
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "orca-peer:", err)
+		fmt.Fprintln(os.Stderr, "orca-peer:", errorText(err))
 		os.Exit(1)
 	}
 }
 
+// errorText is an error for the terminal. It can have a text of core, and that one a text
+// of somebody else.
+func errorText(err error) string {
+	if errors.Is(err, errUsage) {
+		return usage
+	}
+	return bridge.CleanError(err)
+}
+
 func run(ctx context.Context, args []string, out, errOut io.Writer) (err error) {
 	if len(args) == 0 {
-		return errors.New(usage)
+		return errUsage
 	}
 	name := args[0]
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
@@ -69,10 +79,10 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 		words = 1
 	case "run", "status", "block":
 	default:
-		return errors.New(usage)
+		return errUsage
 	}
 	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != words {
-		return errors.New(usage)
+		return errUsage
 	}
 	if *dir == "" {
 		home, err := os.UserHomeDir()
@@ -110,7 +120,7 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) (err error) 
 	}
 	switch name {
 	case "setup", "pair":
-		t, err := openTerminal()
+		t, err := bridge.OpenTerminal()
 		if err != nil {
 			return err
 		}
@@ -145,58 +155,4 @@ func askInput(name, word string) ([]byte, error) {
 		return nil, fmt.Errorf("there is no job %q", name)
 	}
 	return json.Marshal(map[string]string{field: word})
-}
-
-// terminal is the one of the owner, and not stdin and stdout: those can be a file or a
-// log, and a link is a secret.
-type terminal struct {
-	*os.File
-	lines chan string
-}
-
-func openTerminal() (*terminal, error) {
-	f, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
-	if err != nil {
-		return nil, fmt.Errorf("this shows secrets and asks you, so it needs a terminal: %w", err)
-	}
-	t := &terminal{f, make(chan string)}
-	go func() {
-		defer close(t.lines)
-		for r := bufio.NewReader(f); ; {
-			line, err := r.ReadString('\n')
-			if err != nil {
-				return
-			}
-			t.lines <- strings.TrimSpace(line)
-		}
-	}()
-	return t, nil
-}
-
-func (t *terminal) Show(text string) error {
-	_, err := t.WriteString(text)
-	return err
-}
-
-func (t *terminal) Ask(ctx context.Context, question string) (string, error) {
-	// What was written before the question is no answer to it.
-	for early := true; early; {
-		select {
-		case _, early = <-t.lines:
-		default:
-			early = false
-		}
-	}
-	if err := t.Show(question); err != nil {
-		return "", err
-	}
-	select {
-	case line, ok := <-t.lines:
-		if !ok {
-			return "", errors.New("the terminal was closed")
-		}
-		return line, nil
-	case <-ctx.Done():
-		return "", ctx.Err()
-	}
 }

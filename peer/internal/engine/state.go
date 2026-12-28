@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/cortexobscura/orca-bridges/core/statefile"
 	"github.com/cortexobscura/orca-bridges/core/strict"
@@ -28,6 +31,7 @@ const (
 // read again.
 type state struct {
 	Version int    `json:"version"`
+	Pairing string `json:"pairing"`           // the id of the pairing that it belongs to
 	Stopped string `json:"stopped,omitempty"` // why. only a yes makes it empty again
 	Stop    string `json:"stop,omitempty"`    // the id of this stop, which the yes must name
 
@@ -108,7 +112,7 @@ func readState(dir string) (state, error) {
 		return state{}, err
 	}
 	if !found {
-		return state{Version: 1, Seen: map[string]time.Time{}, Orders: map[string]own{}, Used: map[string]int{}}, nil
+		return state{}, errNoState
 	}
 	var s state
 	if err := strict.Decode(raw, &s); err != nil {
@@ -118,6 +122,22 @@ func readState(dir string) (state, error) {
 		return s, errors.New(stateFile + " is damaged, or from another version")
 	}
 	return s, nil
+}
+
+const wayBack = ", so nobody knows which orders were done. run orca-peer block, and then orca-peer pair"
+
+var (
+	errNoState    = errors.New(stateFile + " is missing" + wayBack)
+	errOtherState = errors.New(stateFile + " belongs to another pairing" + wayBack)
+)
+
+// stateOf returns the state of a pairing, and of no other one.
+func stateOf(dir, pairing string) (state, error) {
+	s, err := readState(dir)
+	if err == nil && (pairing == "" || s.Pairing != pairing) {
+		err = errOtherState
+	}
+	return s, err
 }
 
 func save(path string, v any, sync func(*os.File) error) error {
@@ -171,13 +191,18 @@ func Yes(dir, stop string) error {
 // the last message before it, and past are the former members of now. What waits from
 // before goes away: orders, jobs, answers and a stop. The ledger and the caps stay, so
 // that nothing runs a second time.
-func Begin(dir string, from uint64, past []string) error {
+//
+// Only this makes a state that is missing. pairing is the id of the pairing from now on.
+func Begin(dir, pairing string, from uint64, past []string) error {
 	unlock, err := Lock(filepath.Join(dir, "lock"))
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	s, err := readState(dir)
+	if errors.Is(err, errNoState) {
+		s, err = state{Version: 1, Seen: map[string]time.Time{}, Orders: map[string]own{}, Used: map[string]int{}}, nil
+	}
 	if err != nil {
 		return err
 	}
@@ -190,22 +215,33 @@ func Begin(dir string, from uint64, past []string) error {
 			return err
 		}
 	}
-	s.From, s.Handled, s.Past = from, nil, past
+	s.Pairing, s.From, s.Handled, s.Past = pairing, from, nil, past
 	s.Jobs, s.Outbox, s.Stopped, s.Stop = nil, nil, "", ""
 	return save(filepath.Join(dir, stateFile), s, (*os.File).Sync)
 }
 
-// Counts says how many jobs of the peer wait, how many messages wait to go out, and how
-// many own orders have no answer.
-func Counts(dir string) (jobs, messages, open int, err error) {
-	s, err := readState(dir)
+// Report is what the state says to the owner.
+type Report struct {
+	Why, Stop string // of a stop
+	Jobs      int    // of the peer, that wait
+	Messages  int    // that wait to go out
+	Open      int    // own orders with no answer
+	Busy      bool   // a job has begun
+}
+
+// Look reads the state of a pairing. It works while an engine runs.
+func Look(dir, pairing string) (Report, error) {
+	s, err := stateOf(dir, pairing)
+	r := Report{Why: s.Stopped, Stop: s.Stop, Jobs: len(s.Jobs), Messages: len(s.Outbox)}
 	for _, o := range s.Orders {
 		if o.Status == "" {
-			open++
+			r.Open++
 		}
 	}
 	placed, _ := filepath.Glob(filepath.Join(dir, orders, "*.json"))
-	return len(s.Jobs), len(s.Outbox), open + len(placed), err
+	r.Open += len(placed)
+	r.Busy = len(s.Jobs) > 0 && s.Jobs[0].Tries > 0
+	return r, err
 }
 
 // answerFile is what the owner reads. The text is from the peer.
@@ -216,5 +252,27 @@ type answerFile struct {
 	Status string          `json:"status"`
 	Late   bool            `json:"late,omitempty"`
 	At     time.Time       `json:"at"`
-	Text   string          `json:"text"`
+	Text   plain           `json:"text"`
+}
+
+// plain is a text whose json has each character that nobody sees as its number. Some of
+// them change the order in which a terminal shows the others.
+type plain string
+
+// MarshalJSON writes the text.
+func (p plain) MarshalJSON() ([]byte, error) {
+	raw, err := json.Marshal(string(p))
+	var out []byte
+	for _, r := range string(raw) {
+		switch {
+		case unicode.IsPrint(r):
+			out = utf8.AppendRune(out, r)
+		case r > 0xFFFF:
+			one, two := utf16.EncodeRune(r)
+			out = fmt.Appendf(out, `\u%04x\u%04x`, one, two)
+		default:
+			out = fmt.Appendf(out, `\u%04x`, r)
+		}
+	}
+	return out, err
 }

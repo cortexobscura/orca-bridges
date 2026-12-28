@@ -7,10 +7,13 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/cortexobscura/orca-bridges/core/deltachat"
 	"github.com/cortexobscura/orca-bridges/core/statefile"
+	"github.com/cortexobscura/orca-bridges/core/strict"
 	"github.com/cortexobscura/orca-bridges/peer/internal/delta"
 	"github.com/cortexobscura/orca-bridges/peer/internal/engine"
 	"github.com/cortexobscura/orca-bridges/peer/internal/job"
@@ -25,8 +28,74 @@ const (
 	slept      = time.Minute // a pause that took so much longer was a sleep of the computer
 )
 
-func (f *Folder) setBlock() error {
-	return statefile.Writer{Sync: f.sync}.Save(f.in(blockedFile), block{ID: message.NewID(), At: time.Now().UTC()})
+func (f *Folder) setBlock() (id string, err error) {
+	b := block{ID: message.NewID(), At: time.Now().UTC()}
+	return b.ID, statefile.Writer{Sync: f.sync}.Save(f.in(blockedFile), b)
+}
+
+// round is run.json: what the running program says about itself. The lock alone only says
+// that something runs.
+type round struct {
+	At time.Time `json:"at"` // of the last good round, or of the start
+	// Works is true when the last round was good and core had a connection.
+	Works bool `json:"works"`
+}
+
+const (
+	roundFile = "run.json"
+	roundSave = 10 * time.Second // while nothing changes
+	// A good round must not be older. A job can need more than four minutes for its model,
+	// and some more for its pages.
+	roundAge = 2 * time.Minute
+	jobAge   = 10 * time.Minute
+)
+
+// good notes the end of a round, or that there is none. A power cut may lose it.
+func (f *Folder) good(last *round, works bool) error {
+	now := f.now()
+	if age := now.Sub(last.At); works == last.Works && age >= 0 && age < roundSave {
+		return nil
+	}
+	*last = round{now.UTC(), works}
+	return statefile.Writer{Sync: func(*os.File) error { return nil }}.Save(f.in(roundFile), *last)
+}
+
+// noRound says that what has the lock now is not run.
+func (f *Folder) noRound() error {
+	err := os.Remove(f.in(roundFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// program says what the program does now, and if it does its work.
+func (f *Folder) program(busy bool) (text string, ok bool) {
+	if !f.running() {
+		return "does not run", false
+	}
+	raw, err := strict.ReadFile(f.in(roundFile), roundFile, 1<<10)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "does not run now, because orca-peer setup or pair is open", false
+	}
+	var last round
+	if err == nil {
+		err = strict.Decode(raw, &last)
+	}
+	limit := roundAge
+	if busy {
+		limit = jobAge
+	}
+	at := last.At.Local().Format(time.DateTime)
+	switch age := f.now().Sub(last.At); {
+	case err != nil:
+		return "runs, but nobody knows if it works: " + err.Error(), false
+	case !last.Works:
+		return "is open, but does not work now: it has no connection to the relay, or an error comes again and again. the log says more", false
+	case age > limit || age < -limit:
+		return "hangs. it did nothing since " + at + ". end it, and start it again", false
+	}
+	return "runs, and worked at " + at, true
 }
 
 // ready returns the pairing when the owner said yes to it and there is no block.
@@ -56,10 +125,13 @@ func (f *Folder) Run(ctx context.Context) error {
 		return err
 	}
 	f.log.Info("start")
-	worked := false
+	worked, last := false, round{}
+	if err := f.good(&last, false); err != nil {
+		return err
+	}
 	for wait := retryFirst; ; wait = min(2*wait, retryMax) {
 		begin := time.Now()
-		err := f.session(ctx, p, func() { worked = true })
+		err := f.session(ctx, p, &last, func() { worked = true })
 		switch {
 		case f.blocked().ID != "":
 			f.log.Warn("stopped by a block of the owner")
@@ -75,16 +147,22 @@ func (f *Folder) Run(ctx context.Context) error {
 			wait = retryFirst
 		}
 		f.log.Warn("the connection ended, and begins again", "error", err, "in", wait.String())
-		select {
-		case <-ctx.Done():
-		case <-time.After(wait):
+		if err := f.good(&last, false); err != nil {
+			return err
+		}
+		// A block does not wait for the next try.
+		for end := time.Now().Add(wait); time.Now().Before(end) && ctx.Err() == nil && f.blocked().ID == ""; {
+			select {
+			case <-ctx.Done():
+			case <-time.After(blockLook):
+			}
 		}
 	}
 }
 
 // session is one core with one engine, until the first error. begun is called when both
 // could be opened.
-func (f *Folder) session(ctx context.Context, p pairing, begun func()) error {
+func (f *Folder) session(ctx context.Context, p pairing, last *round, begun func()) error {
 	l, err := f.open(ctx, "")
 	if err != nil {
 		return err
@@ -102,7 +180,7 @@ func (f *Folder) session(ctx context.Context, p pairing, begun func()) error {
 	if err != nil {
 		return err
 	}
-	e, err := engine.Open(f.dir, g, p.keys(), f.log)
+	e, err := engine.Open(f.dir, p.ID, g, p.keys(), f.log)
 	if err != nil {
 		return err
 	}
@@ -122,9 +200,16 @@ func (f *Folder) session(ctx context.Context, p pairing, begun func()) error {
 		if err := e.Round(ctx); err != nil {
 			return err
 		}
+		connection, err := l.Connectivity(ctx, l.account)
+		if err != nil {
+			return err
+		}
+		if err := f.good(last, connection >= deltachat.Connected); err != nil {
+			return err
+		}
 		// An event only says "look now". A change of the group is one too, also when its
 		// note was deleted at once.
-		before := time.Now().Round(0)
+		before := f.now()
 		if _, err := l.next(ctx, roundPause); err != nil {
 			return err
 		}
@@ -135,7 +220,7 @@ func (f *Folder) session(ctx context.Context, p pairing, begun func()) error {
 				more = false
 			}
 		}
-		if time.Now().Round(0).Sub(before) > slept {
+		if f.now().Sub(before) > slept {
 			return errors.New("the computer slept")
 		}
 	}
@@ -201,20 +286,20 @@ func (f *Folder) Status() (ok bool, err error) {
 		say("blocked", "since %s. the way back is orca-peer pair", b.At.Local().Format(time.DateTime))
 		ok = false
 	}
-	why, stop, err := engine.Stopped(f.dir)
-	if err != nil {
-		return false, err
+	var state engine.Report
+	if p.complete() {
+		if state, err = engine.Look(f.dir, p.ID); err != nil {
+			say("state", "%v", err)
+			ok = false
+		} else {
+			say("waiting", "%d jobs of the peer, %d messages to go out, %d own orders with no answer", state.Jobs, state.Messages, state.Open)
+		}
 	}
-	if why != "" {
-		say("stopped", "%s", why)
-		say("", "look at the members in your app. when all is right: orca-peer allow %s", stop)
+	if state.Why != "" {
+		say("stopped", "%s", state.Why)
+		say("", "look at the members in your app. when all is right: orca-peer allow %s", state.Stop)
 		ok = false
 	}
-	jobs, messages, open, err := engine.Counts(f.dir)
-	if err != nil {
-		return false, err
-	}
-	say("waiting", "%d jobs of the peer, %d messages to go out, %d own orders with no answer", jobs, messages, open)
 	list, err := job.LoadList(f.in("jobs.json"))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -233,12 +318,9 @@ func (f *Folder) Status() (ok bool, err error) {
 	default:
 		say("check-pr", "has a model. it runs only when it is on the list")
 	}
-	if f.running() {
-		say("program", "runs")
-	} else {
-		say("program", "does not run")
-		ok = false
-	}
+	text, works := f.program(state.Busy)
+	say("program", "%s", text)
+	ok = ok && works
 	say("log", "%s", LogPath(f.dir))
 	return ok, nil
 }

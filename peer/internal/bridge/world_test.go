@@ -41,8 +41,11 @@ type side struct {
 	shown  buffer
 
 	to, from *way   // the other owner
-	say      string // to the question about the code
+	paste    string // what the other owner sends after the link
+	say      string // yes is the end of the code, and each other word is written as it is
 	before   func() // runs before that answer
+	term     *terminal
+	keys     *keyboard
 	reads    atomic.Int32
 	during   func(context.Context) // while a job reads the web
 	die      func(point string) bool
@@ -169,14 +172,78 @@ func (s *side) hello(link, word string) {
 	}
 }
 
+// Ask asks with the real terminal, so that what was written too early comes there too.
 func (s *side) Ask(ctx context.Context, question string) (string, error) {
-	if strings.Contains(question, "paste the invite link") {
-		return s.from.wait(ctx)
+	if s.term == nil {
+		s.keys = &keyboard{side: s, typed: make(chan string), gone: make(chan struct{})}
+		s.term = newTerminal(s.keys)
+		s.t.Cleanup(s.hangUp)
 	}
-	if s.before != nil && strings.Contains(question, "same code") {
-		s.before()
+	return s.term.Ask(ctx, question)
+}
+
+// hangUp ends the terminal of a program that ended.
+func (s *side) hangUp() {
+	if s.term != nil {
+		close(s.keys.gone)
+		close(s.term.ended)
+		s.term = nil
 	}
-	return s.say, ctx.Err()
+}
+
+// keyboard is the other end of the terminal: the owner, who reads a question and writes.
+type keyboard struct {
+	side  *side
+	typed chan string
+	rest  string
+	gone  chan struct{}
+}
+
+func (k *keyboard) Read(p []byte) (int, error) {
+	if k.rest == "" {
+		select {
+		case k.rest = <-k.typed:
+		case <-k.gone:
+			return 0, io.EOF
+		}
+	}
+	n := copy(p, k.rest)
+	k.rest = k.rest[n:]
+	return n, nil
+}
+
+// Write shows a question, and the owner writes the answer to it.
+func (k *keyboard) Write(p []byte) (int, error) {
+	s, question := k.side, string(p)
+	_, _ = s.shown.Write(p)
+	link := strings.Contains(question, "paste the invite link")
+	word := s.say
+	if strings.Contains(question, "last five digits") {
+		if s.before != nil {
+			s.before()
+		}
+		if codes := codeForm.FindAllString(s.shown.String(), -1); word == "yes" {
+			last := codes[len(codes)-1]
+			word = last[len(last)-endDigits:]
+		}
+	}
+	if word == "-" && !link {
+		return len(p), nil // the owner writes nothing
+	}
+	go func() {
+		if link {
+			text, err := s.from.wait(s.t.Context())
+			if err != nil {
+				return
+			}
+			word = text + s.paste
+		}
+		select {
+		case k.typed <- word + "\n":
+		case <-k.gone:
+		}
+	}()
+	return len(p), nil
 }
 
 // try runs a command, and returns errKilled when it was killed.
@@ -188,6 +255,7 @@ func (s *side) try(run func(context.Context) error) (err error) {
 			panic(p)
 		}
 	}()
+	s.hangUp() // the terminal of the program before
 	// No clock but the one of the test: what hangs ends at once.
 	ctx, cancel := context.WithTimeout(s.t.Context(), 24*time.Hour)
 	defer cancel()

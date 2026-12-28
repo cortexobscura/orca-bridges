@@ -12,6 +12,7 @@ import (
 	"github.com/cortexobscura/orca-bridges/core/deltachat"
 	"github.com/cortexobscura/orca-bridges/peer/internal/delta"
 	"github.com/cortexobscura/orca-bridges/peer/internal/engine"
+	"github.com/cortexobscura/orca-bridges/peer/internal/message"
 )
 
 const (
@@ -44,6 +45,9 @@ func (f *Folder) Pair(ctx context.Context, t Terminal, how How) error {
 	}
 	if p.Owner == "" {
 		return errNoOwner
+	}
+	if err := f.noRound(); err != nil {
+		return err
 	}
 	was := f.blocked()
 	if p.complete() && was.ID == "" && !how.Fresh {
@@ -98,7 +102,7 @@ func (f *Folder) pairEnd(ctx context.Context, was block, err error) error {
 // before, so that a block also counts for a message that waits for the network.
 func (f *Folder) prepare(ctx context.Context, l *link, p *pairing, how How) error {
 	if p.complete() {
-		if err := l.takeBack(ctx, p.Chat); err != nil {
+		if err := l.takeBack(ctx, *p); err != nil {
 			return err
 		}
 	}
@@ -128,28 +132,45 @@ func (f *Folder) prepare(ctx context.Context, l *link, p *pairing, how How) erro
 	return f.save(*p)
 }
 
-// takeBack deletes the own texts that the relay does not have yet.
-func (l *link) takeBack(ctx context.Context, chat uint32) error {
-	ids, err := l.MessageIDs(ctx, l.account, chat)
+// takeBack deletes the own texts that the relay does not have yet. Core is not online, so
+// nobody can take a message away that cannot be read, and it can be one of ours. So it is
+// deleted too: here only, and the owner looks at the group and the code again anyway.
+func (l *link) takeBack(ctx context.Context, p pairing) error {
+	g, err := delta.Open(ctx, l, l.account, p.Chat, p.Self, nil)
+	if err != nil {
+		return err
+	}
+	ids, err := g.Messages(ctx, 0)
+	if errors.Is(err, delta.ErrNoGroup) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	for _, id := range ids {
-		m, err := l.Message(ctx, l.account, id)
-		if _, broken := errors.AsType[*deltachat.RPCError](err); broken {
-			continue // it is not one that waits to go out
-		}
-		if err != nil {
+		m, err := g.Message(ctx, id)
+		unreadable := errors.Is(err, engine.ErrUnreadable)
+		switch {
+		case errors.Is(err, engine.ErrGone):
+			continue
+		case err != nil && !unreadable:
 			return err
+		case !unreadable && (m.Key != p.Self || m.Change || m.Out == engine.Delivered):
+			continue
 		}
-		if m.FromID == deltachat.SelfID && !m.IsInfo && m.State < deltachat.StateDelivered {
-			if err := l.Delete(ctx, l.account, id); err != nil {
-				return err
+		if err := l.Delete(ctx, l.account, uint32(id)); err != nil { // #nosec G115 -- it is from the list of core
+			if unreadable {
+				err = fmt.Errorf("%w: message %d: %w", errDamaged, id, err)
 			}
+			return err
 		}
 	}
 	return nil
 }
+
+// errDamaged is the one case with no way back in this folder.
+var errDamaged = errors.New("core can neither read nor delete a message. it can be an old one for the peer, so the bot does not go online any more. " +
+	"make a new bot in another folder, with orca-peer setup -dir folder, and pair it")
 
 // make makes the group with its owner, and shows the link until the other bot is in.
 func (f *Folder) make(ctx context.Context, l *link, t Terminal, p *pairing) (err error) {
@@ -173,7 +194,8 @@ func (f *Folder) make(ctx context.Context, l *link, t Terminal, p *pairing) (err
 			return err
 		}
 	}
-	f.say("a bot joined with the link, and the link does not work any more. waiting for its owner")
+	f.say("a bot joined with the link, and the link does not work any more. waiting for its owner.\n" +
+		"when the other side does not have the group, somebody else used the link: press ctrl-c, and run orca-peer pair -new")
 	members, err := l.wait(ctx, p.Chat, func(members []uint32) bool { return len(members) >= 4 })
 	if err != nil {
 		return err
@@ -247,7 +269,7 @@ func (f *Folder) findPeer(ctx context.Context, l *link, p *pairing, members []ui
 	var joined []uint32
 	for _, id := range ids {
 		m, err := l.Message(ctx, l.account, id)
-		if _, broken := errors.AsType[*deltachat.RPCError](err); err != nil && !broken {
+		if err != nil && !delta.AboutOne(err) {
 			return err
 		}
 		if err == nil && m.IsInfo && m.Kind == deltachat.MemberAdded && m.FromID == deltachat.SelfID && m.About != p.Contact &&
@@ -366,7 +388,9 @@ func (f *Folder) see(ctx context.Context, l *link, p pairing) (engine.Keys, *del
 // confirm shows the code. The yes counts only for the four keys in it, and only when they
 // are still the four in the group.
 func (f *Folder) confirm(ctx context.Context, l *link, t Terminal, p pairing, was block) error {
-	// The last notes about the join can come some moments after the members.
+	// The last notes about the join can come some moments after the members. One that comes
+	// after the yes is a stop.
+	f.point("four")
 	if err := l.quiet(ctx, p.Chat); err != nil {
 		return err
 	}
@@ -374,7 +398,8 @@ func (f *Folder) confirm(ctx context.Context, l *link, t Terminal, p pairing, wa
 	if err != nil {
 		return err
 	}
-	if err := t.Show("\nboth owners see a code now:\n\n    " + code(keys, f.rounds) + "\n\n" +
+	shown := code(keys, f.rounds)
+	if err := t.Show("\nboth owners see a code now:\n\n    " + shown + "\n\n" +
 		"read it to each other, all of it, over the phone or side by side. not in this group.\n"); err != nil {
 		return err
 	}
@@ -391,8 +416,9 @@ func (f *Folder) confirm(ctx context.Context, l *link, t Terminal, p pairing, wa
 		f.log.Warn("the owner said no to the code")
 		return errors.New("the bot forgot this pairing. somebody can be between you, or one of you has a pairing from before. " +
 			"begin again on both sides, with a new link over another way")
-	case !isYes(answer):
-		return errors.New("that is no yes, so nothing was changed. run orca-peer pair to see the code again")
+	case strings.Join(strings.Fields(answer), "") != shown[len(shown)-endDigits:]:
+		// A yes is not enough: it can be written before the code is there.
+		return errors.New("that is not the end of the code, so nothing was changed. run orca-peer pair to see the code again")
 	}
 	now, g, err := f.see(ctx, l, p)
 	if err != nil {
@@ -409,7 +435,8 @@ func (f *Folder) confirm(ctx context.Context, l *link, t Terminal, p pairing, wa
 	if err != nil {
 		return err
 	}
-	if err := engine.Begin(f.dir, from, past); err != nil {
+	p.ID = message.NewID()
+	if err := engine.Begin(f.dir, p.ID, from, past); err != nil {
 		return err
 	}
 	f.point("began")
@@ -421,18 +448,21 @@ func (f *Folder) confirm(ctx context.Context, l *link, t Terminal, p pairing, wa
 	if err := f.unblock(was); err != nil {
 		return err
 	}
-	f.log.Info("paired", "code", code(keys, f.rounds))
+	f.log.Info("paired", "code", shown)
 	f.say("paired. next: write your job list, and then orca-peer run")
 	return nil
 }
 
+// endDigits is how much of the code the owner writes: its last group.
+const endDigits = 5
+
 func isYes(answer string) bool { return strings.EqualFold(strings.TrimSpace(answer), "yes") }
 
-// answer asks for the yes, and does not wait for it any more when core ends.
+// answer asks for the end of the code, and does not wait for it any more when core ends.
 func (f *Folder) answer(ctx context.Context, l *link, t Terminal) (string, error) {
 	ctx, cancel := l.while(ctx)
 	defer cancel()
-	return t.Ask(ctx, "does the other owner have the same code? write yes or no: ")
+	return t.Ask(ctx, "when it is the same, write the last five digits, as the other owner reads them to you.\nwhen it is not, write no: ")
 }
 
 // while returns a context that also ends with core.
@@ -460,7 +490,7 @@ func (l *link) last(ctx context.Context, p pairing) (uint64, error) {
 	for _, id := range ids {
 		if !p.complete() {
 			m, err := l.Message(ctx, l.account, id)
-			if _, broken := errors.AsType[*deltachat.RPCError](err); err != nil && !broken {
+			if err != nil && !delta.AboutOne(err) {
 				return 0, err
 			}
 			// One that cannot be read counts as a note.
@@ -494,14 +524,23 @@ func (l *link) quiet(ctx context.Context, chat uint32) error {
 // Block stops everything from and to the peer. It only writes a file, so it works with no
 // network and while the program hangs. The running program ends itself and core.
 func (f *Folder) Block(ctx context.Context) error {
-	if err := f.setBlock(); err != nil {
+	id, err := f.setBlock()
+	if err != nil {
 		return fmt.Errorf("NOT blocked. end the program by hand: %w", err)
 	}
 	for begin := time.Now(); time.Since(begin) < blockWait; {
 		unlock, err := f.lock()
 		if err == nil {
-			f.log.Warn("the owner blocked the peer")
+			// A pair that ended just now can have removed this block together with the one
+			// before. From here on, nobody else can.
+			if f.blocked().ID != id {
+				_, err = f.setBlock()
+			}
 			unlock()
+			if err != nil {
+				return fmt.Errorf("NOT blocked: %w", err)
+			}
+			f.log.Warn("the owner blocked the peer")
 			f.say("blocked. nothing comes from the peer or goes to it, also after a restart.\nthe way back is orca-peer pair")
 			return nil
 		}
@@ -528,5 +567,6 @@ func (f *Folder) unblock(was block) error {
 	if now.ID == "" {
 		return nil
 	}
+	f.point("unblocks")
 	return os.Remove(f.in(blockedFile))
 }

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -196,7 +197,7 @@ func TestBlockedPairing(t *testing.T) {
 		}
 		w.b.before = func() {
 			w.b.before = nil
-			if err := w.b.f.setBlock(); err != nil {
+			if _, err := w.b.f.setBlock(); err != nil {
 				t.Error(err)
 			}
 		}
@@ -224,7 +225,7 @@ func TestBlockAtTheStart(t *testing.T) {
 			t.Fatal(err)
 		}
 		w.b.f.start = func(string, string) (Core, error) {
-			if err := w.b.f.setBlock(); err != nil {
+			if _, err := w.b.f.setBlock(); err != nil {
 				t.Error(err)
 			}
 			return w.b.bot.Start(), nil
@@ -268,6 +269,64 @@ func TestBlockWithAnotherOwner(t *testing.T) {
 		}
 		if err := w.a.pair(How{}); !errors.Is(err, errMembers) || w.a.f.blocked().ID == "" {
 			t.Errorf("got %v", err)
+		}
+	})
+}
+
+// TestBlockInAPause: a block also counts at once while the program waits for its next try.
+func TestBlockInAPause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := paired(t)
+		w.b.bot.Fail = func(method string, _ uint32) error {
+			if method == "PastMembers" {
+				return errors.New("core ended")
+			}
+			return nil
+		}
+		ended := make(chan error, 1)
+		go func() { ended <- w.b.f.Run(t.Context()) }()
+		time.Sleep(10*time.Minute + 5*time.Second)
+		begin := time.Now()
+		if err := w.b.f.Block(t.Context()); err != nil || time.Since(begin) > time.Second {
+			t.Errorf("%v after %s", err, time.Since(begin))
+		}
+		if err := <-ended; !errors.Is(err, errBlocked) {
+			t.Errorf("it ended with %v", err)
+		}
+	})
+}
+
+// TestNewBlock: a block in the moment in which the yes lifts the old one is still there.
+func TestNewBlock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := paired(t)
+		if err := w.b.f.Block(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		w.b.f.point = func(point string) {
+			if point == "unblocks" {
+				go func() { done <- w.b.f.Block(t.Context()) }()
+				time.Sleep(time.Second)
+			}
+		}
+		_ = w.b.pair(How{})
+		if err := <-done; err != nil || w.b.f.blocked().ID == "" {
+			t.Errorf("%v, and the block is %+v", err, w.b.f.blocked())
+		}
+	})
+}
+
+// TestSleep: after a sleep of the computer the connection is a new one.
+func TestSleep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := paired(t)
+		// In the middle of a pause, and not at the moment of a round.
+		var slept atomic.Int64
+		w.b.f.now = func() time.Time { return time.Now().Add(time.Duration(slept.Load())) }
+		go func() { time.Sleep(time.Minute + 137*time.Millisecond); slept.Store(int64(time.Hour)) }()
+		if err := w.b.run(2 * time.Minute); err != nil || strings.Count(w.b.log.String(), "the computer slept") != 1 || strings.Count(w.b.log.String(), "msg=connected") != 2 {
+			t.Errorf("%v\n%s", err, &w.b.log)
 		}
 	})
 }
@@ -350,11 +409,89 @@ func TestStatus(t *testing.T) {
 		status(false, "since", code(w.a.pairing().keys(), fewRounds), "does not run")
 		w.a.write("jobs.json", list)
 		w.a.write("model.json", "{")
+		var broken atomic.Bool
+		w.a.bot.Fail = func(method string, _ uint32) error {
+			if method == "Members" && broken.Load() {
+				return errors.New("core gave no answer")
+			}
+			return nil
+		}
 		go func() { _ = w.a.run(time.Minute) }()
 		time.Sleep(10 * time.Second)
-		status(true, "1 on the list", "check-pr: off: model.json", "program:  runs")
+		status(true, "1 on the list", "check-pr: off: model.json", "program:  runs, and worked at")
 		time.Sleep(time.Hour)
+
+		// It is open, and does not work.
+		go func() { _ = w.a.run(20 * time.Minute) }()
+		time.Sleep(time.Minute)
+		w.a.bot.SetDown(true)
+		time.Sleep(5 * time.Second)
+		status(false, "no connection to the relay")
+		w.a.bot.SetDown(false)
+		time.Sleep(5 * time.Second)
+		status(true, "runs, and worked at")
+		broken.Store(true)
+		time.Sleep(5 * time.Minute)
+		status(false, "an error comes again")
+		broken.Store(false)
+		time.Sleep(2 * time.Minute)
+		status(true)
+		w.a.write(roundFile, "{")
+		status(false, "nobody knows")
+		w.a.write(roundFile, `{"at":"`+time.Now().Add(-roundAge-time.Second).UTC().Format(time.RFC3339)+`","works":true}`)
+		status(false, "hangs")
+		time.Sleep(time.Hour)
+
+		// A pairing is open.
+		w.a.write(roundFile, `{"at":"`+time.Now().UTC().Format(time.RFC3339)+`","works":true}`)
+		if err := w.a.f.Block(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		status(false, "blocked:  since", "does not run")
+		w.a.before = func() { status(false, "setup or pair is open") }
+		if err := w.a.pair(How{}); err != nil {
+			t.Fatal(err)
+		}
+		status(false, "does not run")
+		if err := os.Remove(w.a.f.in("state.json")); err != nil {
+			t.Fatal(err)
+		}
+		status(false, "state.json is missing")
+		if err := w.a.run(time.Minute); err == nil || !strings.Contains(err.Error(), "state.json is missing") {
+			t.Errorf("run with no state: %v", err)
+		}
 	})
+}
+
+// TestBusy: a job may take longer than a round with none.
+func TestBusy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		f := w.b.f
+		unlock, err := f.lock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unlock()
+		for age, busy := range map[time.Duration]bool{roundAge + time.Minute: true, jobAge - time.Second: true, roundAge - time.Second: false} {
+			w.b.write(roundFile, `{"at":"`+time.Now().Add(-age).UTC().Format(time.RFC3339)+`","works":true}`)
+			if text, ok := f.program(busy); !ok {
+				t.Errorf("%s, busy %v: %s", age, busy, text)
+			}
+		}
+		w.b.write(roundFile, `{"at":"`+time.Now().Add(-jobAge-time.Minute).UTC().Format(time.RFC3339)+`","works":true}`)
+		if _, ok := f.program(true); ok {
+			t.Error("a job that never ends")
+		}
+	})
+}
+
+// TestCleanError: a text of core in an error cannot make a line or change the terminal.
+func TestCleanError(t *testing.T) {
+	got := CleanError(errors.New("core ended: \x1b[2J\npaired. next: ok \u202e at https://i.delta.chat/#ABCDEF&s=abc " + strings.Repeat("x", 5000)))
+	if strings.ContainsAny(got, "\x1b\n\u202e") || strings.Contains(got, "ABCDEF") || len(got) > maxError+100 || !strings.HasPrefix(got, `core ended: \x1b[2J; paired`) {
+		t.Errorf("%q", got)
+	}
 }
 
 // TestLog: no text can fake a line, change the terminal or fill the file, and no link, no

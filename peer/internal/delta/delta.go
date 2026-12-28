@@ -140,7 +140,7 @@ func (g *Group) Message(ctx context.Context, id uint64) (engine.Message, error) 
 	}
 	for try := 1; ; try++ {
 		m, err := g.load(ctx, uint32(id))
-		if err == nil || !aboutOne(err) {
+		if err == nil || !AboutOne(err) {
 			return m, err
 		}
 		ids, broken := g.ids(ctx)
@@ -161,8 +161,8 @@ func (g *Group) Message(ctx context.Context, id uint64) (engine.Message, error) 
 	}
 }
 
-// aboutOne tells if an error can be about one message alone.
-func aboutOne(err error) bool {
+// AboutOne tells if an error can be about one message alone.
+func AboutOne(err error) bool {
 	if e, ok := errors.AsType[*deltachat.RPCError](err); ok {
 		return e.Code == errorCall
 	}

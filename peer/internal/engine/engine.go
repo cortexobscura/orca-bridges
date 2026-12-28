@@ -79,8 +79,8 @@ type Engine struct {
 }
 
 // Open takes the folder of the bridge, and ends a model run that a killed one left
-// behind. Begin comes before it, one time for each pairing.
-func Open(dir string, t Transport, keys Keys, log *slog.Logger) (*Engine, error) {
+// behind. Begin comes before it, one time for each pairing, with the same id.
+func Open(dir, pairing string, t Transport, keys Keys, log *slog.Logger) (*Engine, error) {
 	info, err := os.Stat(dir)
 	if err != nil {
 		return nil, err
@@ -98,7 +98,7 @@ func Open(dir string, t Transport, keys Keys, log *slog.Logger) (*Engine, error)
 	e := &Engine{dir: dir, transport: t, keys: keys, log: log, unlock: unlock,
 		now: time.Now, pause: pause, point: func(string) {}, sync: (*os.File).Sync, given: map[uint64]time.Time{}}
 	if err = model.EndOld(dir); err == nil {
-		e.st, err = readState(dir)
+		e.st, err = stateOf(dir, pairing)
 	}
 	if err != nil {
 		e.Close()
@@ -376,7 +376,8 @@ func (e *Engine) read(m arrival) error {
 	}
 	in, err := message.Decode(m.Text)
 	if err != nil {
-		e.log.Warn("unreadable", "message", m.id, "why", fmt.Sprintf("%.200s", err))
+		// The error can have words of the peer, and a bot can read the log.
+		e.log.Warn("unreadable", "message", m.id, "why", "it is not an order or an answer in the right form")
 		return nil
 	}
 	if in.Kind == message.Answer {
@@ -463,13 +464,13 @@ func (e *Engine) answered(in message.Message) error {
 }
 
 // write makes the file for the owner. After a crash it is written again. A terminal
-// can show the text: it has no control characters.
+// can show the file: it has no control characters, and none that nobody sees.
 func (e *Engine) write(id string, o own, text string, late bool) error {
 	if err := os.MkdirAll(filepath.Join(e.dir, answers), 0o700); err != nil {
 		return err
 	}
 	err := save(filepath.Join(e.dir, answers, id+".json"), answerFile{Order: id, Job: o.Job, Input: o.Input,
-		Status: o.Status, Late: late, At: e.now().UTC(), Text: secret.Clean(text)}, e.sync)
+		Status: o.Status, Late: late, At: e.now().UTC(), Text: plain(secret.Clean(text))}, e.sync)
 	e.point("written")
 	return err
 }

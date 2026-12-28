@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cortexobscura/orca-bridges/core/deltachat"
 	"github.com/cortexobscura/orca-bridges/peer/internal/engine"
 )
 
@@ -134,6 +135,47 @@ func TestNothingBeforeTheYes(t *testing.T) {
 	})
 }
 
+// TestOnlyTheEnd: only the last five digits of the code are a yes to it.
+func TestOnlyTheEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := paired(t)
+		shown := code(w.b.pairing().keys(), fewRounds)
+		if err := w.b.f.Block(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for _, word := range []string{"YES", " yes", "y", "", shown, shown[:5], shown[len(shown)-4:], "0" + shown[len(shown)-5:]} {
+			w.b.say = word
+			if err := w.b.pair(How{}); err == nil || !strings.Contains(err.Error(), "not the end of the code") || w.b.f.blocked().ID == "" {
+				t.Errorf("%q: %v", word, err)
+			}
+		}
+		w.b.say = " " + shown[len(shown)-5:len(shown)-2] + " " + shown[len(shown)-2:] + " "
+		if err := w.b.pair(How{}); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// TestPaste: lines that came with the link answer nothing, also when they have the end of
+// the code. Somebody in the middle can know all four keys before.
+func TestPaste(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.a.setup()
+		w.b.setup()
+		shown := code(engine.Keys{Self: w.a.bot.Key, Peer: w.b.bot.Key, People: [2]string{w.a.person.Key, w.b.person.Key}}, fewRounds)
+		w.b.paste = "\n\nyes\n" + strings.Repeat(shown[len(shown)-5:]+"\n", 5)
+		w.b.say = "-" // nothing more
+		go func() { _ = w.a.pair(How{}) }()
+		if err := w.b.pair(How{Join: true}); err == nil || w.b.pairing().complete() {
+			t.Error("a paste said yes to the code")
+		}
+		if !strings.Contains(w.b.shown.String(), shown) {
+			t.Error("there was no code")
+		}
+	})
+}
+
 // TestNoYes: any other word changes nothing, and no forgets the group.
 func TestNoYes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -160,7 +202,7 @@ func TestNoYes(t *testing.T) {
 		if w.a.pair(How{}) == nil {
 			t.Error("paired after a no")
 		}
-		w.a.say, w.b.say = " Yes ", "YES"
+		w.a.say, w.b.say = "yes", "yes"
 		w.a.to.set("") // the owners do not use the old link again
 		w.pairUp(t)
 	})
@@ -313,6 +355,87 @@ func TestFresh(t *testing.T) {
 	})
 }
 
+// TestFreshWithdraws: a kill leaves the link open, and pair -new closes it.
+func TestFreshWithdraws(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.a.setup()
+		w.a.die = func(point string) bool { return point == "made the link" }
+		if err := w.a.pair(How{}); err != errKilled {
+			t.Fatal(err)
+		}
+		old := w.a.pairing().Chat
+		if !w.a.bot.Open(old) {
+			t.Fatal("there is no link")
+		}
+		w.a.open(w.a.f.dir)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		_ = w.a.f.Pair(ctx, w.a, How{Fresh: true})
+		if now := w.a.pairing().Chat; w.a.bot.Open(old) || now == old || now == 0 {
+			t.Errorf("the group %d after %d, or the old link is open", now, old)
+		}
+	})
+}
+
+// TestOwnerChanges: somebody else takes the place of the other owner after the code is
+// shown. There are four again, and the yes was not for these.
+func TestOwnerChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.a.setup()
+		w.b.setup()
+		guest, _ := w.net.Person("guest")
+		w.a.before = func() {
+			group, person := w.a.person.Group(), w.a.person
+			if err := errors.Join(w.a.app.RemoveMember(t.Context(), 1, group, person.Contact(w.b.person)),
+				w.a.app.AddMember(t.Context(), 1, group, person.Contact(guest))); err != nil {
+				t.Error(err)
+			}
+		}
+		go func() { _ = w.b.pair(How{Join: true}) }()
+		if err := w.a.pair(How{}); !errors.Is(err, errMembers) || w.a.pairing().complete() {
+			t.Errorf("got %v", err)
+		}
+	})
+}
+
+// TestBeforeTheYes: what happened in the group before the yes is no stop after it: a note
+// that comes some moments after the members, and a guest who left before the yes.
+func TestBeforeTheYes(t *testing.T) {
+	for _, name := range []string{"a late note", "a guest who left"} {
+		inBubble(t, name, func(t *testing.T) {
+			w := newWorld(t)
+			w.a.setup()
+			w.b.setup()
+			visit := func() {
+				guest, _ := w.net.Person("guest")
+				group, contact := w.a.person.Group(), w.a.person.Contact(guest)
+				if err := errors.Join(w.a.app.AddMember(t.Context(), 1, group, contact), w.a.app.RemoveMember(t.Context(), 1, group, contact)); err != nil {
+					t.Error(err)
+				}
+			}
+			if name == "a late note" {
+				w.a.f.point = func(point string) {
+					if point == "four" {
+						go func() { time.Sleep(noteWait / 2); w.a.app.Note(w.a.person.Group()) }()
+					}
+				}
+			} else {
+				w.a.before = sync.OnceFunc(visit)
+			}
+			w.pairUp(t)
+			w.a.write("jobs.json", list)
+			one := w.a.order()
+			w.b.write("jobs.json", list)
+			w.both(t, time.Minute)
+			if w.a.logged("stopped") || name == "a late note" && !one() {
+				t.Errorf("a stop for what the owner saw:\n%s", &w.a.log)
+			}
+		})
+	}
+}
+
 // TestSetup: the owner is who sends the code, and nobody else. The invite is closed after
 // it, and a second setup changes nothing.
 func TestSetup(t *testing.T) {
@@ -333,6 +456,9 @@ func TestSetup(t *testing.T) {
 				t.Error("the invite is closed too early")
 			}
 			chat, err := app.Join(t.Context(), 1, link)
+			if err == nil {
+				_, err = app.Send(t.Context(), 1, chat, strings.Repeat("a", deltachat.MaxLine+1), 0)
+			}
 			if err == nil {
 				_, err = app.Send(t.Context(), 1, chat, "hello", 0)
 			}

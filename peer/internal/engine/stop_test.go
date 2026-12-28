@@ -175,6 +175,20 @@ func TestYes(t *testing.T) {
 	}
 }
 
+// TestYesWithAGuest: a yes while a guest is there is none, and the stop stays the same one.
+func TestYesWithAGuest(t *testing.T) {
+	g := newGroup()
+	b := newSide(t, g, keyB, keyA, goodList)
+	g.members = append(g.members, keyGuest)
+	b.round()
+	stop := b.st.Stop
+	b.yes(stop)
+	b.round()
+	if stop == "" || b.st.Stop != stop || b.count("the owner said yes") != 0 || b.count("a yes was refused") != 1 {
+		t.Errorf("%q", b.events)
+	}
+}
+
 // TestPast: a guest who was there between two looks stops the engine with no note and
 // with the four there again. A yes remembers this guest, and nobody else.
 func TestPast(t *testing.T) {
@@ -246,15 +260,14 @@ func TestBegin(t *testing.T) {
 	b.order(job.ReleaseNotes, goodRepo)
 	g.change()
 	late := b.net.add(Message{Key: keyA, Text: b.from(nil), Ready: true})
-	if err := Begin(b.dir, late, []string{keyGuest}); !errors.Is(err, ErrRunning) {
+	if err := Begin(b.dir, pairingID, late, []string{keyGuest}); !errors.Is(err, ErrRunning) {
 		t.Fatalf("while it runs: %v", err)
 	}
 	b.Close()
-	jobs, messages, open, err := Counts(b.dir)
-	if err != nil || jobs != 1 || messages != 1 || open != 2 {
-		t.Fatalf("%d jobs, %d messages, %d open, %v", jobs, messages, open, err)
+	if r, err := Look(b.dir, pairingID); err != nil || r.Jobs != 1 || r.Messages != 1 || r.Open != 2 || !r.Busy {
+		t.Fatalf("%+v, %v", r, err)
 	}
-	if err := Begin(b.dir, late, []string{keyGuest}); err != nil {
+	if err := Begin(b.dir, pairingID, late, []string{keyGuest}); err != nil {
 		t.Fatal(err)
 	}
 	b.open(b.dir)
