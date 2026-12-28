@@ -1,0 +1,49 @@
+# runs the service of matrix/ with the real launchd and the real systemd, on a runner
+# that is thrown away. the homeserver and orca are the ones of the test.
+name: matrix-service
+
+on:
+  pull_request:
+    paths:
+      - 'matrix/**'
+      - 'core/**'
+      - go.mod
+      - go.sum
+      - .github/workflows/matrix-service.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: matrix-service-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  service:
+    name: matrix service ${{ matrix.manager }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - manager: launchd
+            os: macos-26
+          - manager: systemd
+            os: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # a job has no login of its own, so the systemd of the user must be started.
+      - name: Start the systemd of the user
+        if: matrix.manager == 'systemd'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+      - run: make service
+        working-directory: matrix
