@@ -658,7 +658,7 @@ func (c *Client) Alone(ctx context.Context) (bool, error) {
 // Why says what an error is, for a log: with no room, no user and no address, which
 // the text of the library can have.
 func Why(err error) string {
-	for _, known := range []error{ErrStore, ErrToken, ErrNoneNamed, ErrNotPaired, ErrAnswer, ErrBig, ErrNoSync, ErrNoDevice, ErrOwnerChanged} {
+	for _, known := range []error{ErrDamaged, ErrStore, ErrToken, ErrNoneNamed, ErrNotPaired, ErrAnswer, ErrBig, ErrNoSync, ErrNoDevice, ErrOwnerChanged} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}

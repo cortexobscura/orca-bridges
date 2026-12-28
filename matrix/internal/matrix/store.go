@@ -1,9 +1,11 @@
 package matrix
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -46,6 +48,15 @@ func (s *store) failure() error {
 	s.lock.Lock()
 	defer s.lock.Unlock()
 	return s.first
+}
+
+// loaded says what an error of the library after a read means. When the database gave
+// the value with no error, the value is wrong, and no new try can help.
+func (s *store) loaded(ctx context.Context, err error) error {
+	if failed := s.failure(); failed != nil || err == nil || ctx.Err() != nil {
+		return cmp.Or(failed, err)
+	}
+	return fmt.Errorf("%w: %w", ErrDamaged, err)
 }
 
 // QueryTiming gets the result of each query.

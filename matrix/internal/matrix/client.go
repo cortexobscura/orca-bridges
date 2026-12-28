@@ -161,7 +161,7 @@ func open(ctx context.Context, dir string, l Login, lock *os.File, o Options) (_
 	c.http.UserID, c.http.DeviceID = id.UserID(l.User), id.DeviceID(l.Device)
 	c.http.AccessToken = l.Token
 	if err = c.openStore(ctx, filepath.Join(dir, cryptoFile)); err != nil {
-		return nil, fmt.Errorf("open %s: %w", cryptoFile, err)
+		return nil, fmt.Errorf("open %s: %w", cryptoFile, damage(err))
 	}
 	return c, nil
 }
@@ -248,13 +248,10 @@ func (c *Client) openStore(ctx context.Context, path string) error {
 	ended, end := context.WithCancel(ctx)
 	end()
 	c.mach.SetBackgroundCtx(ended)
-	if err = c.mach.Load(ctx); err != nil {
-		return err
+	if err = c.mach.Load(ctx); err == nil {
+		err = c.loadCrossSigning(ctx)
 	}
-	if err = c.loadCrossSigning(ctx); err != nil {
-		return err
-	}
-	return c.store.failure()
+	return c.store.loaded(ctx, err)
 }
 
 // Close ends the use of the folder.
@@ -269,14 +266,15 @@ func (c *Client) Close() {
 
 // ErrStore says that the key store could not read or save something. The Client is of no
 // use after it, because the library may have in memory what is not on disk.
-// Open the folder again, best in a new process.
+// Open the folder again, best in a new process. When it is also ErrDamaged, that is
+// of no use.
 var ErrStore = errors.New("the key store failed")
 
 // check returns the first error of the store since Open, for ever.
 func (c *Client) check() error {
 	if c.broken == nil {
 		if err := c.store.failure(); err != nil {
-			c.broken = fmt.Errorf("%w: %w", ErrStore, err)
+			c.broken = fmt.Errorf("%w: %w", ErrStore, damage(err))
 		}
 	}
 	return c.broken

@@ -144,3 +144,21 @@ func (r watchedRows) NextRow() error                 { return r.w.seen(r.RowsCol
 func (r watchedRows) ScanColumn(c driver.ScanContext, index int, dest any) error {
 	return r.w.seen(r.RowsColumnScanner.ScanColumn(c, index, dest))
 }
+
+// The codes with which sqlite says that the content of the file is wrong.
+const (
+	sqliteCorrupt = 11
+	sqliteNotADB  = 26
+)
+
+// damaging reports whether a code of sqlite means damage. The low byte is the kind of
+// the error, and the rest says more about it.
+func damaging(code int) bool { return code&0xff == sqliteCorrupt || code&0xff == sqliteNotADB }
+
+// damage adds ErrDamaged to an error of sqlite about the content of the file.
+func damage(err error) error {
+	if e, ok := errors.AsType[*sqlite.Error](err); ok && damaging(e.Code()) && !errors.Is(err, ErrDamaged) {
+		return fmt.Errorf("%w: %w", ErrDamaged, err)
+	}
+	return err
+}

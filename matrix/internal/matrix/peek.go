@@ -19,7 +19,9 @@ import (
 	"modernc.org/sqlite/vfs"
 )
 
-// The ways in which ReadKeys fails, next to ErrLostStore.
+// The ways in which ReadKeys fails, next to ErrLostStore. Open, and a Client that works,
+// also return ErrDamaged. It says that the content of the file is wrong. An error that
+// can pass, such as a disk that is full or a file that is locked, is never one.
 var (
 	ErrDamaged  = errors.New("the key store is damaged")
 	ErrChanging = errors.New("another process writes to the key store all the time")
