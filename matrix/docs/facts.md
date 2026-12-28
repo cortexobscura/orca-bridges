@@ -20,7 +20,7 @@ A person also did the test with a real client, Sable v2 on Tuwunel 2.1.1, on 202
 
 ## The six proofs
 
-In the last run on Tuwunel each kill was done 10 times: 167 runs, 0 failed.
+For these six, each kill was done 10 times: 167 runs, 0 failed. The last run of all proofs on Tuwunel, with one or more runs of each kill, was on 2026-12-28: 177 proofs, 0 failed.
 
 | # | What | Result |
 |---|---|---|
