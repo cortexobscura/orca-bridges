@@ -1,0 +1,59 @@
+package bridge
+
+import (
+	"fmt"
+	"io"
+	"log/slog"
+	"path/filepath"
+
+	"github.com/cortexobscura/orca-bridges/core/logfile"
+	"github.com/cortexobscura/orca-bridges/core/secret"
+)
+
+// LogPath is the log file of a folder.
+func LogPath(dir string) string { return filepath.Join(dir, "log", "orca-peer.log") }
+
+// maxValue is how much of a text one value in the log can have.
+const maxValue = 300
+
+// secrets has the forms that core or the peer could bring into the log, besides the
+// common ones: links that open something, and the address of an account.
+var secrets = secret.New(
+	`(?i)(?:https?://)?i\.delta\.chat/\S*`,
+	`(?i)openpgp4fpr:\S*`,
+	`(?i)dc(?:account|login):\S*`,
+	`[\w.+-]+@[\w-]+(?:\.[\w-]+)+`,
+)
+
+// NewLog writes to the log file and to also. A line has a time and a reason. Each text in
+// it is quoted when it has a character that a terminal does not show as it is, so that
+// nobody can fake a line, and it is cut and has no secret of a known form.
+func NewLog(dir string, also io.Writer) (*slog.Logger, func() error, error) {
+	file, err := logfile.Open(LogPath(dir))
+	if err != nil {
+		return nil, nil, err
+	}
+	return newLogger(io.MultiWriter(file, also)), file.Close, nil
+}
+
+func newLogger(w io.Writer) *slog.Logger {
+	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+		var text string
+		switch v := a.Value.Resolve(); v.Kind() {
+		case slog.KindString:
+			text = v.String()
+		case slog.KindAny:
+			if _, level := v.Any().(slog.Level); level {
+				return a
+			}
+			text = fmt.Sprint(v.Any())
+		default:
+			return a
+		}
+		text = secrets.Redact(text)
+		if runes := []rune(text); len(runes) > maxValue {
+			text = string(runes[:maxValue]) + "..."
+		}
+		return slog.String(a.Key, text)
+	}}))
+}
