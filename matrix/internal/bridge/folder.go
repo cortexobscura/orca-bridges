@@ -28,6 +28,8 @@ type Folder struct {
 	pairTime time.Duration
 	word     string
 	deaf     bool
+	// tokenWaits is the variable of that name, or what a test has in its place.
+	tokenWaits []time.Duration
 }
 
 // Options are for tests. The zero value is right for a user.
@@ -41,6 +43,8 @@ type Options struct {
 	// Deaf leaves out Orca and all that goes to the owner. What came in stays in the
 	// state then, where a proof can look at it.
 	Deaf bool
+	// TokenWaits is in the place of the pauses after a refused login.
+	TokenWaits []time.Duration
 	// Step is called after each save and request, with its name.
 	Step func(string)
 }
@@ -84,7 +88,10 @@ func Open(dir string, o Options) (*Folder, error) {
 	if o.PairTime == 0 {
 		o.PairTime = pairTime
 	}
-	return &Folder{dir: dir, config: c, shared: o.Shared, step: o.Step, pairTime: o.PairTime, word: o.Word, deaf: o.Deaf}, nil
+	if o.TokenWaits == nil {
+		o.TokenWaits = tokenWaits
+	}
+	return &Folder{dir: dir, config: c, shared: o.Shared, step: o.Step, pairTime: o.PairTime, word: o.Word, deaf: o.Deaf, tokenWaits: o.TokenWaits}, nil
 }
 
 func (f *Folder) options() matrix.Options {
@@ -171,7 +178,9 @@ func (f *Folder) Setup(ctx context.Context, password matrix.Password, out io.Wri
 func explain(err error) error {
 	switch {
 	case errors.Is(err, matrix.ErrOther):
-		return fmt.Errorf("%w than config.json says. use a new folder", err)
+		return fmt.Errorf("%w than config.json says. correct config.json, or use a new folder for another bot", err)
+	case errors.Is(err, matrix.ErrDamaged):
+		return fmt.Errorf("%w: see \"when something is lost\" in README.md", err)
 	case errors.Is(err, matrix.ErrLostStore), errors.Is(err, matrix.ErrNoLogin), errors.Is(err, matrix.ErrToken):
 		return fmt.Errorf("%w: run kali-matrix setup", err)
 	}

@@ -406,10 +406,17 @@ func (b *Bridge) rewind(now time.Time) {
 			*t = now
 		}
 	}
-	for _, t := range []*time.Time{&b.homeAfter, &b.bot.askAfter, &b.bot.checkAfter} {
+	for _, t := range []*time.Time{&b.bot.askAfter, &b.bot.checkAfter} {
 		if t.Sub(now) > retryMax {
 			*t = now
 		}
+	}
+	longest := retryMax
+	for _, wait := range b.folder.tokenWaits {
+		longest = max(longest, wait)
+	}
+	if b.homeAfter.Sub(now) > longest {
+		b.homeAfter = now
 	}
 	if b.bot.oldWaits.Sub(now) > oldWait {
 		b.bot.oldWaits = now.Add(oldWait)

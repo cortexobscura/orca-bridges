@@ -137,7 +137,7 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	p.lock.Unlock()
 	if no != 0 {
-		fail(w, no, map[int]string{http.StatusForbidden: "M_FORBIDDEN", http.StatusTooManyRequests: "M_LIMIT_EXCEEDED",
+		fail(w, no, map[int]string{http.StatusUnauthorized: "M_UNKNOWN_TOKEN", http.StatusForbidden: "M_FORBIDDEN", http.StatusTooManyRequests: "M_LIMIT_EXCEEDED",
 			http.StatusNotFound: "M_NOT_FOUND", http.StatusInternalServerError: "M_UNKNOWN"}[no])
 		return
 	}

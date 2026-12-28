@@ -50,7 +50,7 @@ func (f *Folder) Status(ctx context.Context, out io.Writer) (ready bool, err err
 	case !found:
 		bad("login", "none. run kali-matrix setup")
 	case saved.User != f.config.Bot || saved.Homeserver != f.config.Homeserver:
-		bad("login", "%v than config.json says", matrix.ErrOther)
+		bad("login", "%v", explain(matrix.ErrOther))
 		return false, err
 	case saved.MasterKey == "":
 		bad("login", "not complete. run kali-matrix setup")
@@ -81,7 +81,7 @@ func (f *Folder) Status(ctx context.Context, out io.Writer) (ready bool, err err
 	case p == nil:
 		bad("owner", "not paired. run kali-matrix pair")
 	case p.Owner != f.config.Owner:
-		bad("owner", "paired with another owner than config.json says. run kali-matrix pair")
+		bad("owner", "paired with another owner than config.json says. correct \"owner\" there, or run kali-matrix pair for a new one")
 	case found && saved.MasterKey != "" && p.BotKey != saved.MasterKey:
 		bad("owner", "paired with older keys of the bot. run kali-matrix pair")
 	case p.Word == "":

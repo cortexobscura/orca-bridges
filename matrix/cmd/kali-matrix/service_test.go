@@ -7,11 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -64,6 +68,25 @@ func TestServiceEnds(t *testing.T) {
 		}
 	}
 
+	// edit writes config.json with one text in the place of another, until the returned
+	// function.
+	edit := func(old, text string) func() {
+		path := filepath.Join(dir, "config.json")
+		b, err := os.ReadFile(path) // #nosec G304 -- a file of this test
+		if err != nil || !strings.Contains(string(b), old) {
+			t.Fatalf("no %s in config.json: %v", old, err)
+		}
+		if err = os.WriteFile(path, []byte(strings.Replace(string(b), old, text, 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			if err := os.WriteFile(path, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	asked := chat.Requests()
+
 	// a repair of these is enough, with no command.
 	back := away("config.json")
 	serve("no configuration", true, "config.json")
@@ -86,16 +109,67 @@ func TestServiceEnds(t *testing.T) {
 	unlock = holdLock(t, accounts[0])
 	serve("a copy of the folder runs", false, "another folder works with this bot account")
 	unlock()
+
+	// these need only a repair of config.json. another bot has another lock.
+	var elsewhere atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere.Add(1) }))
+	defer other.Close()
+	text, err := os.ReadFile(filepath.Join(dir, "config.json")) // #nosec G304 -- a file of this test
+	if err != nil {
+		t.Fatal(err)
+	}
+	homeserver := regexp.MustCompile(`"homeserver":"[^"]*"`).FindString(string(text))
+	for _, c := range []struct{ what, old, text, want string }{
+		{"no bot_id", `"bot_id"`, `"chat_id"`, "is not set in config.json"},
+		{"another owner", `"owner":"@`, `"owner":"@x`, "another owner than config.json says"},
+		{"another bot", `"bot":"@`, `"bot":"@x`, "correct config.json"},
+		{"another homeserver", homeserver, `"homeserver":"` + other.URL + `"`, "correct config.json"},
+	} {
+		back = edit(c.old, c.text)
+		serve(c.what, true, c.want)
+		back()
+	}
+
+	// these need setup.
 	back = away("login.json")
 	serve("no login", false, "run kali-matrix setup")
 	back()
 	back = away("crypto.db")
 	serve("no key store", false, "run kali-matrix setup")
+	if err := os.WriteFile(filepath.Join(dir, "crypto.db"), bytes.Repeat([]byte("no "), 5000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	serve("a damaged key store", false, "when something is lost")
 	back()
+	if n := chat.Requests(); n != asked || elsewhere.Load() != 0 {
+		t.Errorf("the homeserver got %d requests, and the wrong one %d", n-asked, elsewhere.Load())
+	}
+
+	// a login that the homeserver refuses is tried again after a pause, and a stop in
+	// the pause is a clean end. "11 the homeserver has ended the login" has the rest.
 	if err := chat.EndLogin(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	serve("a login that the homeserver has ended", false, "run kali-matrix setup")
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	ended := make(chan error, 1)
+	go func() { ended <- run(ctx, []string{"service", "-dir", dir, "-log", log}, io.Discard) }()
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if b, _ := os.ReadFile(log); strings.Contains(string(b), "refused the login of the bot") { // #nosec G304 -- a file of this test
+			break
+		} else if time.Now().After(end) {
+			t.Fatalf("no refusal: %s", b)
+		}
+	}
+	stop()
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Errorf("a stop in the pause: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the stop waits for the end of the pause")
+	}
 
 	if info, err := os.Stat(log); err != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("others can read the log: %v, %v", info.Mode(), err)

@@ -779,7 +779,7 @@ func TestNoHomeserver(t *testing.T) {
 	if !w.state.Away.IsZero() {
 		t.Error("the homeserver is still away")
 	}
-	for _, fatal := range []error{matrix.ErrStore, matrix.ErrToken} {
+	for _, fatal := range []error{matrix.ErrStore, matrix.ErrDamaged} {
 		w.home.err = fmt.Errorf("x: %w", fatal)
 		if err := w.run(t.Context()); !errors.Is(err, fatal) {
 			t.Errorf("want the end with %v, got %v", fatal, err)

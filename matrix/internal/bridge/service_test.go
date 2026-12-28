@@ -19,6 +19,7 @@ func TestReason(t *testing.T) {
 		{fmt.Errorf("sync %s: %w: %s", private, matrix.ErrToken, private), "run kali-matrix setup"},
 		{Stop{explain(fmt.Errorf("sync %s: %w", private, matrix.ErrToken))}, "run kali-matrix setup"},
 		{fmt.Errorf("%s: %w: %s", private, matrix.ErrStore, private), "the key store failed"},
+		{fmt.Errorf("%s: %w: %w: %s", private, matrix.ErrStore, matrix.ErrDamaged, private), "the key store is damaged: see"},
 		{Stop{errPair}, "run kali-matrix pair"},
 		{errors.New("save state: no space left"), "no space left"},
 	} {

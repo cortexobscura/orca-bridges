@@ -555,7 +555,7 @@ func TestSendToTheOwnerFails(t *testing.T) {
 			t.Errorf("%s: another transaction for the same text", what)
 		}
 	}
-	for _, fatal := range []error{matrix.ErrStore, matrix.ErrToken} {
+	for _, fatal := range []error{matrix.ErrStore, matrix.ErrDamaged} {
 		w := newSim(t)
 		w.putErr = func(item) error { return fatal }
 		w.says("one")

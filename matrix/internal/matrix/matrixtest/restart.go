@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"strconv"
@@ -12,6 +14,9 @@ import (
 	"time"
 
 	"maunium.net/go/mautrix/id"
+
+	"github.com/cortexobscura/orca-bridges/matrix/internal/bridge"
+	"github.com/cortexobscura/orca-bridges/matrix/internal/matrix"
 )
 
 // These proofs end the whole bridge in order, as launchd and systemd do with SIGTERM,
@@ -22,6 +27,9 @@ func (e Env) restartProofs() []Proof {
 		{Name: "11 the bridge restarted while the bot works, and the answer comes between", Run: e.restartedAtWork},
 		{Name: "11 the bridge stopped while the homeserver takes an answer", Run: e.stoppedSending},
 		{Name: "11 the homeserver is off at the start", Run: e.offAtStart},
+		{Name: "11 the homeserver refuses the login one time", Run: e.refusedOneTime},
+		{Name: "11 the homeserver has ended the login", Run: e.refusedForGood},
+		{Name: "11 the bridge stopped in the pause after a refused login", Run: e.stoppedRefused},
 	}
 	for _, c := range crashes {
 		list = append(list, Proof{Name: "11 the bridge stopped " + c.when, Run: func(ctx context.Context) error { return e.stoppedAnswering(ctx, c) }})
@@ -214,6 +222,104 @@ func (e Env) offAtStart(ctx context.Context) error {
 	}
 	c.Off(false)
 	return errors.Join(c.Got(ctx, one, "answer"), stop())
+}
+
+// refusing is a bridge that works, with these pauses after a refused login, and its log.
+func (c *Chat) refusing(ctx context.Context, waits ...time.Duration) (stop func() error, log *session, err error) {
+	log = &session{}
+	c.x.log = log
+	stop, err = c.x.goes(ctx, bridge.Options{TokenWaits: waits})
+	if err == nil {
+		err = named("a sync", until(ctx, func() (bool, error) { return len(c.p.calls("/sync")) > 0, nil }))
+	}
+	return stop, log, err
+}
+
+// Refuse is a homeserver with a fault: it refuses the login of the bot at each sync,
+// and the login is still good.
+func (c *Chat) Refuse(refuse bool) {
+	c.p.refuse("/sync", map[bool]int{true: http.StatusUnauthorized}[refuse])
+}
+
+// Requests counts what the bot asked the homeserver.
+func (c *Chat) Requests() int { return len(c.p.calls("")) }
+
+const refusedLogin = "refused the login of the bot"
+
+func (e Env) refusedOneTime(ctx context.Context) error {
+	c, err := NewChat(ctx, e)
+	if err != nil {
+		return err
+	}
+	defer c.End()
+	if err = c.x.orca(func(s *orcaState) { s.Answers = map[string]string{"one": "answer"} }); err != nil {
+		return err
+	}
+	c.Refuse(true)
+	stop, log, err := c.refusing(ctx, 2*time.Second, time.Minute)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stop() }()
+	if err = until(ctx, func() (bool, error) { return strings.Contains(log.shown(), refusedLogin), nil }); err != nil {
+		return named("a refusal", err)
+	}
+	c.Refuse(false)
+	one, err := c.Say(ctx, "one")
+	if err != nil {
+		return err
+	}
+	return errors.Join(c.Got(ctx, one, "answer"), stop())
+}
+
+func (e Env) refusedForGood(ctx context.Context) error {
+	c, err := NewChat(ctx, e)
+	if err != nil {
+		return err
+	}
+	defer c.End()
+	if err = c.EndLogin(ctx); err != nil {
+		return err
+	}
+	f, err := c.x.open(bridge.Options{TokenWaits: []time.Duration{200 * time.Millisecond, 400 * time.Millisecond}})
+	if err != nil {
+		return err
+	}
+	before := len(c.p.calls("/sync"))
+	err = f.Run(ctx, slog.New(slog.DiscardHandler))
+	if !errors.As(err, new(bridge.Stop)) || !errors.Is(err, matrix.ErrToken) {
+		return fmt.Errorf("the bridge ended with: %w", orNil(err))
+	}
+	list := c.p.calls("/sync")[before:]
+	if len(list) != 3 || list[1].at.Sub(list[0].at) < 200*time.Millisecond || list[2].at.Sub(list[1].at) < 400*time.Millisecond {
+		return fmt.Errorf("the bridge made %d tries, or too early", len(list))
+	}
+	return nil
+}
+
+func (e Env) stoppedRefused(ctx context.Context) error {
+	c, err := NewChat(ctx, e)
+	if err != nil {
+		return err
+	}
+	defer c.End()
+	c.Refuse(true)
+	stop, log, err := c.refusing(ctx, time.Hour)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stop() }()
+	if err = until(ctx, func() (bool, error) { return strings.Contains(log.shown(), refusedLogin), nil }); err != nil {
+		return named("a refusal", err)
+	}
+	begin := time.Now()
+	if err = stop(); err != nil {
+		return fmt.Errorf("a stop in order is no error: %w", err)
+	}
+	if took := time.Since(begin); took > 5*time.Second {
+		return fmt.Errorf("the stop took %v", took)
+	}
+	return nil
 }
 
 // Chat is an owner and a bot that are paired, with a data folder and a fake orca. It

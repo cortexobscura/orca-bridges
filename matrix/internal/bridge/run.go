@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/cortexobscura/orca-bridges/core/orca"
@@ -34,6 +36,11 @@ const (
 	// awayAfter is how long the homeserver must be away for the status to say it.
 	awayAfter = time.Minute
 )
+
+// tokenWaits are the pauses after a homeserver has refused the login of the bot. One
+// time is no proof that the login has ended: a homeserver with a fault of its own can
+// say it too. When it still says it after the last pause, only the owner can help.
+var tokenWaits = []time.Duration{30 * time.Second, 270 * time.Second}
 
 func backoff(fails int) time.Duration { return min(retryMin<<min(fails, 16), retryMax) }
 
@@ -84,6 +91,9 @@ type Bridge struct {
 	fails     int
 	failing   time.Time
 	homeAfter time.Time
+	// refusals counts how often the homeserver refused the login since the last good
+	// sync. See tokenWaits.
+	refusals int
 	// wakeAt is when the bridge has something to do, also with no news. See at.
 	wakeAt  time.Time
 	leaving bool
@@ -156,31 +166,52 @@ func Reason(err error) string {
 	switch {
 	case errors.Is(err, matrix.ErrToken):
 		return explain(matrix.ErrToken).Error()
+	case errors.Is(err, matrix.ErrDamaged):
+		return explain(matrix.ErrDamaged).Error()
 	case errors.Is(err, matrix.ErrStore):
 		return matrix.Why(err)
 	}
 	return err.Error()
 }
 
-// ready reads the state and says what run still needs.
+// stopFor makes a Stop of an error of a file whose content is wrong. When the system
+// could not read the file, such as with too many open files, the next try can be good.
+func stopFor(err error) error {
+	if _, system := errors.AsType[syscall.Errno](err); err == nil || system {
+		return err
+	}
+	if _, system := errors.AsType[*fs.PathError](err); system {
+		return err
+	}
+	return Stop{err}
+}
+
+// ready reads the state and says what run still needs. It is a Stop when only a
+// command of the owner can end it, and none when a repair of config.json is enough.
 func (f *Folder) ready() (s state, err error) {
 	if s, err = f.loadState(); err != nil {
-		return s, err
+		return s, stopFor(err)
 	}
 	saved, _, err := matrix.ReadSaved(f.dir)
 	if err != nil {
-		return s, err
+		return s, stopFor(err)
 	}
 	if what := f.config.missing(); what != "" && !f.deaf {
 		return s, errors.New(what)
 	}
 	switch {
 	case saved.MasterKey == "":
-		return s, errSetup
+		return s, Stop{errSetup}
 	case saved.User != f.config.Bot || saved.Homeserver != f.config.Homeserver:
 		return s, explain(matrix.ErrOther)
 	case !f.fits(s.Pairing, saved.MasterKey):
-		return s, errPair
+		if p := s.Pairing; p != nil {
+			other := *p
+			if other.Owner = f.config.Owner; f.fits(&other, saved.MasterKey) {
+				return s, errOwner
+			}
+		}
+		return s, Stop{errPair}
 	}
 	return s, nil
 }
@@ -216,7 +247,7 @@ func (f *Folder) Run(ctx context.Context, log *slog.Logger) error {
 	defer unlock()
 	s, err := f.ready()
 	if err != nil {
-		return Stop{err}
+		return err
 	}
 	c, err := matrix.Open(ctx, f.dir, f.options())
 	if ctx.Err() != nil {
@@ -225,7 +256,7 @@ func (f *Folder) Run(ctx context.Context, log *slog.Logger) error {
 		}
 		return nil // a stop is no error
 	}
-	if errors.Is(err, matrix.ErrNoLogin) || errors.Is(err, matrix.ErrLostStore) {
+	if errors.Is(err, matrix.ErrNoLogin) || errors.Is(err, matrix.ErrLostStore) || errors.Is(err, matrix.ErrDamaged) {
 		return Stop{explain(err)}
 	}
 	if err != nil {
@@ -243,7 +274,10 @@ func (f *Folder) Run(ctx context.Context, log *slog.Logger) error {
 	return newBridge(f, c, orca.New(f.config.OrcaBin), s, log, own...).run(ctx)
 }
 
-var errPair = errors.New("there is no pairing that fits config.json and the keys of the bot: run kali-matrix pair")
+var (
+	errPair  = errors.New("there is no pairing that fits config.json and the keys of the bot: run kali-matrix pair")
+	errOwner = errors.New(`the pairing is with another owner than config.json says: correct "owner" there, or run kali-matrix pair for a new one`)
+)
 
 func newBridge(f *Folder, home homeserver, o Orca, s state, log *slog.Logger, secrets ...string) *Bridge {
 	b := &Bridge{
@@ -406,10 +440,12 @@ func (b *Bridge) listen(ctx context.Context, result bool) error {
 		if b.fails == 0 {
 			b.failing = start
 		}
-		again := backoff(b.fails)
+		if !errors.Is(err, matrix.ErrToken) { // that one has pauses of its own
+			again := backoff(b.fails)
+			b.homeAfter = b.now().Add(again)
+			b.log.Warn("no good sync", "reason", matrix.Why(err), "retry_in", again)
+		}
 		b.fails++
-		b.homeAfter = b.now().Add(again)
-		b.log.Warn("no good sync", "reason", matrix.Why(err), "retry_in", again)
 		if s.Away.IsZero() && b.now().Sub(b.failing) >= awayAfter {
 			s.Away, b.changed = b.failing, true
 		}
@@ -421,7 +457,7 @@ func (b *Bridge) listen(ctx context.Context, result bool) error {
 	if !s.Away.IsZero() {
 		s.Away, b.changed = time.Time{}, true
 	}
-	b.fails, b.current = 0, !woke
+	b.fails, b.refusals, b.current = 0, 0, !woke
 	if !news && wait > 0 && took >= 0 && took < pollMin {
 		b.pause(ctx, pollMin, b.wake)
 	}
@@ -429,15 +465,33 @@ func (b *Bridge) listen(ctx context.Context, result bool) error {
 }
 
 // fatal returns an error after which the bridge must end. The next start goes on
-// from the disk.
+// from the disk. After a refusal of the login it first makes the pauses of tokenWaits,
+// and returns nil for them.
 func (b *Bridge) fatal(err error) error {
 	switch {
 	case b.failed != nil:
 		return b.failed
-	case errors.Is(err, matrix.ErrToken):
+	case errors.Is(err, matrix.ErrDamaged):
 		return Stop{explain(err)}
 	case errors.Is(err, matrix.ErrStore):
 		return err
+	case errors.Is(err, matrix.ErrToken):
+		return b.refused(err)
 	}
+	return nil
+}
+
+func (b *Bridge) refused(err error) error {
+	waits := b.folder.tokenWaits
+	if b.refusals >= len(waits) {
+		return Stop{explain(err)}
+	}
+	wait := waits[b.refusals]
+	b.refusals++
+	b.homeAfter = b.now().Add(wait)
+	if b.current {
+		b.current, b.syncBy = false, b.now().Add(upTime)
+	}
+	b.log.Warn("the homeserver refused the login of the bot", "retry_in", wait, "tries_left", len(waits)-b.refusals+1)
 	return nil
 }
