@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -49,7 +51,11 @@ type room struct {
 	state   map[string]obj // type and state key
 	joined  map[string]int // user, since
 	invited map[string]int
+	left    map[string]int
 }
+
+// maxLine is how many events of a room one sync has at most. The rest is a gap.
+const maxLine = 20
 
 // NewServer starts a homeserver in this process for example.org.
 func NewServer() *httptest.Server {
@@ -305,7 +311,7 @@ func (s *server) toDevice(from *device, kind string, messages obj) {
 
 func (s *server) create(d *device, body obj) any {
 	id := "!" + s.id("room") + ":example.org"
-	r := &room{state: map[string]obj{}, joined: map[string]int{}, invited: map[string]int{}}
+	r := &room{state: map[string]obj{}, joined: map[string]int{}, invited: map[string]int{}, left: map[string]int{}}
 	s.rooms[id] = r
 	s.add(r, d.user, "m.room.create", new(""), obj{"room_version": "11"})
 	s.member(r, d.user, d.user, "join")
@@ -337,11 +343,14 @@ func (s *server) member(r *room, from, who, how string) {
 	s.add(r, from, "m.room.member", &who, obj{"membership": how})
 	delete(r.joined, who)
 	delete(r.invited, who)
+	delete(r.left, who)
 	switch how {
 	case "join":
 		r.joined[who] = s.pos
 	case "invite":
 		r.invited[who] = s.pos
+	default:
+		r.left[who] = s.pos
 	}
 }
 
@@ -361,6 +370,17 @@ func (s *server) roomCall(d *device, req *http.Request, r *room, p []string, bod
 	case "invite":
 		s.member(r, d.user, str(body, "user_id"), "invite")
 		return obj{}
+	case "kick":
+		s.member(r, d.user, str(body, "user_id"), "leave")
+		return obj{}
+	case "redact":
+		for _, e := range r.events {
+			if str(e.evt, "event_id") == p[3] {
+				e.evt["content"] = obj{}
+				e.evt["unsigned"] = obj{"redacted_because": obj{"type": "m.room.redaction", "sender": d.user}}
+			}
+		}
+		return obj{"event_id": s.add(r, d.user, "m.room.redaction", nil, obj{"redacts": p[3]})}
 	case "send":
 		transaction := d.id + "|" + p[4]
 		if s.sent[transaction] == "" {
@@ -386,13 +406,28 @@ func (s *server) roomCall(d *device, req *http.Request, r *room, p []string, bod
 			return evt
 		}
 	case "messages":
-		var all []obj
-		for _, e := range slices.Backward(r.events) {
-			all = append(all, e.evt)
-		}
-		return obj{"chunk": all, "start": "s0"}
+		return r.messages(req.URL.Query())
 	}
 	return nil
+}
+
+// messages reads backwards, from a token up to another one.
+func (r *room) messages(q url.Values) obj {
+	from, to, limit := math.MaxInt, 0, 10
+	_, _ = fmt.Sscanf(q.Get("from"), "s%d", &from)
+	_, _ = fmt.Sscanf(q.Get("to"), "s%d", &to)
+	_, _ = fmt.Sscanf(q.Get("limit"), "%d", &limit)
+	all := []obj{}
+	for _, e := range slices.Backward(r.events) {
+		if e.pos > from || e.pos <= to {
+			continue
+		}
+		if len(all) == limit {
+			return obj{"chunk": all, "start": q.Get("from"), "end": fmt.Sprintf("s%d", e.pos)}
+		}
+		all = append(all, e.evt)
+	}
+	return obj{"chunk": all, "start": q.Get("from")}
 }
 
 func (s *server) sync(w http.ResponseWriter, r *http.Request, token string) {
@@ -430,10 +465,13 @@ func (s *server) since(d *device, since int) (out obj, news bool) {
 			changed = append(changed, name)
 		}
 	}
-	join, invite := obj{}, obj{}
+	join, invite, leave := obj{}, obj{}, obj{}
 	for id, r := range s.rooms {
 		if at := r.invited[d.user]; at > since {
 			invite[id] = obj{"invite_state": obj{"events": []obj{r.state["m.room.member|"+d.user]}}}
+		}
+		if at := r.left[d.user]; at > since && since > 0 {
+			leave[id] = obj{"timeline": obj{"events": []obj{r.state["m.room.member|"+d.user]}}}
 		}
 		at, in := r.joined[d.user]
 		if !in {
@@ -443,19 +481,29 @@ func (s *server) since(d *device, since int) (out obj, news bool) {
 		if at > since {
 			from, state = at-1, slices.Collect(maps.Values(r.state))
 		}
-		line := []obj{}
-		for _, e := range r.events {
-			if e.pos > from {
-				line = append(line, e.evt)
+		line, limited, back := []obj{}, false, 0
+		for _, e := range slices.Backward(r.events) {
+			if e.pos <= from {
+				break
 			}
+			if len(line) == maxLine {
+				limited, back = true, e.pos
+				break
+			}
+			line = append(line, e.evt)
 		}
+		slices.Reverse(line)
 		if len(line) > 0 {
-			join[id] = obj{"state": obj{"events": state}, "timeline": obj{"events": line}}
+			timeline := obj{"events": line, "limited": limited}
+			if limited {
+				timeline["prev_batch"] = fmt.Sprintf("s%d", back)
+			}
+			join[id] = obj{"state": obj{"events": state}, "timeline": timeline}
 		}
 	}
 	return obj{
 		"next_batch": fmt.Sprintf("s%d", s.pos), "to_device": obj{"events": inbox},
-		"device_lists": obj{"changed": changed}, "rooms": obj{"join": join, "invite": invite},
+		"device_lists": obj{"changed": changed}, "rooms": obj{"join": join, "invite": invite, "leave": leave},
 		"device_one_time_keys_count": obj{"signed_curve25519": len(d.once)},
-	}, len(inbox)+len(changed)+len(join)+len(invite) > 0
+	}, len(inbox)+len(changed)+len(join)+len(invite)+len(leave) > 0
 }

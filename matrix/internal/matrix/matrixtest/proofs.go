@@ -464,9 +464,9 @@ func (e Env) gate(ctx context.Context) error {
 		return fmt.Errorf("the same ciphertext two times: %q and %q", got[one], got[two])
 	}
 	// the same event again passes the library, so the bridge needs its record.
-	again, reason, err := b.Read(ctx, one)
-	if err != nil || reason != "" || again.Event != one || again.Index != 1 || again.Session == "" {
-		return fmt.Errorf("the same event again: %+v %q %w", again, reason, orNil(err))
+	again, err := b.Read(ctx, one)
+	if err != nil || again.Reason != "" || again.Event != one || again.Index != 1 || again.Session == "" {
+		return fmt.Errorf("the same event again: %+v %w", again, orNil(err))
 	}
 	if err = owner.share(ctx, b.room); err != nil { // with nobody
 		return err

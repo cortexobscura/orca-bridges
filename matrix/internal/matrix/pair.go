@@ -18,6 +18,9 @@ type Pairing struct {
 	Room      string `json:"room"`
 	Owner     string `json:"owner"`
 	MasterKey string `json:"master_key"`
+	// Word is the event with the word that ended the pairing. Nothing before it is
+	// for the bot. It is empty for a pairing of an older version.
+	Word string `json:"word_event,omitempty"`
 }
 
 // The ways in which a pairing fails.

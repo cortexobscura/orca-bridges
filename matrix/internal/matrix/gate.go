@@ -19,6 +19,8 @@ type Message struct {
 	// homeserver cannot change them.
 	Session string
 	Index   uint
+	// Order is the place of the event in its batch.
+	Order int
 }
 
 // Reason says why an event did not pass.
@@ -39,60 +41,98 @@ const (
 	Removed       Reason = "it is from a device that was removed. to use the device again, log it out and in anew"
 	NotSigned     Reason = "it is from a device that the paired owner did not sign"
 	NotText       Reason = "it is not a new text message"
+	Deleted       Reason = "it was deleted"
 )
 
-// Refusal is an event that did not pass.
-type Refusal struct {
-	Event  string
-	Reason Reason
+// Placed reports whether an event with this reason has a sure Session and Index:
+// it was decrypted. In any other, the homeserver could have made them up.
+func (r Reason) Placed() bool {
+	switch r {
+	case NotPaired, OtherRoom, OtherSender, NotEncrypted, NoKey, NotReadable, Replayed, Deleted:
+		return false
+	}
+	return true
 }
 
-// gate is the one way in. An error means that the look itself failed, and that
-// nothing is decided.
-func (c *Client) gate(ctx context.Context, evt *event.Event) (m Message, no Reason, err error) {
+// Refusal is an event that did not pass. Of the Message it has what is known, and
+// never the text.
+type Refusal struct {
+	Message
+	Reason Reason
+	// Edits is the event that this one wants to change, for NotText.
+	Edits string
+	// Content says that the owner sent something that is not a text, such as a file.
+	Content bool
+	// Key is the one of the device, for UnknownDevice, Removed and NotSigned.
+	Key string
+}
+
+// gate is the one way in. The Refusal has no Reason when the event passes. An error
+// means that the look itself failed, and that nothing is decided.
+func (c *Client) gate(ctx context.Context, evt *event.Event) (r Refusal, err error) {
+	r.Event, r.Time = evt.ID.String(), time.UnixMilli(evt.Timestamp)
+	no := func(why Reason) (Refusal, error) {
+		r.Reason, r.Text = why, ""
+		return r, nil
+	}
 	switch {
 	case c.pairing == nil:
-		return m, NotPaired, nil
+		return no(NotPaired)
 	case evt.RoomID.String() != c.pairing.Room:
-		return m, OtherRoom, nil
+		return no(OtherRoom)
 	case evt.Sender != c.owner:
-		return m, OtherSender, nil
+		return no(OtherSender)
+	case evt.StateKey == nil && (evt.Unsigned.RedactedBecause != nil || len(evt.Content.Raw) == 0 && evt.Content.Parsed == nil):
+		return no(Deleted) // what a homeserver leaves of a deleted event
 	case evt.Type.Type != event.EventEncrypted.Type || evt.StateKey != nil:
-		return m, NotEncrypted, nil
+		return no(NotEncrypted)
 	}
 	evt.Type.Class = event.MessageEventType
 	if evt.Content.Parsed == nil && evt.Content.ParseRaw(evt.Type) != nil {
-		return m, NotReadable, nil
+		return no(NotReadable)
 	}
+	sealed := evt.Content.AsEncrypted()
+	index, err := crypto.ParseMegolmMessageIndex(sealed.MegolmCiphertext)
+	if sealed.Algorithm != id.AlgorithmMegolmV1 || err != nil || len(sealed.SessionID) > maxID {
+		return no(NotReadable)
+	}
+	r.Session, r.Index = sealed.SessionID.String(), index
 	clear, err := c.mach.DecryptMegolmEvent(ctx, evt)
 	if broken := c.check(); broken != nil {
-		return m, "", broken
+		return r, broken
 	}
 	switch {
 	case errors.Is(err, crypto.ErrNoSessionFound), errors.Is(err, crypto.ErrGroupSessionWithheld):
-		return m, NoKey, nil
+		return no(NoKey)
 	case errors.Is(err, crypto.ErrDuplicateMessageIndex):
-		return m, Replayed, nil
+		return no(Replayed)
 	case err != nil:
-		return m, NotReadable, nil
+		return no(NotReadable)
 	}
-	sealed := evt.Content.AsEncrypted()
-	if no, err = c.origin(ctx, clear, sealed.SessionID); no != "" || err != nil {
-		return m, no, err
-	}
-	text, ok := clear.Content.Parsed.(*event.MessageEventContent)
-	if !ok || clear.Type.Type != event.EventMessage.Type || text.MsgType != event.MsgText ||
-		text.NewContent != nil || (text.RelatesTo != nil && text.RelatesTo.Type == event.RelReplace) {
-		return m, NotText, nil
-	}
-	index, err := crypto.ParseMegolmMessageIndex(sealed.MegolmCiphertext)
+	why, err := c.origin(ctx, clear, sealed.SessionID)
 	if err != nil {
-		return m, NotReadable, nil
+		return r, err
+	} else if why != "" {
+		return no(why)
 	}
-	return Message{
-		Event: evt.ID.String(), Device: clear.Mautrix.TrustSource.DeviceID.String(), Text: text.Body,
-		Time: time.UnixMilli(evt.Timestamp), Session: sealed.SessionID.String(), Index: index,
-	}, "", nil
+	m, ok := clear.Content.Parsed.(*event.MessageEventContent)
+	if !ok || clear.Type.Type != event.EventMessage.Type {
+		r.Content = clear.Type.Type == event.EventSticker.Type
+		return no(NotText)
+	}
+	if m.RelatesTo != nil && m.RelatesTo.Type == event.RelReplace {
+		r.Edits = m.RelatesTo.EventID.String()
+		return no(NotText)
+	}
+	if m.NewContent != nil {
+		return no(NotText)
+	}
+	if m.MsgType != event.MsgText {
+		r.Content = m.MsgType != event.MsgNotice && m.MsgType != event.MsgVerificationRequest
+		return no(NotText)
+	}
+	r.Device, r.Text = clear.Mautrix.TrustSource.DeviceID.String(), m.Body
+	return r, nil
 }
 
 // origin checks who wrote a decrypted event: a device whose key came from

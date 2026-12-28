@@ -74,6 +74,8 @@ type Client struct {
 	denied  map[id.SenderKey]time.Time // see askAgain
 	saving  atomic.Bool                // the transaction of saveKeys is open
 	synced  bool                       // Next has had a good end since Open
+	// gapSince is the first of the failures in a row to read a gap.
+	gapSince time.Time
 
 	wedgedLock sync.Mutex
 	wedged     []wedged

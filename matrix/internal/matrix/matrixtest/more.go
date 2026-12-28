@@ -85,8 +85,8 @@ func (e Env) notText(ctx context.Context) error {
 	if got[last] != passed || got[state.EventID.String()] != "" {
 		return fmt.Errorf("after a state event: %q, and the state event: %q", got[last], got[state.EventID.String()])
 	}
-	if _, reason, err := b.Read(ctx, state.EventID.String()); err != nil || reason != matrix.NotEncrypted {
-		return fmt.Errorf("a state event, asked for: %q %w", reason, orNil(err))
+	if r, err := b.Read(ctx, state.EventID.String()); err != nil || r.Reason != matrix.NotEncrypted {
+		return fmt.Errorf("a state event, asked for: %q %w", r.Reason, orNil(err))
 	}
 	return nil
 }
@@ -543,7 +543,7 @@ func (e Env) holes(ctx context.Context) error {
 			return fmt.Errorf("the sync %s: %w", answer, orNil(err))
 		}
 		p.cut(event, func([]byte) []byte { return []byte(answer) })
-		if _, _, err = b.Read(ctx, event); err == nil {
+		if _, err = b.Read(ctx, event); err == nil {
 			return fmt.Errorf("the event %s was read", answer)
 		}
 	}
@@ -559,7 +559,7 @@ func (e Env) holes(ctx context.Context) error {
 		return err
 	}
 	p.lie(event, func(o obj) { o["event_id"] = other })
-	if _, _, err = b.Read(ctx, event); err == nil {
+	if _, err = b.Read(ctx, event); err == nil {
 		return errors.New("the bot asked for one event and took another")
 	}
 	return named("a gap", e.gap(ctx, p, owner, b))

@@ -28,13 +28,37 @@ const (
 	askGap = 2 * time.Second
 )
 
+const (
+	// answerTime is how long an answer can take, after the time that the bot asked
+	// the homeserver to wait. A connection can be dead with no error, for example
+	// after a sleep of the machine.
+	answerTime = time.Minute
+	// maxGap is how many events the bot reads back in a gap, and gapPage how many
+	// at once.
+	maxGap  = 500
+	gapPage = 100
+	// gapTime is how long the bot tries to read a gap before it goes on without it.
+	gapTime = 5 * time.Minute
+	// maxID is how long the name of an event or a session can be.
+	maxID = 255
+)
+
 // Batch is what one answer of the homeserver has for the bridge.
 type Batch struct {
 	Messages []Message // passed the gate, in the order of the room
 	Refused  []Refusal // did not
 	Invites  []Invite
-	// Gap says that the homeserver left out older events of the paired room.
-	Gap bool
+	// Deleted has the events of the paired room that somebody deleted. The
+	// homeserver can make that up.
+	Deleted []string
+	// Gap says that the homeserver left out older events of the paired room. The
+	// bot has read them back, and they are in the batch. Lost says that it could
+	// not get all of them.
+	Gap, Lost bool
+	// Room says that the members or the encryption of the paired room can have
+	// changed. RoomAt is the Order of the last event that did it, or 0.
+	Room   bool
+	RoomAt int
 }
 
 // Invite asks the bot into a room. The homeserver could have made it up.
@@ -61,7 +85,10 @@ func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) 
 	if !c.synced {
 		wait = 0
 	}
-	resp, err := c.http.SyncRequest(ctx, int(wait.Milliseconds()), c.store.SyncToken, "", false, "")
+	// nothing of the store runs under this time.
+	asked, cancel := context.WithTimeout(ctx, wait+answerTime)
+	resp, err := c.http.SyncRequest(asked, int(wait.Milliseconds()), c.store.SyncToken, "", false, "")
+	cancel()
 	if err != nil {
 		return fmt.Errorf("sync: %w", refusal(err))
 	}
@@ -96,10 +123,15 @@ func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) 
 	}
 	c.step("refill")
 
+	lost, err := c.fill(ctx, resp)
+	if err != nil {
+		return err
+	}
 	batch, err := c.read(ctx, resp, fresh)
 	if err != nil {
 		return err
 	}
+	batch.Lost = lost
 	if err = take(batch); err != nil {
 		return err
 	}
@@ -233,36 +265,120 @@ func (c *Client) refill(ctx context.Context, left int) error {
 	return c.check()
 }
 
+// fill reads what the homeserver left out of the paired room, and puts it before
+// the events of the batch. lost says that it did not get all: the gap is too deep,
+// or the homeserver gave no good answer for some minutes. No token is saved
+// before one of these.
+func (c *Client) fill(ctx context.Context, resp *mautrix.RespSync) (lost bool, err error) {
+	if c.pairing == nil {
+		return false, nil
+	}
+	room := resp.Rooms.Join[id.RoomID(c.pairing.Room)]
+	if room == nil || !room.Timeline.Limited {
+		return false, nil
+	}
+	older, whole, err := c.back(ctx, room.Timeline.PrevBatch)
+	if broken := errors.Join(c.check(), ctx.Err()); broken != nil {
+		return false, broken
+	}
+	if err != nil {
+		if c.gapSince.IsZero() {
+			c.gapSince = time.Now().Round(0)
+		}
+		if time.Now().Round(0).Sub(c.gapSince) < gapTime {
+			return false, fmt.Errorf("read a gap: %w", refusal(err))
+		}
+	}
+	c.gapSince = time.Time{}
+	known := map[id.EventID]bool{}
+	for _, evt := range room.Timeline.Events {
+		if evt != nil {
+			known[evt.ID] = true
+		}
+	}
+	older = slices.DeleteFunc(older, func(evt *event.Event) bool { return known[evt.ID] })
+	slices.Reverse(older)
+	room.Timeline.Events = append(older, room.Timeline.Events...)
+	return !whole, nil
+}
+
+// back returns the events of the paired room before a place, the newest first.
+// whole says that nothing is missing up to the last token, or up to the word of
+// the pairing.
+func (c *Client) back(ctx context.Context, from string) (list []*event.Event, whole bool, err error) {
+	if from == "" {
+		return nil, false, nil
+	}
+	known := map[id.EventID]bool{}
+	for range maxGap / gapPage {
+		page, err := c.page(ctx, from)
+		if err != nil {
+			return list, false, err
+		}
+		for _, evt := range page.Chunk {
+			if evt == nil || known[evt.ID] {
+				continue
+			}
+			if c.pairing.Word != "" && evt.ID.String() == c.pairing.Word {
+				return list, true, nil
+			}
+			known[evt.ID] = true
+			if list = append(list, evt); len(list) == maxGap {
+				return list, false, nil
+			}
+		}
+		if page.End == "" || page.End == from || page.End == c.store.SyncToken {
+			return list, true, nil
+		}
+		from = page.End
+	}
+	return list, false, nil
+}
+
+func (c *Client) page(ctx context.Context, from string) (*mautrix.RespMessages, error) {
+	ctx, cancel := context.WithTimeout(ctx, answerTime)
+	defer cancel()
+	got, err := c.http.Messages(ctx, id.RoomID(c.pairing.Room), from, c.store.SyncToken, mautrix.DirectionBackward, nil, gapPage)
+	if err == nil && got == nil {
+		err = errors.New("the homeserver sent nothing")
+	}
+	return got, err
+}
+
 // judge is the gate, and the question that it can start, see askAgain. fresh
 // says that the devices of the owner are newer than the event.
-func (c *Client) judge(ctx context.Context, evt *event.Event, fresh *bool) (Message, Reason, error) {
-	m, reason, err := c.gate(ctx, evt)
-	if err == nil && (reason == UnknownDevice || reason == NotSigned) {
+func (c *Client) judge(ctx context.Context, evt *event.Event, fresh *bool) (Refusal, error) {
+	r, err := c.gate(ctx, evt)
+	if err == nil && (r.Reason == UnknownDevice || r.Reason == NotSigned || r.Reason == Removed) {
 		session, err := c.store.GetGroupSession(ctx, evt.RoomID, evt.Content.AsEncrypted().SessionID)
 		if err != nil || session == nil {
-			return m, "", errors.Join(c.check(), err, errors.New("the key of an event is gone"))
+			return r, errors.Join(c.check(), err, errors.New("the key of an event is gone"))
 		}
 		writer := session.SenderKey
+		if r.Key = writer.String(); r.Reason == Removed {
+			return r, ctx.Err()
+		}
 		maps.DeleteFunc(c.denied, func(_ id.SenderKey, at time.Time) bool { return time.Since(at) > askAgain })
 		if _, known := c.denied[writer]; !known && !*fresh {
 			select {
 			case <-time.After(askGap - time.Since(c.asked)):
 			case <-ctx.Done():
-				return m, "", ctx.Err()
+				return r, ctx.Err()
 			}
 			if err = c.fetchOwner(ctx); err != nil {
-				return m, "", err
+				return r, err
 			}
 			c.asked, *fresh = time.Now(), true
-			m, reason, err = c.gate(ctx, evt)
+			r, err = c.gate(ctx, evt)
+			r.Key = writer.String()
 		}
-		if err == nil && reason != "" && *fresh {
+		if err == nil && r.Reason != "" && *fresh {
 			c.denied[writer] = time.Now()
 		}
-		return m, reason, errors.Join(err, ctx.Err())
+		return r, errors.Join(err, ctx.Err())
 	}
 	// when ctx has ended, the library can take that for a fault of the event.
-	return m, reason, errors.Join(err, ctx.Err())
+	return r, errors.Join(err, ctx.Err())
 }
 
 func (c *Client) read(ctx context.Context, resp *mautrix.RespSync, fresh bool) (b Batch, err error) {
@@ -273,23 +389,43 @@ func (c *Client) read(ctx context.Context, resp *mautrix.RespSync, fresh bool) (
 			}
 		}
 	}
+	if c.pairing != nil {
+		// the bot was put out of the room, or left it.
+		_, b.Room = resp.Rooms.Leave[id.RoomID(c.pairing.Room)]
+	}
+	order := 0
 	for roomID, room := range resp.Rooms.Join {
-		if c.pairing != nil && roomID.String() == c.pairing.Room {
+		paired := c.pairing != nil && roomID.String() == c.pairing.Room
+		if paired {
 			b.Gap = room.Timeline.Limited
+			b.Room = b.Room || b.Gap || slices.ContainsFunc(room.State.Events, whoIsThere)
 		}
 		for _, evt := range room.Timeline.Events {
-			if evt == nil || evt.StateKey != nil || evt.Sender == c.http.UserID {
+			if paired && whoIsThere(evt) {
+				order++
+				b.Room, b.RoomAt = true, order
+			}
+			if paired && evt != nil && evt.StateKey == nil && evt.Type.Type == event.EventRedaction.Type {
+				b.Deleted = append(b.Deleted, redacted(evt)...)
+				continue
+			}
+			if evt == nil || evt.StateKey != nil || evt.Sender == c.http.UserID || len(evt.ID) > maxID {
 				continue
 			}
 			evt.RoomID = roomID
-			m, reason, err := c.judge(ctx, evt, &fresh)
+			r, err := c.judge(ctx, evt, &fresh)
 			if err != nil {
 				return b, err
 			}
-			if reason != "" {
-				b.Refused = append(b.Refused, Refusal{evt.ID.String(), reason})
-			} else {
-				b.Messages = append(b.Messages, m)
+			order++
+			r.Order = order
+			switch r.Reason {
+			case "":
+				b.Messages = append(b.Messages, r.Message)
+			case Deleted:
+				b.Deleted = append(b.Deleted, r.Event)
+			default:
+				b.Refused = append(b.Refused, r)
 			}
 			c.step("read")
 		}
@@ -297,22 +433,115 @@ func (c *Client) read(ctx context.Context, resp *mautrix.RespSync, fresh bool) (
 	return b, c.check()
 }
 
+// whoIsThere reports whether an event can change who reads the room.
+func whoIsThere(evt *event.Event) bool {
+	return evt != nil && evt.StateKey != nil && (evt.Type.Type == event.StateMember.Type || evt.Type.Type == event.StateEncryption.Type)
+}
+
+// redacted returns what a redaction names. Its place has changed with the version
+// of the room.
+func redacted(evt *event.Event) (list []string) {
+	inside, _ := evt.Content.Raw["redacts"].(string)
+	for _, name := range []string{evt.Redacts.String(), inside} {
+		if name != "" && len(name) <= maxID && !slices.Contains(list, name) {
+			list = append(list, name)
+		}
+	}
+	return list
+}
+
 // Read asks for one event again, and puts it through the gate. It is for a
 // message whose key was not there yet.
-func (c *Client) Read(ctx context.Context, event string) (Message, Reason, error) {
+func (c *Client) Read(ctx context.Context, event string) (Refusal, error) {
 	if err := c.check(); err != nil {
-		return Message{}, "", err
+		return Refusal{}, err
 	}
 	if c.pairing == nil {
-		return Message{}, NotPaired, nil
+		return Refusal{Reason: NotPaired}, nil
 	}
-	evt, err := c.http.GetEvent(ctx, id.RoomID(c.pairing.Room), id.EventID(event))
+	asked, cancel := context.WithTimeout(ctx, answerTime)
+	defer cancel()
+	evt, err := c.http.GetEvent(asked, id.RoomID(c.pairing.Room), id.EventID(event))
 	if err != nil {
-		return Message{}, "", fmt.Errorf("ask for an event: %w", err)
+		return Refusal{}, fmt.Errorf("ask for an event: %w", refusal(err))
 	}
 	if evt == nil || evt.ID.String() != event {
-		return Message{}, "", errors.New("ask for an event: the homeserver sent another one")
+		return Refusal{}, errors.New("ask for an event: the homeserver sent another one")
 	}
 	evt.RoomID = id.RoomID(c.pairing.Room) // the encryption has the room too
 	return c.judge(ctx, evt, new(bool))
+}
+
+// HasKey reports whether the key of a session of the paired room is there. It
+// makes no request.
+func (c *Client) HasKey(ctx context.Context, session string) (is bool, err error) {
+	if c.pairing == nil {
+		return false, ErrNotPaired
+	}
+	err = c.db.QueryRow(ctx, "SELECT EXISTS("+roomSessions+" AND session_id=$3)",
+		c.store.AccountID, c.pairing.Room, session).Scan(&is)
+	return is, errors.Join(c.check(), err)
+}
+
+const roomSessions = `SELECT session_id FROM crypto_megolm_inbound_session
+	WHERE account_id=$1 AND room_id=$2 AND session IS NOT NULL`
+
+// Sessions names all sessions of the paired room whose key is there.
+func (c *Client) Sessions(ctx context.Context) (list []string, err error) {
+	if c.pairing == nil {
+		return nil, ErrNotPaired
+	}
+	rows, err := c.db.Query(ctx, roomSessions, c.store.AccountID, c.pairing.Room)
+	if err != nil {
+		return nil, errors.Join(c.check(), err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var one string
+		if err = rows.Scan(&one); err != nil {
+			return nil, errors.Join(c.check(), err)
+		}
+		list = append(list, one)
+	}
+	return list, errors.Join(c.check(), rows.Err())
+}
+
+// Alone reports whether the bot is in the paired room, and the room is encrypted
+// and has nobody but the owner and the bot in it.
+func (c *Client) Alone(ctx context.Context) (bool, error) {
+	if c.pairing == nil {
+		return false, ErrNotPaired
+	}
+	in, err := c.http.JoinedRooms(ctx)
+	if err != nil {
+		return false, fmt.Errorf("ask for the rooms: %w", refusal(err))
+	}
+	if in == nil {
+		return false, errors.New("ask for the rooms: the homeserver sent nothing")
+	}
+	if !slices.Contains(in.JoinedRooms, id.RoomID(c.pairing.Room)) {
+		return false, nil
+	}
+	r, err := c.Look(ctx, c.pairing.Room)
+	return err == nil && c.OnlyUs(r), err
+}
+
+// Why says what an error is, for a log: with no room, no user and no address, which
+// the text of the library can have.
+func Why(err error) string {
+	for _, known := range []error{ErrStore, ErrToken, ErrNoneNamed, ErrNotPaired} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	if e, ok := errors.AsType[mautrix.HTTPError](err); ok && e.Response != nil {
+		return fmt.Sprintf("the homeserver answered with status %d", e.Response.StatusCode)
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "the homeserver gave no answer in time"
+	case errors.Is(err, context.Canceled):
+		return "stopped"
+	}
+	return "the homeserver cannot be reached, or its answer is not usable"
 }
