@@ -536,7 +536,12 @@ func (e Env) roomLost(ctx context.Context, banned bool) error {
 		return err
 	}
 	if banned {
-		// both have the same power, and nobody can ban such a one.
+		// both have the same power, and nobody can ban such a one. since version 12 of
+		// the rooms, the two made the room, and that never changes.
+		x.owner.version = "11"
+		if room, err = x.pairWith(ctx, x.owner.master()); err != nil {
+			return named("a room of version 11", err)
+		}
 		c, err := x.client()
 		if err != nil {
 			return err
@@ -666,6 +671,9 @@ func (e Env) whole(ctx context.Context) error {
 	time.Sleep(8 * time.Second) // more than the quiet time
 	if err = named("after a reset", x.gets(ctx, room, want...)); err != nil {
 		return err
+	}
+	if !strings.Contains(log.shown(), string(matrix.NotEncrypted)) {
+		return errors.New("the log has no line about the text that was not encrypted")
 	}
 	if err = errors.Join(stop(), x.questions(1), x.status(ctx, false, "CHANGED since the pairing")); err != nil {
 		return err

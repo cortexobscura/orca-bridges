@@ -127,7 +127,7 @@ func (b *Bridge) decide(e matrix.Refusal, order int, now time.Time) {
 		return
 	}
 	if !e.Reason.Placed() {
-		b.log.Debug("event ignored", "reason", e.Reason)
+		b.log.Info("event ignored", "reason", e.Reason)
 		return
 	}
 	if m := s.mark(e.Session); m != nil && m.Closed {

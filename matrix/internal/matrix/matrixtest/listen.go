@@ -159,7 +159,7 @@ func (x *place) goes(ctx context.Context, o bridge.Options) (stop func() error, 
 	}
 	log := slog.New(slog.DiscardHandler)
 	if x.log != nil {
-		log = slog.New(slog.NewTextHandler(x.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		log = slog.New(slog.NewTextHandler(x.log, nil)) // as in the program
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	ended := make(chan error, 1)

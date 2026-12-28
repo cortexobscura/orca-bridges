@@ -22,6 +22,7 @@ type party struct {
 	mach     *crypto.OlmMachine
 	password string
 	token    string
+	version  string // of its new rooms, or "" for the one of the homeserver
 }
 
 func random() string {
@@ -148,7 +149,7 @@ func (p *party) knows(ctx context.Context, room id.RoomID) {
 
 func (p *party) room(ctx context.Context, guests ...id.UserID) (id.RoomID, error) {
 	got, err := p.CreateRoom(ctx, &mautrix.ReqCreateRoom{
-		Preset: "trusted_private_chat", IsDirect: true, Invite: guests,
+		Preset: "trusted_private_chat", IsDirect: true, Invite: guests, RoomVersion: id.RoomVersion(p.version),
 		InitialState: []*event.Event{{Type: event.StateEncryption, Content: event.Content{Parsed: megolm}}},
 	})
 	if err != nil {
