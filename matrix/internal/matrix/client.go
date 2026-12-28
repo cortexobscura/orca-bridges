@@ -102,6 +102,7 @@ func newHTTP(homeserver string) (*mautrix.Client, error) {
 	c, err := mautrix.NewClient(homeserver, "", "")
 	if err == nil {
 		c.Client.Transport = mended{} // Open puts its own in its place
+		c.Client.Timeout = 0          // it is for a whole answer. mended has another one
 	}
 	return c, err
 }
@@ -175,7 +176,11 @@ func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 		g.c.store.note(err)
 		return nil, err
 	}
-	return mended{g.c.owner.String()}.RoundTrip(r)
+	m := mended{owner: g.c.owner.String(), bot: g.c.http.UserID.String()}
+	if g.c.pairing != nil {
+		m.room = g.c.pairing.Room
+	}
+	return m.RoundTrip(r)
 }
 
 func openPrivate(path string) (*os.File, error) {

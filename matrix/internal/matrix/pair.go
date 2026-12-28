@@ -210,7 +210,7 @@ func (c *Client) outside(ctx context.Context, room id.RoomID) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	all, err := c.http.SyncRequest(ctx, 0, "", "", false, "")
+	all, err := c.http.SyncRequest(context.WithValue(ctx, wanted{}, room.String()), 0, "", "", false, "")
 	if err != nil {
 		return false, err
 	}

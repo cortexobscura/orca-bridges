@@ -71,6 +71,9 @@ func (b *Bridge) take(ctx context.Context, batch matrix.Batch) error {
 		// one that can be a message of the owner is in Refused too.
 		b.log.Warn("the homeserver sent events with faults. they are left out", "count", batch.Unreadable)
 	}
+	if batch.LeftOut > 0 {
+		b.log.Info("messages to the device that are no keys of the owner, or too many invites, are left out", "count", batch.LeftOut)
+	}
 	if batch.Lost {
 		b.log.Warn("a gap could not be read")
 		s.tell("", now, sayLost)

@@ -58,8 +58,11 @@ func live(ctx context.Context, args []string, _ io.Reader, _ io.Writer) error {
 	if *image == pinned && !strings.Contains(version, `"`+pinnedName+`"`) {
 		return errors.New("this is not tuwunel " + pinnedName)
 	}
-	return report(ctx, matrixtest.Proofs(matrixtest.Env{URL: s.url, Token: testToken, Restart: s.restart, Runs: *runs}), *only)
+	return report(ctx, matrixtest.Proofs(matrixtest.Env{URL: s.url, Token: testToken, Restart: s.restart, Runs: *runs, Flood: flood}), *only)
 }
+
+// flood makes an answer of about 550 MB. The library reads 512 MB at most.
+const flood = 9200
 
 // report runs the proofs, some at a time, and prints a line for each.
 func report(ctx context.Context, proofs []matrixtest.Proof, only string) error {

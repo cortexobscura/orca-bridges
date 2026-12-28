@@ -168,6 +168,9 @@ func (p *pairer) invited(ctx context.Context, all []matrix.Invite) (rooms []stri
 			p.say("there is an invite to the room of the pairing from before. open a new chat with the bot.")
 			continue
 		}
+		if i.From != p.config.Owner && len(p.s.Leave) >= maxLeave {
+			continue // as in the bridge
+		}
 		list := &foreign
 		if i.From == p.config.Owner {
 			list = &rooms

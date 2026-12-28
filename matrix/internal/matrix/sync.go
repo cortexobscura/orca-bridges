@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"time"
 
@@ -29,9 +30,9 @@ const (
 )
 
 const (
-	// answerTime is how long an answer can take, after the time that the bot asked
-	// the homeserver to wait. A connection can be dead with no error, for example
-	// after a sleep of the machine.
+	// answerTime is how long an answer can stand still, after the time that the bot
+	// asked the homeserver to wait. A connection can be dead with no error, for
+	// example after a sleep of the machine.
 	answerTime = time.Minute
 	// maxGap is how many events the bot reads back in a gap, and gapPage how many
 	// at once.
@@ -55,9 +56,12 @@ type Batch struct {
 	// bot has read them back, and they are in the batch. Lost says that it could
 	// not get all of them.
 	Gap, Lost bool
-	// Unreadable is how many events the library cannot read. The bot has left them
-	// out. One that can be a message of the owner is in Refused too.
+	// Unreadable is how many events of the rooms the library cannot read. One that can
+	// be a message of the owner is in Refused too.
 	Unreadable int
+	// LeftOut is how many messages to the device were no keys of the owner, and how
+	// many invites were too many. Strangers can send both.
+	LeftOut int
 	// Room says that the members or the encryption of the paired room can have
 	// changed. RoomAt is the Order of the last event that did it, or 0.
 	Room   bool
@@ -88,10 +92,7 @@ func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) 
 	if !c.synced {
 		wait = 0
 	}
-	// nothing of the store runs under this time.
-	asked, cancel := context.WithTimeout(ctx, wait+answerTime)
-	resp, err := c.http.SyncRequest(asked, int(wait.Milliseconds()), c.token(), "", false, "")
-	cancel()
+	resp, err := c.http.SyncRequest(ctx, int(wait.Milliseconds()), c.token(), "", false, "")
 	if err != nil {
 		return fmt.Errorf("sync: %w", refusal(err))
 	}
@@ -357,8 +358,6 @@ func (c *Client) back(ctx context.Context, from string) (list []*event.Event, wh
 }
 
 func (c *Client) page(ctx context.Context, from string) (*mautrix.RespMessages, error) {
-	ctx, cancel := context.WithTimeout(ctx, answerTime)
-	defer cancel()
 	got, err := c.http.Messages(ctx, id.RoomID(c.pairing.Room), from, c.token(), mautrix.DirectionBackward, nil, gapPage)
 	if err == nil && got == nil {
 		err = errors.New("the homeserver sent nothing")
@@ -405,7 +404,8 @@ func (c *Client) judge(ctx context.Context, evt *event.Event, fresh *bool) (Refu
 func (c *Client) read(ctx context.Context, resp *mautrix.RespSync, fresh bool) (b Batch, err error) {
 	for _, evt := range resp.ToDevice.Events {
 		if evt.Type.Type == unreadable {
-			b.Unreadable++
+			n, _ := evt.Content.Raw["left_out"].(float64)
+			b.LeftOut += int(n)
 		}
 	}
 	for roomID, room := range resp.Rooms.Invite {
@@ -503,9 +503,7 @@ func (c *Client) Read(ctx context.Context, event string) (Refusal, error) {
 	if c.pairing == nil {
 		return Refusal{Reason: NotPaired}, nil
 	}
-	asked, cancel := context.WithTimeout(ctx, answerTime)
-	defer cancel()
-	evt, err := c.http.GetEvent(asked, id.RoomID(c.pairing.Room), id.EventID(event))
+	evt, err := c.http.GetEvent(ctx, id.RoomID(c.pairing.Room), id.EventID(event))
 	if err != nil {
 		return Refusal{}, fmt.Errorf("ask for an event: %w", refusal(err))
 	}
@@ -573,12 +571,15 @@ func (c *Client) Alone(ctx context.Context) (bool, error) {
 // Why says what an error is, for a log: with no room, no user and no address, which
 // the text of the library can have.
 func Why(err error) string {
-	for _, known := range []error{ErrStore, ErrToken, ErrNoneNamed, ErrNotPaired} {
+	for _, known := range []error{ErrStore, ErrToken, ErrNoneNamed, ErrNotPaired, ErrAnswer, ErrBig} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
 	}
 	if e, ok := errors.AsType[mautrix.HTTPError](err); ok && e.Response != nil {
+		if e.Response.StatusCode == http.StatusOK {
+			return ErrAnswer.Error()
+		}
 		return fmt.Sprintf("the homeserver answered with status %d", e.Response.StatusCode)
 	}
 	switch {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/crypto"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -30,6 +31,9 @@ type Env struct {
 	Restart func(ctx context.Context, hard bool) error
 	// Runs is how often each kill is repeated.
 	Runs int
+	// Flood is how many messages of 60 KB the proof with the big answer sends, or 0
+	// for as many as show it.
+	Flood int
 }
 
 // Proof is one claim. Run returns why it is wrong.
@@ -555,7 +559,7 @@ func (e Env) forged(ctx context.Context) error {
 	if event, err = thief.tell(ctx, b.room, b.user, "two"); err != nil {
 		return err
 	}
-	if err = named("a forged sender in the room", b.expect(ctx, event, string(matrix.UnknownDevice))); err != nil {
+	if err = named("a forged sender in the room", b.expect(ctx, event, string(matrix.NoKey))); err != nil {
 		return err
 	}
 	p.lie("/sync", func(o obj) { inRoom(o); rename(sub(o, "to_device")["events"]) })
@@ -565,9 +569,23 @@ func (e Env) forged(ctx context.Context) error {
 	if err = named("a forged sender of the key too", b.expect(ctx, event, string(matrix.NoKey))); err != nil {
 		return err
 	}
+	// the thief helps, and says the same inside of the encryption. then the key gets
+	// in, and only the device tells who it is.
+	thief.Client.UserID = owner.UserID
+	thief.mach = crypto.NewOlmMachine(thief.Client, nil, thief.mach.CryptoStore, thief.mach.StateStore) // the old one remembers its name
+	if err = thief.mach.Load(ctx); err != nil {
+		return err
+	}
+	if event, err = thief.tell(ctx, b.room, b.user, "with help"); err != nil {
+		return err
+	}
+	if err = named("a forged sender in the encryption too", b.expect(ctx, event, string(matrix.UnknownDevice))); err != nil {
+		return err
+	}
 	// and it adds the device of the thief to the list of the owner.
 	p.lie("/sync", func(o obj) {
 		inRoom(o)
+		rename(sub(o, "to_device")["events"])
 		lists := sub(o, "device_lists")
 		if lists == nil {
 			lists = obj{}

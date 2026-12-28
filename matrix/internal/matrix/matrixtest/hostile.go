@@ -2,13 +2,18 @@ package matrixtest
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"maunium.net/go/mautrix/crypto"
@@ -25,6 +30,7 @@ func (e Env) hostileProofs() []Proof {
 		{Name: "9 a stranger sends what nobody can read", Run: func(ctx context.Context) error { return e.poison(ctx, false) }},
 		{Name: "9 a stranger sends that while the bot pairs", Run: func(ctx context.Context) error { return e.poison(ctx, true) }},
 		{Name: "9 a stranger sends sealed messages with anything in them", Run: e.sealedPoison},
+		{Name: "9 a stranger sends more than any answer can have", Run: e.tooMuch, Alone: true},
 		{Name: "9 a pairing that ends early takes nothing from the old one", Run: e.failedPair},
 		{Name: "9 the key of the word comes late", Run: e.lateWord},
 		{Name: "9 a message that was given up comes back", Run: e.evict},
@@ -188,7 +194,137 @@ func (e Env) sealedPoison(ctx context.Context) error {
 	if _, err = x.owner.tell(ctx, room, x.bot.UserID, "one"); err != nil {
 		return err
 	}
-	return x.hears(ctx, "one")
+	if err = x.hears(ctx, "one"); err != nil {
+		return err
+	}
+	// nothing of the stranger is in the key store, and the session of the owner is.
+	db, err := sql.Open("sqlite", filepath.Join(x.dir, "crypto.db"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	for p, want := range map[*party]bool{s: false, x.owner: true} {
+		var is bool
+		err = db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM crypto_olm_session WHERE sender_key=$1)", p.mach.OwnIdentity().IdentityKey.String()).Scan(&is)
+		if err != nil {
+			return err
+		}
+		if is != want {
+			return fmt.Errorf("a session of %s in the key store: %v", p.UserID, is)
+		}
+	}
+	return nil
+}
+
+// tooMuch is a stranger who sends so many messages to the bot that one answer with all
+// of them is bigger than the library can read. Its own time for an answer does not
+// count any more either.
+func (e Env) tooMuch(ctx context.Context) error {
+	x, err := e.ready(ctx) // with no proxy, which would keep all of it
+	if x != nil {
+		defer x.end()
+	}
+	if err != nil {
+		return err
+	}
+	room, err := x.pairWith(ctx, x.owner.master())
+	if err != nil {
+		return err
+	}
+	s, err := e.person(ctx, "stranger")
+	if err != nil {
+		return err
+	}
+	const size = 60_000
+	n := e.Flood
+	if n == 0 {
+		n = 1200 // more than the bot keeps of one answer
+	}
+	body := `{"a":"` + strings.Repeat("x", size) + `"}`
+	send := func() error {
+		var group sync.WaitGroup
+		errs := make([]error, 4)
+		for i := range errs {
+			group.Go(func() {
+				for range n / 2 / len(errs) {
+					ok, err := s.device(ctx, e.URL, x, "m.room.encrypted", body)
+					if err == nil && !ok {
+						err = errors.New("the homeserver takes no more")
+					}
+					if err != nil {
+						errs[i] = err
+						return
+					}
+				}
+			})
+		}
+		group.Wait()
+		return errors.Join(errs...)
+	}
+	// the key of the owner is in the middle.
+	if err = send(); err != nil {
+		return err
+	}
+	if _, err = x.owner.tell(ctx, room, x.bot.UserID, "one"); err != nil {
+		return err
+	}
+	if err = send(); err != nil {
+		return err
+	}
+	l, err := x.login()
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.URL+"/_matrix/client/v3/sync?timeout=0", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+l.Token)
+	resp, err := http.DefaultClient.Do(req) // #nosec G704 -- the test server
+	if err != nil {
+		return err
+	}
+	all, err := io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return err
+	}
+	if all < int64(n)*size {
+		return fmt.Errorf("the answer has only %d MB, so this proves nothing", all>>20)
+	}
+
+	var most atomic.Uint64
+	watch, end := context.WithCancel(ctx)
+	defer end()
+	go func() {
+		for watch.Err() == nil {
+			var m runtime.MemStats
+			runtime.ReadMemStats(&m)
+			most.Store(max(most.Load(), m.HeapAlloc))
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	stop, err := x.listen(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stop() }()
+	// a slow computer needs more than one try.
+	for range 4 {
+		if err = x.have(ctx, "one"); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if used := most.Load(); e.Flood > 0 && used > 200<<20 {
+		return fmt.Errorf("the bot used %d MB", used>>20)
+	}
+	if _, err = x.owner.say(ctx, room, "two"); err != nil {
+		return err
+	}
+	return errors.Join(x.have(ctx, "one", "two"), stop())
 }
 
 // failedPair is a pairing that the owner stops. All that came to the old chat in

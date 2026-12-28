@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -280,5 +281,31 @@ func TestKeyAfterAStop(t *testing.T) {
 	w.wants("the owner, with no answer", w.told(), sayUnread)
 	if len(w.state.Waiting) != 0 {
 		t.Error("it waits for ever")
+	}
+}
+
+func TestLogOfWhatIsLeftOut(t *testing.T) {
+	w := newTestWorld(t)
+	w.gets(matrix.Batch{LeftOut: 7})
+	if !strings.Contains(w.log.String(), "count=7") {
+		t.Error("the log says nothing of them")
+	}
+	w.wants("the owner", w.told())
+}
+
+// While the bot pairs, strangers can invite it too. The list of rooms to leave has an
+// end, and the invite of the owner gets in all the same.
+func TestInvitesWhilePairing(t *testing.T) {
+	w := newTestWorld(t)
+	p := &pairer{Folder: w.folder, out: io.Discard}
+	for i := range maxLeave {
+		p.s.mustLeave(fmt.Sprint("!", i))
+	}
+	rooms, err := p.invited(t.Context(), []matrix.Invite{{Room: "!more", From: "@stranger:example.org"}, {Room: "!own", From: p.config.Owner}})
+	if err != nil || len(rooms) != 1 || rooms[0] != "!own" {
+		t.Errorf("%q, %v", rooms, err)
+	}
+	if len(p.s.Leave) != maxLeave+1 {
+		t.Errorf("%d rooms to leave", len(p.s.Leave))
 	}
 }

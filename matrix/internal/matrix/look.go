@@ -66,6 +66,7 @@ func Ask(ctx context.Context, dir string, k *Keys, p *Pairing) (r Report, err er
 	if c.http, err = newHTTP(l.Homeserver); err != nil {
 		return r, err
 	}
+	c.http.Client.Transport = guard{c}
 	c.http.StateStore = nil
 	c.http.UserID, c.http.DeviceID, c.http.AccessToken = id.UserID(l.User), id.DeviceID(l.Device), l.Token
 	if r.Others, err = c.Others(ctx); err != nil {

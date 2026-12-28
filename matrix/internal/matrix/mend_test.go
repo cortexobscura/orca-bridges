@@ -74,7 +74,7 @@ func (c *Client) takes(t *testing.T) (b Batch, err error) {
 }
 
 var places = map[string]string{
-	"to-device":            `"to_device":{"events":[%s,` + good + `]}`,
+	"to-device":            `"to_device":{"events":[%s,{"type":"m.room.encrypted","sender":"@owner:example.org","content":{}}]}`,
 	"timeline":             `"rooms":{"join":{"` + testRoom + `":{"timeline":{"events":[%s,` + good + `]}}}}`,
 	"state":                `"rooms":{"join":{"` + testRoom + `":{"state":{"events":[%s]},"timeline":{"events":[` + good + `]}}}}`,
 	"timeline of another":  `"rooms":{"join":{"!other:example.org":{"timeline":{"events":[%s]}},"` + testRoom + `":{"timeline":{"events":[` + good + `]}}}}`,
@@ -263,17 +263,6 @@ func TestBadKeys(t *testing.T) {
 				t.Fatalf("%.300s: %v", *answer, err)
 			}
 		}
-	}
-}
-
-func TestShallow(t *testing.T) {
-	in := `{"a":"[[[{\"","b":[1,{"c":"\\"}]}`
-	if got := string(shallow([]byte(in))); got != in {
-		t.Error("it changes what is not deep:", got)
-	}
-	deep := strings.Repeat("[", maxDepth)
-	if got := string(shallow([]byte(deep + `["]",{}],2` + strings.Repeat("]", maxDepth)))); got != deep+`null,2`+strings.Repeat("]", maxDepth) {
-		t.Error("too deep:", got[maxDepth-1:])
 	}
 }
 
