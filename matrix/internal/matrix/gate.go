@@ -70,7 +70,10 @@ type Refusal struct {
 // gate is the one way in. The Refusal has no Reason when the event passes. An error
 // means that the look itself failed, and that nothing is decided.
 func (c *Client) gate(ctx context.Context, evt *event.Event) (r Refusal, err error) {
-	r.Event, r.Time = evt.ID.String(), time.UnixMilli(evt.Timestamp)
+	// the homeserver writes the time. one that JSON has no form for would end the
+	// bridge at each save. the last day is left out for the time zones.
+	const last = 253402300800000 - 24*60*60*1000 // the year 10000
+	r.Event, r.Time = evt.ID.String(), time.UnixMilli(min(max(evt.Timestamp, 0), last))
 	no := func(why Reason) (Refusal, error) {
 		r.Reason, r.Text = why, ""
 		return r, nil

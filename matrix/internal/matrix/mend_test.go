@@ -1,6 +1,7 @@
 package matrix
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"maunium.net/go/mautrix/id"
 )
@@ -264,6 +266,32 @@ func TestChangeThatComesAgain(t *testing.T) {
 	} {
 		if got := next(one.place, one.event, one.fails); got != one.third {
 			t.Errorf("%s: %v", one.what, got)
+		}
+	}
+}
+
+// The homeserver writes the time of an event. JSON has no form for a year after 9999,
+// and then the bridge could not save its state.
+func TestTimeOfAnEvent(t *testing.T) {
+	c, answer := badClient(t)
+	c.owner = "@owner:example.org"
+	for _, at := range []string{"1", "-1", "0", "1e3", "253402300800000", "253402300799999", "9223372036854775807", "-9223372036854775808", "-62135596800001"} {
+		text := `{"type":"m.room.encrypted","event_id":"$e","sender":"@owner:example.org","origin_server_ts":` + at +
+			`,"content":{"algorithm":"m.megolm.v1.aes-sha2","session_id":"` + strings.Repeat("a", 43) + `","ciphertext":"AwgAEpAB"}}`
+		*answer = `{"next_batch":"next",` + fmt.Sprintf(places["timeline"], text) + `}`
+		b, err := c.takes(t)
+		if err != nil {
+			t.Fatal(at, err)
+		}
+		if len(b.Refused) == 0 {
+			t.Errorf("%s: the event is gone", at)
+		}
+		for _, r := range b.Refused {
+			for _, when := range []time.Time{r.Time, r.Time.UTC(), r.Time.In(time.FixedZone("", 14*3600))} {
+				if _, err = json.Marshal(when); err != nil {
+					t.Errorf("%s: %v", at, err)
+				}
+			}
 		}
 	}
 }
