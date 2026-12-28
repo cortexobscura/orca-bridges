@@ -149,8 +149,11 @@ func (w *sim) begins() {
 	if err != nil {
 		w.t.Fatal(err)
 	}
+	w.lock.Lock()
 	w.dead = true // the old one
 	w.release()
+	w.lock.Unlock()
+	w.calls() // its calls must not see the new one
 	w.dead, w.killAt, w.synced = false, 0, false
 	w.Bridge = newBridge(w.folder, (*simHome)(w), (*simOrca)(w), s, slog.New(slog.NewTextHandler(&w.log, &slog.HandlerOptions{Level: slog.LevelDebug})), "the-own-token")
 	w.now = func() time.Time { return w.clock }
