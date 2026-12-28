@@ -1,4 +1,4 @@
-package matrix_test
+package matrixtest_test
 
 import (
 	"os"
@@ -13,7 +13,8 @@ func TestMain(m *testing.M) {
 }
 
 // TestProofs runs the proofs with real encryption and a small homeserver in
-// this process. `make live` runs the same ones against Tuwunel.
+// this process. `make live` runs the same ones against Tuwunel. It is not in the
+// package matrix, so that it runs beside those tests, with a time limit of its own.
 func TestProofs(t *testing.T) {
 	server := matrixtest.NewServer()
 	t.Cleanup(server.Close)
