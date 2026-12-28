@@ -66,13 +66,13 @@ bin/kali-matrix pair
 4. the program shows a **word**. write it into the room, from the same client. it marks the place in the encryption where the pairing begins: what you wrote before it never goes to the bot, also when the homeserver brings it later as new.
 5. the program says "paired", and the bot writes into the room. **open the source of that message too: its `sender_identity.master_key` must be the key in the terminal.** if it is another one, somebody stands between you and the bot. do not use this pairing.
 
-until the program says "paired", write nothing but a test text and the word. a homeserver that holds back both a text and its key from this time could still bring them later, and the bot could not tell.
+until the program says "paired", write nothing but a test text and the word. a text that comes right after the word is dropped, and the program says so. a homeserver that holds back both a text and its key from this time could still bring them later, and the bot could not tell.
 
 another device of yours that already wrote in this chat before the word is not heard in it: the bot tells you so. write from the device that sent the word, or pair again in a new chat.
 
 the bot refuses an invite of anybody else. it leaves a room that is not encrypted or that has a third member, and waits for another chat. it also leaves the room when the key was wrong, when the time is over and after ctrl-c. after a kill, the next `setup` or `pair` does it, also for invites that were still open.
 
-you can pair again at any time, always with a new chat. the old pairing stays until the new one is complete, and then the bot leaves the old room. messages of the old chat that waited for the bot are dropped, and the program says how many.
+you can pair again at any time, always with a new chat. the old pairing stays until the new one is complete, and when you stop before that, nothing of the old chat is lost. after it the bot leaves the old room. messages of the old chat that waited for the bot are dropped, and the program says how many.
 
 a pairing that was made before there was a word does not count any more: `status` says so. pair again.
 
@@ -89,6 +89,8 @@ bin/kali-matrix status
 it says what is there. it checks that `crypto.db` is whole and has the keys of this login, and asks the homeserver if it still takes the login, if your key is the same, if you have a signed device and who is in the room. it changes nothing, and works while another kali-matrix runs. it shows no secret, no matrix id and no text.
 
 the exit code is 0 when the setup and the pairing are complete and right, and 1 when something of them is missing or wrong. until the bridge is there, the settings that only the bridge needs, such as `bot_id`, do not count.
+
+when it says that there were too many messages that nobody could read, somebody made them up: your homeserver, or a person with your password. change the password, look at your devices, and pair again.
 
 ## when something is lost
 

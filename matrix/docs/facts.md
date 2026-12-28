@@ -31,7 +31,7 @@ In the last run on Tuwunel each kill was done 10 times: 167 runs, 0 failed.
 | 5 | Three messages that were sent while the bridge was dead arrive one time each, after a `kill -9` at each of 10 steps. A read or a write of the database that fails saves no token, and the messages arrive after a new start. | Checked |
 | 6 | An answer whose send was killed at one of 3 steps arrives one time, also when the homeserver was restarted or killed between. | Checked |
 
-To see that the proofs can fail, I broke the code in more than 60 ways, one at a time, on the small homeserver: no transaction, the token saved first, failed queries ignored, a new transaction ID for each try, any trust accepted, and so on. A proof or a test failed each time, with one exception: `AllowKeyShare`, which refuses each request for a key. No request gets that far, because the filter before it lets only encrypted messages in, and the filter has a proof.
+To see that the proofs can fail, I broke the code in more than 170 ways, one at a time, on the small homeserver: no transaction, the token saved first, failed queries ignored, a new transaction ID for each try, any trust accepted, and so on. A proof or a test failed each time, with one exception: `AllowKeyShare`, which refuses each request for a key. No request gets that far, because the filter before it lets only encrypted messages in, and the filter has a proof.
 
 ## The rules that follow from the facts
 
@@ -226,22 +226,31 @@ The proofs with 9 at the front run the loop of the bridge from the homeserver to
 
 | Question | Answer | Status |
 |---|---|---|
-| How does the bridge know that it had a message | By its session and its index in the encryption. The homeserver can change neither, but it can change the time, and bring an event again. A session is never forgotten, except the ones that only had refused messages: 50 of them stay. | Checked |
+| How does the bridge know that it had a message | By its session and its index in the encryption. The homeserver can change neither, but it can change the time, and bring an event again. No session is ever forgotten, also none whose messages were refused or given up. | Checked |
+| Can made up events fill the record or push something out of it | They push nothing out. There is room for 1,000 sessions that only had refused or given up events. When these are full, no session is new any more: the bot goes on with the ones it knows, tells the owner, and the owner pairs again. A homeserver can force that, and so can somebody with the password of the owner. An honest one needs 1,000 sessions whose key never came. | Checked, "9 a message that was given up comes back" |
+| Can one event stop the loop | It could, and a stranger with any account could send it. The library reads an answer as a whole. A message to the device of the bot with a text in the place of its content made each sync fail, before and after a restart. Now the bot reads the raw answer first (`mend.go`), takes out what the library cannot read, with the same parser, and hands on only the parts that it uses. The log has the number of these events. | Checked, "9 a stranger sends what nobody can read", on Tuwunel, and with each kind of value at 31 places of an answer |
+| What if a fault hides a message of the owner, or a new member | For an event of the room that could be one of these, a stand-in stays. For a message, the owner hears that one could not be read. For a member, the bot asks who is there. When the state of the room has such a fault, the room counts as not right. | Checked |
+| What else stopped the library | A state event with no `state_key` made it panic. A room state with no member made a wrong query, which ended the use of the key store. Both came again after each start. Only a homeserver can send them, and both are changed before the library sees them. A stranger can also open a real encrypted session with the bot: more than 500 sealed messages with wrong things in them did no harm. | Checked |
+| What does a pairing do to the one before | Until the new one is saved, nothing. The token of each batch stays in the memory, and the store keeps the old one. So a pairing that is stopped leaves all messages for the bridge. The keys are saved at once, because the homeserver gives them only one time. | Checked, "9 a pairing that ends early takes nothing from the old one" |
+| What if the key of the word comes late | The pairing says that a key is missing, and goes on when it is there. | Checked |
 | Where is the floor | At a word that the terminal shows and the owner writes into the room. In the session of the word, all up to its index is old. Every other session whose key the bot has at that moment is closed. The time of the homeserver plays no part. | Checked, "9 a text from before the pairing comes back as a new one" and "9 the same, from another device" |
 | What does the floor not see | A session whose key **and** text the homeserver both held back until after the word. The bot has no sign of it. So nothing but a test text and the word belongs into the room before "paired". | Source |
 | What is the order of the saves | The keys, in one transaction. Then `state.json` in one write: the record, the queue, what waits for a key, and what the owner must hear. Then the token. After a kill the batch comes again, and the record knows what was taken. | Checked, with a `kill -9` at 8 steps |
 | Does Tuwunel give a gap back | Yes, all of it, with `/messages` from `prev_batch` back to the last token. The bridge reads at most 500 events, and stops at the word. A gap that is deeper is told to the owner. When the homeserver gives no answer, the token waits for 5 minutes, and then the gap counts as lost. | Checked |
-| A message whose key comes later | It waits in `state.json`, and holds back the ones after it for 30 seconds. After that they go on without it. After 10 minutes the bot gives up and tells the owner. A text without its key at the first look is taken one time, also after a kill. | Checked |
-| An edit or a delete | Within the quiet time of 6 seconds, the message does not go to the bot, and neither does what was written within seconds of it. The owner is told. The new text of an edit is never used. An edit counts only from a signed device of the owner. A delete is not encrypted, so the homeserver can make one up, and can only stop a message with that. | Checked |
+| A message whose key comes later | It waits in `state.json`, and holds back the ones after it for 30 seconds. After that they go on without it. After 10 minutes the bot gives up and tells the owner, at most one time in 10 minutes. What it could not tell in that time is in `state.json`, and it tells it after that. A text without its key at the first look is taken one time, also after a kill. | Checked |
+| An edit or a delete | Within the quiet time of 6 seconds, the message does not go to the bot, and neither does what was written within seconds of it. This also goes for a message that waits for its key. The owner is told. The new text of an edit is never used. An edit counts only from a signed device of the owner. A delete is not encrypted, so the homeserver can make one up, and can only stop a message with that. | Checked |
 | A third person in the room | The bridge takes nothing until the room has only the owner and the bot again. What was written in that time is not taken later. The bot asks who is there at the start, and at each sign of a change. | Checked |
+| The clock is set back | The times that lie in the future become now, so nothing waits longer than it would have from the start. | Checked, with a clock of the test |
+| The owner has another master key | Nothing is taken. The room gets no word about it, because `Send` refuses too: its key could go to whoever made the new identity. The log and `status` show it. | Checked, but for the log |
 | A full disk | Nothing goes on after a save that failed. The next start gets the same batch. | Checked, with a folder that takes no file |
 
 Known limits:
 
-- A person who came and went within one batch does not stop the messages of that batch, when the room was right before it.
-- The messages of a device that is not signed are refused for good. When the device is signed later, and 50 other sessions were refused since then, the homeserver can bring such a message again, and it passes.
-- A homeserver can stop messages: it can leave them out, delete them, or name a message that nobody can read. It cannot make one, and cannot bring one two times.
-- `state.json` grows by about 90 bytes for each session.
+- A person who came and went within one batch does not stop the messages of that batch, when the room was right before it. All the time that the bridge was off is one batch, so this can be hours or days.
+- A homeserver can stop messages: it can leave them out, delete them, give no answer, send answers that are not JSON, or fill the record. It cannot make one. It cannot bring one two times to the same pairing, as long as `state.json` is there.
+- Somebody with the password of the owner can also fill the record. The bot then takes nothing from new sessions until the next pairing.
+- A stranger can take the one-time keys of the bot. Until the bot has uploaded new ones, a new device of the owner cannot send it a key, and the owner hears that a message could not be read. A stranger can also make `crypto.db` grow, with sessions of their own. Nothing cleans that up yet.
+- `state.json` grows by about 90 bytes for each session of the owner, which is one for about 100 messages.
 
 ## Not tested
 
@@ -250,5 +259,4 @@ Known limits:
 - Loss of power. A `kill -9` does not lose what the system has not yet written to the disk. The database syncs at each commit.
 - A reply, a reaction and a room upgrade. They belong to later milestones.
 - A disk that is really full or broken. The proofs make them up.
-- `null` in the list of the room state or in the answer about keys. The library itself panics there. Only the homeserver can do that, and it ends the process with nothing saved.
 - Whether goolm is right in itself. We know of no audit.
