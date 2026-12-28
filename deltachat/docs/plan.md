@@ -84,7 +84,7 @@ Config keys: `bot=1`, `displayname`, `selfavatar`, `selfstatus`. The core keeps 
 - One JSON object for each line, on stdin and stdout. Logs go to stderr. **[run]**
 - The server works on calls at the same time, so answers can come in another order. A waiting event call does not block others. **[run]** The client matches answers by id, and sends one message at a time.
 - Each call has a deadline of 30 seconds, except the event call.
-- One line can have at most 16 MiB. The client drops a longer line, and the call for it reaches its deadline.
+- One line can have at most 16 MiB. The client drops a longer line, and the call for it ends at once with an error. For one message this counts like a refusal of core, so it holds neither the pairing nor the other messages.
 - **One rule for each error of `get_message`**, also a deadline: try again at the next look. When the id is gone from the list, the owner deleted the message, and the bridge skips it. After three errors it counts as handled, and the owner is told.
 - The child gets a small fixed environment, umask 077, and its own process group. Stderr goes to the log, cut to a fixed size.
 

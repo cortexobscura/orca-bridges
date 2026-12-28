@@ -186,6 +186,7 @@ func TestRereadFails(t *testing.T) {
 		"for a moment":  {func(d *database, id uint32) { d.broken[id] = rpc("disk I/O error") }, true, false, [][]string{{"one", "two"}}},
 		"for 4 minutes": {func(d *database, id uint32) { d.broken[id] = rpc("database is locked") }, true, false, [][]string{{"one", "two"}}},
 		"for good":      {func(d *database, id uint32) { d.broken[id] = rpc("bad row") }, false, true, [][]string{{"two"}}},
+		"too long":      {func(d *database, id uint32) { d.broken[id] = errLong }, false, true, [][]string{{"two"}}},
 		"core hangs":    {func(d *database, _ uint32) { d.hang = "Message" }, true, false, [][]string{{"one", "two"}}},
 		"another id": {func(d *database, id uint32) {
 			m := d.messages[id]

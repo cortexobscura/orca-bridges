@@ -173,7 +173,7 @@ func findOwn(ctx context.Context, c Core, account, chat uint32, i item, skip boo
 			continue
 		}
 		m, err := c.Message(ctx, account, id)
-		if _, refused := errors.AsType[*deltachat.RPCError](err); refused && skip {
+		if skip && unreadable(err) {
 			continue
 		}
 		if err != nil {

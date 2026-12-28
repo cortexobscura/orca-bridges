@@ -144,8 +144,8 @@ func pair(ctx context.Context, c Core, account uint32, code string, until time.T
 			return Owner{}, late
 		}
 		m, err := c.Message(ctx, account, e.MsgID)
-		if _, gone := errors.AsType[*deltachat.RPCError](err); gone {
-			continue // the sender deleted it
+		if unreadable(err) {
+			continue // the sender deleted it, or it is far too long
 		}
 		if err != nil {
 			return Owner{}, err

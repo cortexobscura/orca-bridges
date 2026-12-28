@@ -348,6 +348,21 @@ func TestPair(t *testing.T) {
 	})
 }
 
+// Somebody with the link cannot end the pairing with a message that is too long.
+func TestPairWithALongMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		x := newFixture(t)
+		x.setup(t)
+		x.core.db.broken = map[uint32]error{20: errLong}
+		if err := x.pair(t.Context(), text(112, 12, "far too long"), text(111, 11, "CODE")); err != nil {
+			t.Fatal(err)
+		}
+		if got := x.owner(t); got == nil || got.Contact != 11 {
+			t.Errorf("got %+v", got)
+		}
+	})
+}
+
 func TestPairEnds(t *testing.T) {
 	for name, c := range map[string]struct {
 		want string

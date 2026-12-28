@@ -211,6 +211,26 @@ func TestMessageThatCannotBeRead(t *testing.T) {
 	})
 }
 
+// errLong is the error of the client for a message over its limit.
+var errLong = fmt.Errorf("get_message: %w: it has more than 16 MB", deltachat.ErrAnswer)
+
+// After a crash in a send, the bridge looks for its own message in the chat. A message of
+// the owner that is too long does not stop the answers then.
+func TestLongMessageAfterACrash(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(t *testing.T, x *fixture) {
+		x.edit(t, func(s *state) {
+			s.enqueue(0, time.Now(), "answer")
+			s.Outbox[0].Tried, s.Outbox[0].Above = true, x.db.last
+		})
+		x.db.broken[x.write(deltachat.Message{Text: "far too long"}, false)] = errLong
+		x.ok(t, func() { nap(10 * time.Minute) })
+		if n := len(x.saved(t).Outbox); n != 0 || !slices.Contains(x.phone(), "answer") {
+			t.Errorf("%d wait, and the phone has %q", n, x.phone())
+		}
+	})
+}
+
 // A message of which each read is too slow must not hold back the others.
 func TestReadWithNoAnswer(t *testing.T) {
 	t.Parallel()

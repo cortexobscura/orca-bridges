@@ -59,7 +59,7 @@ func reread(ctx context.Context, c Core, account, chat uint32, queue []message, 
 			continue
 		}
 		now, err := c.Message(ctx, account, m.ID)
-		if _, no := errors.AsType[*deltachat.RPCError](err); no {
+		if unreadable(err) {
 			fates[m] = refused
 			continue
 		}
@@ -76,6 +76,13 @@ func reread(ctx context.Context, c Core, account, chat uint32, queue []message, 
 		}
 	}
 	return fates, nil
+}
+
+// unreadable reports whether an error is about this one message, and core works: core
+// refused to read it, or its answer cannot be used, such as one over 16 MB.
+func unreadable(err error) bool {
+	_, refused := errors.AsType[*deltachat.RPCError](err)
+	return refused || errors.Is(err, deltachat.ErrAnswer)
 }
 
 // refusals decides about the messages that core refused to read. It returns the
