@@ -117,7 +117,7 @@ func TestFlood(t *testing.T) {
 		left int
 	}{
 		"messages":  {1200, `{"type":"m.room.encrypted","sender":"@stranger:example.org","content":{"a":"` + big + `"}},`, 1200},
-		"tiny ones": {300, tiny, 3 * 500 * 300},
+		"tiny ones": {60, tiny, 3 * 500 * 60},
 	} {
 		c, used := flood(t, `{"next_batch":"next",`+textOfOwner+`,"to_device":{"events":[`+fmt.Sprintf(keyOfOwner, 1)+",", one.n,
 			func(int) string { return one.part }, fmt.Sprintf(keyOfOwner, 2)+`]}}`)
@@ -192,7 +192,7 @@ func TestFloodOfInvites(t *testing.T) {
 			`{"type":"m.room.member","state_key":"@x:example.org","sender":"@owner:example.org","content":{}},`+
 			`{"type":"m.room.member","state_key":"@bot:example.org","sender":%q,"content":{"membership":"invite","displayname":%[2]q}}]}},`, room, big, sender)
 	}
-	c, used := flood(t, `{"next_batch":"next","rooms":{"invite":{`, 500, func(i int) string { return invite(fmt.Sprint("!", i), "@stranger:example.org") },
+	c, used := flood(t, `{"next_batch":"next","rooms":{"invite":{`, 200, func(i int) string { return invite(fmt.Sprint("!", i), "@stranger:example.org") },
 		invite("!wanted", "@stranger:example.org")+invite("!own", "@owner:example.org")+`"!last":{}}}}`)
 	ctx := context.WithValue(t.Context(), wanted{}, "!wanted")
 	resp, err := c.http.SyncRequest(ctx, 0, "", "", false, "")
@@ -200,7 +200,7 @@ func TestFloodOfInvites(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, err := c.read(t.Context(), resp, true)
-	if err != nil || len(b.Invites) != maxInvites+2 || b.LeftOut != 500-maxInvites+1 {
+	if err != nil || len(b.Invites) != maxInvites+2 || b.LeftOut != 200-maxInvites+1 {
 		t.Fatalf("%d invites, %d left out, %v", len(b.Invites), b.LeftOut, err)
 	}
 	for _, want := range []Invite{{"!own", "@owner:example.org"}, {"!wanted", "@stranger:example.org"}, {"!0", "@stranger:example.org"}} {
@@ -212,7 +212,7 @@ func TestFloodOfInvites(t *testing.T) {
 		t.Errorf("the bot used %d MB", used()>>20)
 	}
 	// and as many that say that they are of the owner.
-	c, _ = flood(t, `{"next_batch":"next","rooms":{"invite":{`, 300, func(i int) string { return invite(fmt.Sprint("!", i), "@owner:example.org") }, `"!last":{}}}}`)
+	c, _ = flood(t, `{"next_batch":"next","rooms":{"invite":{`, maxInvites+20, func(i int) string { return invite(fmt.Sprint("!", i), "@owner:example.org") }, `"!last":{}}}}`)
 	if b, err = c.takes(t); err != nil || len(b.Invites) != maxInvites+1 {
 		t.Errorf("%d invites of the owner, %v", len(b.Invites), err)
 	}

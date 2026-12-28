@@ -1,6 +1,7 @@
 package matrix
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
 	"errors"
 	"io"
@@ -61,13 +62,39 @@ func (s *skim) Read(p []byte) (int, error) {
 		var n int
 		n, s.err = s.from.Read(s.in[:])
 		s.out = make([]byte, 0, n+n/2)
-		for _, c := range s.in[:n] {
-			s.next(c)
+		for in := s.in[:n]; len(in) > 0; {
+			if run := s.plain(in); run > 0 {
+				in = in[run:]
+				continue
+			}
+			s.next(in[0])
+			in = in[1:]
 		}
 	}
 	n := copy(p, s.out)
 	s.out = s.out[n:]
 	return n, nil
+}
+
+// plain passes on what comes next in a text up to a sign that means something, and
+// returns how much that was. It is there because it is fast. It looks at a few bytes
+// only, so that a text of nothing but such signs is not slow.
+func (s *skim) plain(in []byte) int {
+	if !s.inside || s.escaped || s.hex > 0 {
+		return 0
+	}
+	in = in[:min(len(in), 512)]
+	for _, sign := range []byte{'"', '\\'} {
+		if i := bytes.IndexByte(in, sign); i >= 0 {
+			in = in[:i]
+		}
+	}
+	fits := min(len(in), max(0, maxText-s.length))
+	s.length += len(in) // the next sign sets cut, when this is too much
+	if s.depth <= maxDepth {
+		s.out = append(s.out, in[:fits]...)
+	}
+	return len(in)
 }
 
 func (s *skim) next(c byte) {
