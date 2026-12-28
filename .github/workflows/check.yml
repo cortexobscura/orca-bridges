@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        folder: [core, kallisti, deltachat, matrix, imessage, peer]
+        folder: [core, kallisti, deltachat, matrix, peer]
         target: [build, test, lint, gosec, vuln]
         include:
           - folder: deltachat
@@ -41,23 +41,3 @@ jobs:
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
       - run: make ${{ matrix.target }}
         working-directory: ${{ matrix.folder }}
-
-  # imessage/ runs on macos alone, so its tests run there too, with the sqlite3 and
-  # the osascript of the system. there is no account, and no message is sent.
-  imessage-macos:
-    name: imessage macos
-    runs-on: macos-26
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
-        with:
-          go-version-file: go.mod
-          cache: false
-      - run: make build test
-        working-directory: imessage
-        env:
-          # also compiles the two scripts, which reads the dictionary of messages.
-          IMESSAGE_COMPILE: '1'

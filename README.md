@@ -7,8 +7,9 @@ bridges between chat networks and an [orca](https://github.com/stablyai/orca) bo
 | [kallisti/](kallisti/README.md) | kallisti: one channel, with roles for its users | works |
 | [deltachat/](deltachat/README.md) | delta chat: one person, in an encrypted private chat | works, new |
 | [matrix/](matrix/README.md) | matrix: one person, in an encrypted room | in its test week: it runs as a service, in real use since 2026-12-28. not stable yet |
-| [imessage/](imessage/README.md) | imessage: one person, through messages on a mac | started: a probe for the test by hand, no bridge yet |
 | | xmpp | planned |
+
+there is no imessage bridge here, because orca is getting its own imessage support.
 
 [peer/](peer/README.md) is another kind of bridge: the bots of two people do small jobs for each other, in one encrypted group. **it is not ready for use.** the core of it is there, with no network and no pairing yet.
 
