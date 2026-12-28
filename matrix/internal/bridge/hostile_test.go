@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -236,5 +237,48 @@ func TestDropped(t *testing.T) {
 	}
 	if strings.Contains(out.String(), received) {
 		t.Error("it names a reaction")
+	}
+}
+
+// The bridge was off, or a pairing ran, when the key of a message came. The first
+// batch after that has it, and then the ten minutes do not matter.
+func TestKeyAfterAStop(t *testing.T) {
+	begin := func() (*world, matrix.Refusal) {
+		w := newTestWorld(t)
+		lost := matrix.Refusal{Message: matrix.Message{Event: "$lost", Session: "NEW", Order: 1, Time: w.clock}, Reason: matrix.NoKey}
+		w.gets(matrix.Batch{Refused: []matrix.Refusal{lost}})
+		w.pass(3 * keyTime)
+		w.restart()
+		w.home.keys["NEW"] = true
+		return w, lost
+	}
+	w, lost := begin()
+	lost.Reason, lost.Text = "", "text"
+	w.home.events["$lost"] = lost
+	w.gets(matrix.Batch{})
+	w.wants("the queue", w.queue(), "text")
+	w.wants("the owner", w.told())
+
+	// the homeserver does not give the event for some time.
+	w, _ = begin()
+	w.home.events["$lost"], w.home.readErr = lost, errors.New("no answer")
+	w.gets(matrix.Batch{})
+	w.pass(keyTime - time.Second)
+	w.gets(matrix.Batch{})
+	w.wants("the owner, too early", w.told())
+	w.home.readErr = nil
+	w.pass(holdTime)
+	w.gets(matrix.Batch{})
+	w.wants("the queue, after the errors", w.queue(), "text")
+
+	// or never.
+	w, _ = begin()
+	w.home.readErr = errors.New("no answer")
+	w.gets(matrix.Batch{})
+	w.pass(keyTime)
+	w.gets(matrix.Batch{})
+	w.wants("the owner, with no answer", w.told(), sayUnread)
+	if len(w.state.Waiting) != 0 {
+		t.Error("it waits for ever")
 	}
 }

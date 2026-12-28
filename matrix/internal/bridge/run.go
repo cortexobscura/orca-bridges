@@ -66,9 +66,11 @@ type Bridge struct {
 	fails   int
 	leaving bool
 	leaveAt time.Time // not before this time, see leaveShare
-	// tried is when a waiting message was last asked for.
-	tried map[string]time.Time
+	// tried is when a waiting message was asked for, since its key is there.
+	tried map[string]tries
 }
+
+type tries struct{ first, last time.Time }
 
 // Run takes the messages of the owner until ctx ends, and keeps them in state.json.
 // The log gets the names of events and states, but no text, no Matrix ID, no room
@@ -127,7 +129,7 @@ func newBridge(f *Folder, home homeserver, s state, log *slog.Logger) *Bridge {
 			case <-time.After(d):
 			}
 		},
-		drift: drift(), tried: map[string]time.Time{}, leaving: len(s.Leave) > 0,
+		drift: drift(), tried: map[string]tries{}, leaving: len(s.Leave) > 0,
 	}
 }
 

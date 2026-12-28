@@ -266,29 +266,40 @@ func (b *Bridge) retry(ctx context.Context) error {
 	s := &b.state
 	for _, w := range slices.Clone(s.Waiting) {
 		now := b.now()
-		if now.Sub(w.Got) >= keyTime {
-			b.giveUp(w, now)
-			continue
-		}
+		late := now.Sub(w.Got) >= keyTime
+		// first the key: it can have come with the first batch after a long stop.
 		there, err := b.home.HasKey(ctx, w.Session)
 		if err != nil {
 			return err
 		}
-		if !there || now.Sub(b.tried[w.Event]) < holdTime {
+		t := b.tried[w.Event]
+		switch {
+		case !there && late:
+			b.giveUp(w, now)
 			continue
+		case !there || now.Sub(t.last) < holdTime && (!late || t.last.Sub(w.Got) >= keyTime):
+			continue
+		case t.first.IsZero():
+			t.first = now
 		}
-		b.tried[w.Event] = now
+		t.last = now
+		b.tried[w.Event] = t
 		e, err := b.home.Read(ctx, w.Event)
 		if errors.Is(err, matrix.ErrStore) || errors.Is(err, matrix.ErrToken) || ctx.Err() != nil {
 			return err
 		}
 		if err != nil {
 			b.log.Warn("a waiting message could not be asked for", "event", w.Event, "reason", matrix.Why(err))
+			if late && now.Sub(t.first) >= keyTime {
+				b.giveUp(w, now)
+			}
 			continue
 		}
 		switch e.Reason {
 		case matrix.NoKey, matrix.NotDirect:
-			continue
+			if late {
+				b.giveUp(w, now)
+			}
 		case matrix.Deleted:
 			b.takeBack(w.Event, now)
 		default:
@@ -344,10 +355,10 @@ func (b *Bridge) rewind(now time.Time) {
 	for i := range s.Waiting {
 		back(&s.Waiting[i].Got)
 	}
-	for event, at := range b.tried {
-		if at.After(now) {
-			b.tried[event] = now
-		}
+	for event, t := range b.tried {
+		back(&t.first)
+		back(&t.last)
+		b.tried[event] = t
 	}
 	if b.syncBy.Sub(now) > upTime {
 		b.syncBy = now.Add(upTime)
