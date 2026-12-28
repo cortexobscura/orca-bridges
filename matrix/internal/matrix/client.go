@@ -74,6 +74,9 @@ type Client struct {
 	denied  map[id.SenderKey]time.Time // see askAgain
 	saving  atomic.Bool                // the transaction of saveKeys is open
 	synced  bool                       // Next has had a good end since Open
+	// hold keeps the token out of the store, and held is the last one, see Hold.
+	hold bool
+	held string
 	// gapSince is the first of the failures in a row to read a gap.
 	gapSince time.Time
 
@@ -96,7 +99,11 @@ func newHTTP(homeserver string) (*mautrix.Client, error) {
 	if u.Scheme != "https" && (u.Scheme != "http" || ip == nil || !ip.IsLoopback()) {
 		return nil, errors.New("the homeserver needs https. only 127.0.0.1 may have http")
 	}
-	return mautrix.NewClient(homeserver, "", "")
+	c, err := mautrix.NewClient(homeserver, "", "")
+	if err == nil {
+		c.Client.Transport = mended{} // Open puts its own in its place
+	}
+	return c, err
 }
 
 // Open opens the folder of a bot. It makes no request. Only one Client can have
@@ -158,7 +165,8 @@ func open(ctx context.Context, dir string, l Login, lock *os.File, o Options) (_
 
 // guard refuses each request while the transaction of a batch is open. The
 // library should make none there. If one gets here after an update of the
-// library, the batch fails, and no key is lost.
+// library, the batch fails, and no key is lost. It also reads each answer before
+// the library does, see mend.go.
 type guard struct{ c *Client }
 
 func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -167,7 +175,7 @@ func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 		g.c.store.note(err)
 		return nil, err
 	}
-	return http.DefaultTransport.RoundTrip(r)
+	return mended{g.c.owner.String()}.RoundTrip(r)
 }
 
 func openPrivate(path string) (*os.File, error) {

@@ -158,6 +158,11 @@ func (c *Client) Look(ctx context.Context, room string) (r Room, err error) {
 		content, ok := evt.Content.Parsed.(*event.EncryptionEventContent)
 		r.Encrypted = ok && content.Algorithm == id.AlgorithmMegolmV1
 	}
+	for kind := range state {
+		if kind.Type == unreadable {
+			r.Members = append(r.Members, "") // somebody can hide behind it
+		}
+	}
 	for user, evt := range state[event.StateMember] {
 		content, ok := evt.Content.Parsed.(*event.MemberEventContent)
 		if !ok || content.Membership == event.MembershipJoin || content.Membership == event.MembershipInvite {

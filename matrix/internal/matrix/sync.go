@@ -55,6 +55,9 @@ type Batch struct {
 	// bot has read them back, and they are in the batch. Lost says that it could
 	// not get all of them.
 	Gap, Lost bool
+	// Unreadable is how many events the library cannot read. The bot has left them
+	// out. One that can be a message of the owner is in Refused too.
+	Unreadable int
 	// Room says that the members or the encryption of the paired room can have
 	// changed. RoomAt is the Order of the last event that did it, or 0.
 	Room   bool
@@ -87,7 +90,7 @@ func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) 
 	}
 	// nothing of the store runs under this time.
 	asked, cancel := context.WithTimeout(ctx, wait+answerTime)
-	resp, err := c.http.SyncRequest(asked, int(wait.Milliseconds()), c.store.SyncToken, "", false, "")
+	resp, err := c.http.SyncRequest(asked, int(wait.Milliseconds()), c.token(), "", false, "")
 	cancel()
 	if err != nil {
 		return fmt.Errorf("sync: %w", refusal(err))
@@ -95,7 +98,6 @@ func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) 
 	if resp == nil || resp.NextBatch == "" {
 		return errors.New("sync: the homeserver sent no token")
 	}
-	dropEmpty(resp)
 	fresh := false // the devices of the owner are newer than the batch
 	none, err := c.store.noDevice(ctx, c.owner)
 	if err != nil {
@@ -135,10 +137,9 @@ func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) 
 	if err = take(batch); err != nil {
 		return err
 	}
-	if err = c.store.PutNextBatch(ctx, resp.NextBatch); err != nil {
-		return errors.Join(c.check(), err)
+	if err = c.saveToken(ctx, resp.NextBatch); err != nil {
+		return err
 	}
-	c.step("token")
 	c.mach.MarkOlmHashSavePoint(ctx)
 	if err = c.check(); err == nil {
 		c.synced = true
@@ -146,10 +147,31 @@ func (c *Client) Next(ctx context.Context, wait time.Duration, take func(Batch) 
 	return err
 }
 
-// dropEmpty takes out the rooms that are null.
-func dropEmpty(resp *mautrix.RespSync) {
-	maps.DeleteFunc(resp.Rooms.Join, func(_ id.RoomID, r *mautrix.SyncJoinedRoom) bool { return r == nil })
-	maps.DeleteFunc(resp.Rooms.Invite, func(_ id.RoomID, r *mautrix.SyncInvitedRoom) bool { return r == nil })
+// Hold keeps the token of each batch in the memory alone, until a Hold with false.
+// The next Open then gets all of these batches again, but not their keys, which are
+// in the store. So a pairing that does not come to its end takes nothing from the
+// one before.
+func (c *Client) Hold(on bool) { c.hold = on }
+
+func (c *Client) token() string {
+	if c.held != "" {
+		return c.held
+	}
+	return c.store.SyncToken
+}
+
+func (c *Client) saveToken(ctx context.Context, token string) error {
+	// the library saves store.SyncToken with other things too, so it stays the old one.
+	if c.hold {
+		c.held = token
+		return nil
+	}
+	if err := c.store.PutNextBatch(ctx, token); err != nil {
+		return errors.Join(c.check(), err)
+	}
+	c.held = ""
+	c.step("token")
+	return nil
 }
 
 // fetchOwner asks for the devices and the cross-signing keys of the owner. The
@@ -192,7 +214,7 @@ func (c *Client) saveKeys(ctx context.Context, resp *mautrix.RespSync) error {
 		for roomID, room := range resp.Rooms.Join {
 			for _, list := range [][]*event.Event{room.State.Events, room.Timeline.Events} {
 				for _, evt := range list {
-					if evt == nil || evt.StateKey == nil {
+					if evt.StateKey == nil {
 						continue
 					}
 					evt.RoomID, evt.Type.Class = roomID, event.StateEventType
@@ -203,7 +225,7 @@ func (c *Client) saveKeys(ctx context.Context, resp *mautrix.RespSync) error {
 			}
 		}
 		for _, evt := range resp.ToDevice.Events {
-			if evt == nil || evt.Type.Type != event.ToDeviceEncrypted.Type {
+			if evt.Type.Type != event.ToDeviceEncrypted.Type {
 				continue
 			}
 			evt.Type.Class = event.ToDeviceEventType
@@ -282,8 +304,9 @@ func (c *Client) fill(ctx context.Context, resp *mautrix.RespSync) (lost bool, e
 		return false, broken
 	}
 	if err != nil {
-		if c.gapSince.IsZero() {
-			c.gapSince = time.Now().Round(0)
+		// also when the clock was set back.
+		if now := time.Now().Round(0); c.gapSince.IsZero() || c.gapSince.After(now) {
+			c.gapSince = now
 		}
 		if time.Now().Round(0).Sub(c.gapSince) < gapTime {
 			return false, fmt.Errorf("read a gap: %w", refusal(err))
@@ -292,11 +315,9 @@ func (c *Client) fill(ctx context.Context, resp *mautrix.RespSync) (lost bool, e
 	c.gapSince = time.Time{}
 	known := map[id.EventID]bool{}
 	for _, evt := range room.Timeline.Events {
-		if evt != nil {
-			known[evt.ID] = true
-		}
+		known[evt.ID] = true
 	}
-	older = slices.DeleteFunc(older, func(evt *event.Event) bool { return known[evt.ID] })
+	older = slices.DeleteFunc(older, func(evt *event.Event) bool { return known[evt.ID] && evt.Type.Type != unreadable })
 	slices.Reverse(older)
 	room.Timeline.Events = append(older, room.Timeline.Events...)
 	return !whole, nil
@@ -316,7 +337,7 @@ func (c *Client) back(ctx context.Context, from string) (list []*event.Event, wh
 			return list, false, err
 		}
 		for _, evt := range page.Chunk {
-			if evt == nil || known[evt.ID] {
+			if known[evt.ID] && evt.Type.Type != unreadable { // that can have no name
 				continue
 			}
 			if c.pairing.Word != "" && evt.ID.String() == c.pairing.Word {
@@ -327,7 +348,7 @@ func (c *Client) back(ctx context.Context, from string) (list []*event.Event, wh
 				return list, false, nil
 			}
 		}
-		if page.End == "" || page.End == from || page.End == c.store.SyncToken {
+		if page.End == "" || page.End == from || page.End == c.token() {
 			return list, true, nil
 		}
 		from = page.End
@@ -338,7 +359,7 @@ func (c *Client) back(ctx context.Context, from string) (list []*event.Event, wh
 func (c *Client) page(ctx context.Context, from string) (*mautrix.RespMessages, error) {
 	ctx, cancel := context.WithTimeout(ctx, answerTime)
 	defer cancel()
-	got, err := c.http.Messages(ctx, id.RoomID(c.pairing.Room), from, c.store.SyncToken, mautrix.DirectionBackward, nil, gapPage)
+	got, err := c.http.Messages(ctx, id.RoomID(c.pairing.Room), from, c.token(), mautrix.DirectionBackward, nil, gapPage)
 	if err == nil && got == nil {
 		err = errors.New("the homeserver sent nothing")
 	}
@@ -382,11 +403,23 @@ func (c *Client) judge(ctx context.Context, evt *event.Event, fresh *bool) (Refu
 }
 
 func (c *Client) read(ctx context.Context, resp *mautrix.RespSync, fresh bool) (b Batch, err error) {
+	for _, evt := range resp.ToDevice.Events {
+		if evt.Type.Type == unreadable {
+			b.Unreadable++
+		}
+	}
 	for roomID, room := range resp.Rooms.Invite {
+		if roomID == "" || len(roomID) > maxID {
+			continue
+		}
+		known := len(b.Invites)
 		for _, evt := range room.State.Events {
-			if evt != nil && evt.Type.Type == event.StateMember.Type && evt.GetStateKey() == c.http.UserID.String() {
+			if evt.Type.Type == event.StateMember.Type && evt.GetStateKey() == c.http.UserID.String() {
 				b.Invites = append(b.Invites, Invite{roomID.String(), evt.Sender.String()})
 			}
+		}
+		if len(b.Invites) == known { // nobody can say whose it is
+			b.Invites = append(b.Invites, Invite{Room: roomID.String()})
 		}
 	}
 	if c.pairing != nil {
@@ -400,16 +433,27 @@ func (c *Client) read(ctx context.Context, resp *mautrix.RespSync, fresh bool) (
 			b.Gap = room.Timeline.Limited
 			b.Room = b.Room || b.Gap || slices.ContainsFunc(room.State.Events, whoIsThere)
 		}
-		for _, evt := range room.Timeline.Events {
+		// what is before the word is old, also a text whose key is not there.
+		old := -1
+		if paired && c.pairing.Word != "" {
+			old = slices.IndexFunc(room.Timeline.Events, func(evt *event.Event) bool { return evt.ID.String() == c.pairing.Word })
+		}
+		for i, evt := range room.Timeline.Events {
+			if evt.Type.Type == unreadable {
+				b.Unreadable++
+			}
 			if paired && whoIsThere(evt) {
 				order++
 				b.Room, b.RoomAt = true, order
 			}
-			if paired && evt != nil && evt.StateKey == nil && evt.Type.Type == event.EventRedaction.Type {
+			if i < old {
+				continue
+			}
+			if paired && evt.StateKey == nil && evt.Type.Type == event.EventRedaction.Type {
 				b.Deleted = append(b.Deleted, redacted(evt)...)
 				continue
 			}
-			if evt == nil || evt.StateKey != nil || evt.Sender == c.http.UserID || len(evt.ID) > maxID {
+			if evt.StateKey != nil || evt.Sender == c.http.UserID || len(evt.ID) > maxID {
 				continue
 			}
 			evt.RoomID = roomID
@@ -435,7 +479,7 @@ func (c *Client) read(ctx context.Context, resp *mautrix.RespSync, fresh bool) (
 
 // whoIsThere reports whether an event can change who reads the room.
 func whoIsThere(evt *event.Event) bool {
-	return evt != nil && evt.StateKey != nil && (evt.Type.Type == event.StateMember.Type || evt.Type.Type == event.StateEncryption.Type)
+	return evt.StateKey != nil && slices.Contains([]string{event.StateMember.Type, event.StateEncryption.Type, unreadable}, evt.Type.Type)
 }
 
 // redacted returns what a redaction names. Its place has changed with the version

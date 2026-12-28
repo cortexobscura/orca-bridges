@@ -84,6 +84,8 @@ func (c *Client) gate(ctx context.Context, evt *event.Event) (r Refusal, err err
 		return no(OtherSender)
 	case evt.StateKey == nil && (evt.Unsigned.RedactedBecause != nil || len(evt.Content.Raw) == 0 && evt.Content.Parsed == nil):
 		return no(Deleted) // what a homeserver leaves of a deleted event
+	case evt.Type.Type == unreadable:
+		return no(NotReadable)
 	case evt.Type.Type != event.EventEncrypted.Type || evt.StateKey != nil:
 		return no(NotEncrypted)
 	}

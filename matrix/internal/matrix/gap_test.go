@@ -36,15 +36,13 @@ func gapClient(t *testing.T, answer func(from string) string) (c *Client, asked 
 func gapped(from string) (*mautrix.RespSync, func() string) {
 	room := &mautrix.SyncJoinedRoom{}
 	room.Timeline.Limited, room.Timeline.PrevBatch = true, from
-	room.Timeline.Events = []*event.Event{nil, {ID: "$new"}}
+	room.Timeline.Events = []*event.Event{{ID: "$new"}}
 	resp := &mautrix.RespSync{}
 	resp.Rooms.Join = map[id.RoomID]*mautrix.SyncJoinedRoom{testRoom: room}
 	return resp, func() string {
 		var names []string
 		for _, evt := range room.Timeline.Events {
-			if evt != nil {
-				names = append(names, evt.ID.String())
-			}
+			names = append(names, evt.ID.String()+strings.TrimPrefix(evt.Type.Type, "m.room.message"))
 		}
 		return strings.Join(names, " ")
 	}
@@ -68,10 +66,10 @@ func TestGapAnswers(t *testing.T) {
 	}{
 		"two pages, and an event two times": {"a", func(from string) string {
 			if from == "a" {
-				return `{"chunk":[{"event_id":"$new"},{"event_id":"$3"},null,{"event_id":"$2"}],"end":"b"}`
+				return `{"chunk":[{"event_id":"$new"},{"event_id":"$3"},null,{"event_id":"$x","type":"m.room.encrypted","content":"x"},{"event_id":"$2"}],"end":"b"}`
 			}
 			return `{"chunk":[{"event_id":"$2"},{"event_id":"$1"}]}`
-		}, "$1 $2 $3 $new", 2, false},
+		}, "$1 $2 $xorca.unreadable orca.unreadable orca.unreadable $3 $new", 2, false},
 		"up to the word of the pairing": {"a", func(string) string {
 			return `{"chunk":[{"event_id":"$2"},{"event_id":"$word"},{"event_id":"$0"}],"end":"b"}`
 		}, "$2 $new", 1, false},
@@ -111,6 +109,11 @@ func TestGapFails(t *testing.T) {
 		}
 		if _, err := client.fill(t.Context(), resp); err == nil {
 			t.Error("the next gap has no time of its own")
+		}
+		client.gapSince = client.gapSince.Add(3 * time.Hour) // the clock was set back
+		_, _ = client.fill(t.Context(), resp)
+		if client.gapSince.After(time.Now()) {
+			t.Error("the time for a gap has no end")
 		}
 	}
 }
