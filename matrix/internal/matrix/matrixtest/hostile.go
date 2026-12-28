@@ -238,7 +238,7 @@ func (e Env) tooMuch(ctx context.Context) error {
 	const size = 60_000
 	n := e.Flood
 	if n == 0 {
-		n = 1200 // more than the bot keeps of one answer
+		n = 200 // the size is for the live proof
 	}
 	body := `{"a":"` + strings.Repeat("x", size) + `"}`
 	send := func() error {

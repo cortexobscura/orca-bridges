@@ -25,7 +25,11 @@ func skimmed(t *testing.T, in string) string {
 		t.Fatal(err)
 	}
 	// it must not matter where the parts of an answer end.
-	if parts, err := io.ReadAll(&skim{from: iotest.OneByteReader(strings.NewReader(in))}); err != nil || string(parts) != string(whole) {
+	parts := iotest.OneByteReader(strings.NewReader(in))
+	if len(in) > 10_000 {
+		parts = iotest.HalfReader(strings.NewReader(in))
+	}
+	if got, err := io.ReadAll(&skim{from: parts}); err != nil || string(got) != string(whole) {
 		t.Errorf("in parts it is another one: %v", err)
 	}
 	return string(whole)
@@ -54,7 +58,7 @@ func TestSkim(t *testing.T) {
 
 func TestValue(t *testing.T) {
 	for _, in := range []string{`1`, `"a\u00e9"`, `null`, `[]`, `{}`, `[1,"2",[3,{"a":1,"b":[],"a":{"c":null}}],true]`, `{"a":{"b":{"c":[[],[]]}},"d":-1.50e+3}`} {
-		s := newStream(strings.NewReader("[" + in + ",7]"))
+		s := newStream(strings.NewReader("["+in+",7]"), maxKept)
 		s.token()
 		if got := string(s.value(len(in))); got != in || s.err != nil {
 			t.Errorf("%s is %s now, %v", in, got, s.err)
@@ -62,7 +66,7 @@ func TestValue(t *testing.T) {
 		if next := string(s.value(9)); next != "7" {
 			t.Errorf("after %s comes %q", in, next)
 		}
-		s = newStream(strings.NewReader("[" + in + ",7]"))
+		s = newStream(strings.NewReader("["+in+",7]"), maxKept)
 		s.token()
 		if got := s.value(len(in) - 1); got != nil {
 			t.Errorf("%s is too big", in)
@@ -72,6 +76,14 @@ func TestValue(t *testing.T) {
 		}
 	}
 }
+
+// The real limit is for the live proof. With the race detector so much takes minutes
+// on a slow computer. testUsed is what the bot can use for an answer, and each flood
+// is bigger than the two.
+const (
+	testKept = 8 << 20
+	testUsed = 6 << 20
+)
 
 // flood is a homeserver whose answer is made while it is read. more writes n parts.
 func flood(t *testing.T, head string, n int, part func(i int) string, tail string) (c *Client, used func() int) {
@@ -98,6 +110,7 @@ func flood(t *testing.T, head string, n int, part func(i int) string, tail strin
 	t.Cleanup(server.Close)
 	c = openTest(t, server.URL)
 	c.pairing = &Pairing{Room: testRoom}
+	c.http.Client.Transport = mended{owner: c.owner.String(), bot: c.http.UserID.String(), room: testRoom, most: testKept}
 	begin = heap()
 	return c, func() int { return most }
 }
@@ -116,7 +129,7 @@ func TestFlood(t *testing.T) {
 		part string
 		left int
 	}{
-		"messages":  {1200, `{"type":"m.room.encrypted","sender":"@stranger:example.org","content":{"a":"` + big + `"}},`, 1200},
+		"messages":  {200, `{"type":"m.room.encrypted","sender":"@stranger:example.org","content":{"a":"` + big + `"}},`, 200},
 		"tiny ones": {60, tiny, 3 * 500 * 60},
 	} {
 		c, used := flood(t, `{"next_batch":"next",`+textOfOwner+`,"to_device":{"events":[`+fmt.Sprintf(keyOfOwner, 1)+",", one.n,
@@ -132,17 +145,17 @@ func TestFlood(t *testing.T) {
 		if err != nil || b.LeftOut != one.left || len(b.Refused) != 1 || b.Refused[0].Event != "$good" {
 			t.Errorf("%s: %+v, %v", what, b, err)
 		}
-		if used() > 16<<20 {
+		if used() > testUsed {
 			t.Errorf("%s: the bot used %d MB", what, used()>>20)
 		}
 	}
 	// one message with no end.
 	c, used := flood(t, `{"next_batch":"next",`+textOfOwner+`,"to_device":{"events":[{"type":"m.room.encrypted","sender":"@owner:example.org","content":{"a":"`,
-		500, func(int) string { return big }, `"}},`+fmt.Sprintf(keyOfOwner, 2)+`]}}`)
+		250, func(int) string { return big }, `"}},`+fmt.Sprintf(keyOfOwner, 2)+`]}}`)
 	if b, err := c.takes(t); err != nil || b.LeftOut != 1 || len(b.Refused) != 1 {
 		t.Errorf("one with no end: %+v, %v", b, err)
 	}
-	if used() > 16<<20 {
+	if used() > testUsed {
 		t.Errorf("one with no end: the bot used %d MB", used()>>20)
 	}
 }
@@ -186,13 +199,13 @@ func TestWhatStays(t *testing.T) {
 
 // Anybody can invite the bot into many rooms, with as much state as they like.
 func TestFloodOfInvites(t *testing.T) {
-	big := strings.Repeat("x", 60_000)
+	big := strings.Repeat("x", 30_000)
 	invite := func(room, sender string) string {
 		return fmt.Sprintf(`%q:{"invite_state":{"events":[{"type":"m.room.topic","state_key":"","sender":"@x:example.org","content":{"topic":%q}},`+
 			`{"type":"m.room.member","state_key":"@x:example.org","sender":"@owner:example.org","content":{}},`+
 			`{"type":"m.room.member","state_key":"@bot:example.org","sender":%q,"content":{"membership":"invite","displayname":%[2]q}}]}},`, room, big, sender)
 	}
-	c, used := flood(t, `{"next_batch":"next","rooms":{"invite":{`, 200, func(i int) string { return invite(fmt.Sprint("!", i), "@stranger:example.org") },
+	c, used := flood(t, `{"next_batch":"next","rooms":{"invite":{`, maxInvites+10, func(i int) string { return invite(fmt.Sprint("!", i), "@stranger:example.org") },
 		invite("!wanted", "@stranger:example.org")+invite("!own", "@owner:example.org")+`"!last":{}}}}`)
 	ctx := context.WithValue(t.Context(), wanted{}, "!wanted")
 	resp, err := c.http.SyncRequest(ctx, 0, "", "", false, "")
@@ -200,7 +213,7 @@ func TestFloodOfInvites(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, err := c.read(t.Context(), resp, true)
-	if err != nil || len(b.Invites) != maxInvites+2 || b.LeftOut != 200-maxInvites+1 {
+	if err != nil || len(b.Invites) != maxInvites+2 || b.LeftOut != 10+1 {
 		t.Fatalf("%d invites, %d left out, %v", len(b.Invites), b.LeftOut, err)
 	}
 	for _, want := range []Invite{{"!own", "@owner:example.org"}, {"!wanted", "@stranger:example.org"}, {"!0", "@stranger:example.org"}} {
@@ -208,7 +221,7 @@ func TestFloodOfInvites(t *testing.T) {
 			t.Errorf("%v is not there", want)
 		}
 	}
-	if used() > 16<<20 {
+	if used() > testUsed {
 		t.Errorf("the bot used %d MB", used()>>20)
 	}
 	// and as many that say that they are of the owner.
@@ -223,7 +236,7 @@ func TestFloodOfSignatures(t *testing.T) {
 	big := strings.Repeat("x", 2000)
 	signatures := func(user string) string { return fmt.Sprintf(`%q:{"ed25519:A":%q},`, user, big) }
 	key := `{"user_id":"@owner:example.org","usage":["master"],"keys":{"ed25519:k":"k"},"signatures":{` + signatures("@owner:example.org")
-	c, used := flood(t, `{"master_keys":{"@owner:example.org":`+key, 10_000, func(i int) string { return signatures(fmt.Sprintf("@%d:example.org", i)) },
+	c, used := flood(t, `{"master_keys":{"@owner:example.org":`+key, 6000, func(i int) string { return signatures(fmt.Sprintf("@%d:example.org", i)) },
 		signatures("@bot:example.org")+`"@last:example.org":{}}},"@x:example.org":`+key+`"@last:example.org":{}}}},"device_keys":{"@x:example.org":{},"@owner:example.org":{}}}`)
 	got, err := c.query(t.Context(), c.owner)
 	if err != nil {
@@ -236,7 +249,7 @@ func TestFloodOfSignatures(t *testing.T) {
 	if len(got.MasterKeys) != 1 || len(got.DeviceKeys) != 1 {
 		t.Error("there are keys of somebody else")
 	}
-	if used() > 16<<20 {
+	if used() > testUsed {
 		t.Errorf("the bot used %d MB", used()>>20)
 	}
 }
@@ -245,18 +258,18 @@ func TestFloodOfSignatures(t *testing.T) {
 // the memory.
 func TestTooBig(t *testing.T) {
 	big := strings.Repeat("x", 500_000)
-	c, used := flood(t, `{"next_batch":"next","to_device":{"events":[`, 140, func(int) string {
+	c, used := flood(t, `{"next_batch":"next","to_device":{"events":[`, 24, func(int) string {
 		return `{"type":"m.room.encrypted","sender":"@owner:example.org","content":{"a":"` + big + `"}},`
 	}, `{}]}}`)
 	_, err := c.takes(t)
 	if !errors.Is(err, ErrBig) || Why(err) != ErrBig.Error() {
 		t.Errorf("%v, %s", err, Why(err))
 	}
-	c, _ = flood(t, `{"joined_rooms":["`, 140, func(int) string { return big }, `"]}`)
+	c, _ = flood(t, `{"joined_rooms":["`, 24, func(int) string { return big }, `"]}`)
 	if _, err = c.http.JoinedRooms(t.Context()); !errors.Is(err, ErrBig) {
 		t.Error("the rooms:", err)
 	}
-	if used() > 3*maxKept {
+	if used() > 3*testKept {
 		t.Errorf("the bot used %d MB", used()>>20)
 	}
 }

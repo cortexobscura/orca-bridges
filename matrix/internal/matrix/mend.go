@@ -2,6 +2,7 @@ package matrix
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	jsonv1 "encoding/json"
 	"encoding/json/v2"
@@ -55,6 +56,7 @@ type mended struct {
 	owner, bot string
 	room       string        // of the pairing
 	still      time.Duration // how long an answer can stand still, or 0 for answerTime
+	most       int           // how much of an answer can stay, or 0 for maxKept
 }
 
 // wanted has the name of a room in a context. An invite to it stays in any case.
@@ -65,9 +67,7 @@ var errStill = fmt.Errorf("the homeserver sends nothing: %w", context.DeadlineEx
 // RoundTrip ends a request when nothing comes for some time. How long the whole
 // answer takes does not matter: strangers can make it big, and a line can be slow.
 func (m mended) RoundTrip(ask *http.Request) (*http.Response, error) {
-	if m.still == 0 {
-		m.still = answerTime
-	}
+	m.still, m.most = cmp.Or(m.still, answerTime), cmp.Or(m.most, maxKept)
 	ctx, cancel := context.WithCancelCause(ask.Context())
 	defer cancel(nil)
 	wait, _ := strconv.Atoi(ask.URL.Query().Get("timeout")) // the one of a sync
@@ -119,11 +119,11 @@ func (w *coming) Read(p []byte) (int, error) {
 
 func (m mended) read(ask *http.Request, status int, from io.Reader) ([]byte, error) {
 	room, _ := ask.Context().Value(wanted{}).(string)
-	work := &mending{mended: m, stream: newStream(from), wanted: room}
+	work := &mending{mended: m, stream: newStream(from, m.most), wanted: room}
 	mend := work.of(ask.URL.Path)
 	if mend == nil || status != http.StatusOK {
-		body, err := io.ReadAll(io.LimitReader(from, maxKept+1))
-		if err == nil && len(body) > maxKept {
+		body, err := io.ReadAll(io.LimitReader(from, int64(m.most)+1))
+		if err == nil && len(body) > m.most {
 			err = ErrBig
 		}
 		return body, err

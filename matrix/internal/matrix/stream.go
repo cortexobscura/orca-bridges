@@ -166,13 +166,14 @@ func (s *skim) text(c byte) {
 type stream struct {
 	dec  *jsontext.Decoder
 	kept int
+	most int // that can be kept
 	err  error
 }
 
-func newStream(from io.Reader) *stream {
+func newStream(from io.Reader, most int) *stream {
 	// of two fields with one name both are seen here. for an event the parser of the
 	// library decides, see reads.
-	return &stream{dec: jsontext.NewDecoder(&skim{from: from}, jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))}
+	return &stream{most: most, dec: jsontext.NewDecoder(&skim{from: from}, jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))}
 }
 
 func (s *stream) kind() jsontext.Kind {
@@ -268,7 +269,7 @@ func (s *stream) value(most int) raw {
 
 // count notes that so much stays in the memory.
 func (s *stream) count(size int) {
-	if s.kept += size + 64; s.kept > maxKept && s.err == nil {
+	if s.kept += size + 64; s.kept > s.most && s.err == nil {
 		s.err = ErrBig
 	}
 }
