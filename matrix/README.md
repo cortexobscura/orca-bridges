@@ -103,7 +103,7 @@ it works until ctrl-c, and writes its log to the terminal. the log has no text, 
 - **orca is off:** you are told one time, and your messages wait for up to a day.
 - **somebody else is in the room**, or was invited: nothing goes in or out, and the bridge also says nothing about it in the room. `status` shows it. when they are gone, the answers that waited come, and you are told to send again what you wrote meanwhile.
 
-a reply to a message brings only its own text to the bot, and not what it answers. files, pictures and reactions do not reach the bot.
+a reply to a message brings only its own text to the bot, and not what it answers. a client that writes the old text as a quote (`> ...`) into the new one sends the quote too, with the matrix id in it. files, pictures and reactions do not reach the bot.
 
 ### when it is not sure
 
@@ -113,7 +113,7 @@ the bridge can end at any moment, also in the middle of a send.
 | --- | --- | --- |
 | a question reaches the bot | **at most** one time | orca has no name for a question that would let the bridge ask if it is there. when it cannot know, it does not send again, and tells you. then an answer to this question does not reach you: it is in the chat of the bot in orca |
 | a part of an answer reaches you | one time, as long as the homeserver remembers the name of a send. after that **at least** one time | the bridge saves the name first and uses it for each try. tuwunel knew it also after a restart. how long it does is not known |
-| an answer goes from orca to the disk | one time | the question stays open until all parts of its answer are saved, in the same write |
+| an answer goes from orca to the disk | one time | the question stays open until all parts of its answer are saved, in the same write. after a hard kill it can come up to a minute later, because an old call to orca can have taken it |
 
 ## status
 
