@@ -15,9 +15,10 @@ build:
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/kali-matrix
 
 # the proofs with real encryption, on a small homeserver in the process. they wait
-# most of the time, so 8 run at once also with fewer cores, as in make live.
+# most of the time, so 8 run at once also with fewer cores, as in make live. some
+# runners of ci need 1.5 times as long as others, so the limit is 3 minutes.
 test:
-	go test -race -parallel 8 -timeout 2m ./...
+	go test -race -parallel 8 -timeout 3m ./...
 
 lint:
 	test -z "$$(gofmt -l cmd internal)"
