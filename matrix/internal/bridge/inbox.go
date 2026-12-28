@@ -140,6 +140,11 @@ func (b *Bridge) decide(e matrix.Refusal, order int, now time.Time) {
 		return
 	}
 	b.changed = true
+	// after a kill a batch can come again, and the key can be there now.
+	if i := slices.IndexFunc(s.Waiting, func(w waiting) bool { return w.Session == e.Session && w.Index == e.Index }); i >= 0 {
+		order = s.Waiting[i].Order
+		s.Waiting = slices.Delete(slices.Clone(s.Waiting), i, i+1)
+	}
 	refused := e.Reason != "" && e.Reason != matrix.NotText
 	b.handle(e.Session, e.Index, refused, now)
 	switch {

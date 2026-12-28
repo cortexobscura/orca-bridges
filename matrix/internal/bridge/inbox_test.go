@@ -878,3 +878,24 @@ func TestRunNeedsPairing(t *testing.T) {
 		t.Error("no pairing fits")
 	}
 }
+
+// The state was saved and the token was not, so the batch comes again, and now the
+// key is there. The text takes its old place, and does not wait any more.
+func TestBatchComesAgainWithTheKey(t *testing.T) {
+	w := newTestWorld(t)
+	lost := matrix.Refusal{Message: matrix.Message{Event: "$lost", Session: "NEW", Index: 0, Order: 1, Time: w.clock}, Reason: matrix.NoKey}
+	second := w.text(2, "second")
+	w.gets(matrix.Batch{Refused: []matrix.Refusal{lost}, Messages: []matrix.Message{second}})
+	w.restart()
+	w.home.keys["NEW"], w.home.readErr = true, errors.New("cut")
+	first := lost.Message
+	first.Text = "first"
+	w.gets(texts(first, second))
+	w.wants("the queue", w.queue(), "first", "second")
+	if len(w.state.Waiting) != 0 {
+		t.Error("it still waits")
+	}
+	w.pass(2 * keyTime)
+	w.gets(matrix.Batch{})
+	w.wants("the owner", w.told())
+}
