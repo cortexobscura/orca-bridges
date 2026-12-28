@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -69,7 +70,9 @@ func Child() {
 	if dir == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM) // as the program
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := child(ctx, dir); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -95,6 +98,9 @@ func killer() func(string) {
 
 func child(ctx context.Context, dir string) error {
 	step := killer()
+	if os.Getenv(childStops) != "" {
+		step = stopper()
+	}
 	if command := os.Getenv(childCommand); command != "" {
 		return commandChild(ctx, dir, command, step)
 	}

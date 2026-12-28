@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -24,6 +25,10 @@ type proxy struct {
 	lies map[string]func(obj)           // by the end of the path
 	cuts map[string]func([]byte) []byte // the same, for the bytes of the answer
 	nos  map[string]int                 // the same, for the code of a refusal
+	// held is a part of a path, see hold.
+	held string
+	told chan struct{}
+	off  atomic.Bool // each connection ends with no answer
 }
 
 type call struct {
@@ -70,6 +75,15 @@ func (p *proxy) refuse(end string, code int) {
 	p.nos[end] = code
 }
 
+// hold gives no answer to the next request with this part in its path, until the bot
+// gives up. The homeserver has done its work then, and the channel is closed.
+func (p *proxy) hold(part string) <-chan struct{} {
+	p.lock.Lock()
+	defer p.lock.Unlock()
+	p.held, p.told = part, make(chan struct{})
+	return p.told
+}
+
 // calls returns the requests whose path has this part.
 func (p *proxy) calls(part string) (list []call) {
 	p.lock.Lock()
@@ -91,6 +105,9 @@ func (p *proxy) query(part, name string) (list []string) {
 }
 
 func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if p.off.Load() {
+		panic(http.ErrAbortHandler)
+	}
 	in, _ := io.ReadAll(r.Body)
 	c := call{at: time.Now(), path: r.URL.Path, query: r.URL.Query()}
 	_ = json.Unmarshal(in, &c.body)
@@ -114,6 +131,10 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			no = code
 		}
 	}
+	var told chan struct{}
+	if p.held != "" && strings.Contains(r.URL.Path, p.held) {
+		told, p.held = p.told, ""
+	}
 	p.lock.Unlock()
 	if no != 0 {
 		fail(w, no, map[int]string{http.StatusForbidden: "M_FORBIDDEN", http.StatusTooManyRequests: "M_LIMIT_EXCEEDED",
@@ -136,6 +157,11 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	out, _ := io.ReadAll(resp.Body)
+	if told != nil {
+		close(told)
+		<-r.Context().Done()
+		return
+	}
 	if change != nil {
 		var o obj
 		if json.Unmarshal(out, &o) == nil {
