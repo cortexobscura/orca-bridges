@@ -105,7 +105,7 @@ it works until ctrl-c, and writes its log to the terminal. the log has no text, 
 - **orca is off:** you are told one time, and your messages wait for up to a day.
 - **somebody else is in the room**, or was invited: nothing goes in or out, and the bridge also says nothing about it in the room. `status` shows it. when they are gone, the answers that waited come, and you are told to send again what you wrote meanwhile.
 
-- **you upgrade the room:** the bridge does not follow, because the homeserver could have made that up. it tells you one time, and still works in the old room if you can write there. run `pair`, and invite the bot into the newer room.
+- **you upgrade the room:** the bridge does not follow, because the homeserver could have made that up. it tells you one time, and still works in the old room, but only if both you and the bot can write there. an upgrade can take that right from the bot. then the bot can still get your question, but you get no 👀, no answer and no word: only the log and `status` say why. run `pair`, and invite the bot into the newer room.
 - **the room is lost**, because you left it or the bot was put out: what waits for you stays for a day, and `status` says why. run `pair`, and open a new chat.
 - **you write from a device that you have not verified:** the bot does not get it, and you are told one time for each device. after a reset of your identity, nothing goes in or out until you pair again. the bridge says nothing about that in the room, because the new identity could be of somebody else.
 

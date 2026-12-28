@@ -8,7 +8,7 @@ nobody has done this with a real bot yet. so take a harmless question, and stop 
 
 ## before
 
-1. look at the account of the bot in a client. **setup makes a new identity for it. if the account has one already, setup replaces it**, asks for the password for that, and other clients of the bot are no longer verified. best is an account that nothing else uses.
+1. **live, if this is a first login:** look at the account of the bot in a client. a first login makes a new device there, and many clients make cross-signing keys too. **setup makes a new identity for it. if the account has one already, setup replaces it**, asks for the password for that, and other clients of the bot are no longer verified. best is an account that nothing else uses.
 2. look that the homeserver is tuwunel 2.1.1 or newer.
 3. look that orca runs, and get the two values for the configuration. on macos the program is `/Applications/Orca.app/Contents/Resources/bin/orca`:
 
@@ -41,6 +41,8 @@ nobody has done this with a real bot yet. so take a harmless question, and stop 
 7. `bin/kali-matrix status`. the login is complete, and the homeserver takes it. "not paired" is right here. when it says that the account has more devices, look at them in a client.
 
 ## pair
+
+steps 8 to 11 must be done within 10 minutes. the program shows until when. if the time is over, begin again with step 8 and a new chat.
 
 8. **live:** `bin/kali-matrix pair`. from here the bot refuses each invite of anybody else, also the ones that are open already.
 9. **live:** in your verified client, open a new direct, encrypted chat with `@bot:example.org`. the bot joins.

@@ -168,7 +168,7 @@ A goroutine or a request inside of the transaction would be a danger. All places
 
 | Place | When | Why it is safe |
 |---|---|---|
-| `machine.go:560` | a request for a room key | Only encrypted messages get to the library, so it never starts. Without this filter, "4 who gets the keys of the bot" fails. |
+| `machine.go:560` | a request for a room key | Only encrypted messages get to the library, so it never starts. The filter is there two times, in the raw answer (`mend.go`) and before the library (`sync.go`). Without the first one, `TestWhatStays` fails. "4 who gets the keys of the bot" stays right also without both and without `AllowKeyShare`. |
 | `machine.go:902` | repair of one-time keys | Only from the upload, which is outside of the transaction. Its context has ended, so it stops at its first request. |
 | `decryptolm.go:194` | an Olm session that is broken | Replaced by a callback that only makes a note. The work is done after the commit, for the owner alone. |
 | `keysharing.go:58`, `sharing.go:65` | when we ask for a key or a secret | We never ask. |
@@ -242,7 +242,7 @@ The proofs with 9 at the front run the loop of the bridge from the homeserver to
 | What is the order of the saves | The keys, in one transaction. Then `state.json` in one write: the record, the queue, what waits for a key, and what the owner must hear. Then the token. After a kill the batch comes again, and the record knows what was taken. | Checked, with a `kill -9` at 8 steps |
 | Does Tuwunel give a gap back | Yes, all of it, with `/messages` from `prev_batch` back to the last token. The bridge reads at most 500 events, and stops at the word. A gap that is deeper is told to the owner. When the homeserver gives no answer, the token waits for 5 minutes, and then the gap counts as lost. | Checked |
 | A message whose key comes later | It waits in `state.json`, and holds back the ones after it for 30 seconds. After that they go on without it. After 10 minutes the bot gives up, but it looks for the key once more before that, because the key can have come while the bridge was off. Then it tells the owner, at most one time in 10 minutes. What it could not tell in that time is in `state.json`, and it tells it after that. A text without its key at the first look is taken one time, also after a kill. | Checked |
-| An edit or a delete | Within the quiet time of 6 seconds, the message does not go to the bot, and neither does what was written within seconds of it. This also goes for a message that waits for its key. The owner is told. The new text of an edit is never used. An edit counts only from a signed device of the owner. A delete is not encrypted, so the homeserver can make one up, and can only stop a message with that. | Checked |
+| An edit or a delete | Within the quiet time of 6 seconds, the message does not go to the bot, and neither does what was written within seconds of it. This also goes for a message that waits for its key. The owner is told. The new text of an edit is never used. An edit counts only when its text is from a signed device of the owner. But the homeserver can write `m.relates_to` in the clear beside a real text, and the library takes it over when the encrypted part has none. So it can make a real text look like an edit: then this text and the one that it names are left out. A delete is not encrypted, so the homeserver can make one up too. It can only stop messages with both, and not make one. | Checked |
 | A third person in the room | The bridge takes nothing until the room has only the owner and the bot again. What was written in that time is not taken later. The bot asks who is there at the start, and at each sign of a change. That answer can be newer than the batch: the join and a text are in one batch, and the leave is in the next one. So a batch must also show by itself that everybody else is gone, and what comes before the last change in it is not taken. The owner hears of that. | Checked, "9 a third person, and the bot out of the room" |
 | The clock is set back | The times that lie in the future become now, so nothing waits longer than it would have from the start. | Checked, with a clock of the test |
 | The owner has another master key | Nothing is taken. The room gets no word about it, because `Send` refuses too: its key could go to whoever made the new identity. The log and `status` show it. | Checked, "10 who is not heard, and who reads nothing" |
@@ -320,19 +320,23 @@ The proofs with 5 and 9 kill at 10 and 8 smaller steps of the way in, such as be
 | only the paired room; only encrypted; only a signed device; no second event at the same place | "2 the gate" |
 | only the owner | "2 a forged sender" |
 | a key that was forwarded | "2 forwarded keys" |
-| a key from a backup or from a file | **No proof of its own.** The bridge has no code that brings one in, and the gate takes only the source "direct", which the proof above needs too |
+| a key from a backup or from a file | **No proof of its own.** The bridge has no code that brings one in. The gate also takes only the source "direct", but no proof needs this condition: without it, "2 forwarded keys" is still right, because the mark for forwarded keys (`ForwardedKeys`) stops them |
 | the chain of signatures, and the pinned master key | "3 one signature chain for each device, also after a reset", "8 a changed master key" |
 | only a new text; not the own ones of the bot | "2 what is not a new text"; the own ones are left out before the gate, and each proof with an answer would see a loop |
 | a message counts one time | `TestRecord`, `TestBatchTwice`, "9 a message that was given up comes back" |
-| the key of the answers goes to signed devices of the owner alone; no request for a key is answered | "4 who gets the keys of the bot" |
+| the key of the answers goes to signed devices of the owner alone; no request for a key is answered | "4 who gets the keys of the bot", and `TestWhatStays` for the filter |
 | a new signed device works at once | "2 the gate", "3 two new devices, and a question that fails" |
 | an unsigned device, also one that a thief or the server added: no order, one word for each device, it reads nothing | "10 who is not heard, and who reads nothing", `TestWhatTheOwnerHears`, "2 a forged sender" |
-| the owner resets the identity | nothing goes in or out, the log and `status` say it: "10 who is not heard, and who reads nothing". Pair again: "8 a changed master key". The plan wanted a word in the room. There is none, because its key could go to whoever made the new identity |
+| the owner resets the identity | nothing goes in, the log and `status` say it: "10 who is not heard, and who reads nothing". Nothing goes out: "3 one signature chain for each device, also after a reset". Pair again: "8 a changed master key". The plan wanted a word in the room. There is none, because its key could go to whoever made the new identity |
 | an event that is not encrypted | one line in the log: "10 who is not heard, and who reads nothing" |
 | a message of another person | "2 a forged sender", "9 a third person, and the bot out of the room" |
 | the homeserver brings an old event again | "2 the gate", "9 a text from before the pairing comes back as a new one" |
 | it drops, delays or reorders | A late key: "9 the key of the word comes late", `TestKeyComesLater`. **A message that it drops for good cannot be tested: nothing shows it** |
 | it makes up a delete | `TestTakenBack`: it can stop a message, and never make one |
+| it changes the marks around a message, such as "this is an edit" or "this is a reply" | **No proof.** It can make a text look like an edit, and stop messages with that, see "An edit or a delete". The bridge does not use what a message replies to |
+| a name, a picture and `is_direct` are never used | **No proof.** No code of the bridge reads them |
+| the bot asks for no key itself | **No proof.** No code of the bridge does it |
+| the log line about a message of another person | **No proof of its own.** The plan wanted a hash of the ID in it. It has only the reason |
 | it names no device of the owner, or fewer | "4 no answer while the owner has no device", "2 devices that are missing in one answer" |
 | it stands in the middle at the pairing | "1 a homeserver that shows another key pairs nothing". That the owner compares the key of the bot is a step of a person |
 
@@ -342,11 +346,12 @@ The proofs with 5 and 9 kill at 10 and 8 smaller steps of the way in, such as be
 |---|---|
 | one direct, encrypted room; the bot leaves any other | "8 the rooms that are not right, and then the right one" |
 | only invites of the owner, and only while `pair` runs | the same, and "9 an invite while the bridge runs" |
+| a refused invite gets one line in the log, and the bot writes nothing into that room | **No proof.** The bridge can write only into the paired room |
 | never a text that is not encrypted | each proof with 10 looks at this for each event. `Put` has no way for a plain text, whatever the homeserver says of the room |
-| a third person joins or is invited: nothing in or out until they are gone; the members are read again after a gap | "9 a third person, and the bot out of the room", "9 a third person whose invite nobody shows", "10 a third person while the bot works", `TestThirdPerson` |
+| a third person joins or is invited: nothing in or out until they are gone; the members are read again after a gap | "9 a third person, and the bot out of the room", "9 a third person whose invite nobody shows", "10 a third person while the bot works", `TestThirdPerson`. They come and go in one batch: `TestWhoIsThere`, `TestChangeThatComesAgain`. The plan wanted one word in the room when they come. There is none until they are gone, because nothing goes out while they are there. `status` shows it |
 | a homeserver that hides a member | **Cannot be tested as "seen": the bot has no other source.** The member reads nothing: "4 who gets the keys of the bot" |
 | another device of the bot reads nothing, and `status` counts it | "10 who is not heard, and who reads nothing" |
-| a room that was upgraded: the owner is told one time, the bridge does not follow, `status` says it | "10 the room is replaced by a newer one", `TestRoomIsReplaced`. The old room still works. The plan said "stops there", but what the owner writes there passes the same gate, and a homeserver could make the upgrade up to stop the bridge |
+| a room that was upgraded: the owner is told one time, the bridge does not follow, `status` says it | "10 the room is replaced by a newer one", `TestRoomIsReplaced`. The old room still works, if the owner and the bot can both write there. If the bot cannot, no word, 👀 or answer comes, and only the log and `status` say it. The plan said "stops there", but what the owner writes there passes the same gate, and a homeserver could make the upgrade up to stop the bridge |
 | the room is lost: the owner left, or the bot was banned or is out | "10 the owner leaves the room", "10 the bot is banned from the room", "9 a third person, and the bot out of the room"; the outbox stays for a day: `TestRoomIsLost` |
 | a homeserver that forgets the room | **No proof of its own**, because Tuwunel has no way to ask for that. For the bridge it is the same answer as "the bot is out" |
 | nothing from before the pairing | "9 a text from before the pairing comes back as a new one", "9 the same, from another device" |
