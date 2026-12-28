@@ -196,6 +196,7 @@ As a second wall, the HTTP client refuses each request while the transaction is 
 | Sync with a wait of 0 | It took 5 seconds. With `client_sync_timeout_min` at 0 it answers at once. The test container sets this. | Checked |
 | Many logins with a password from one address | It refuses them after a while with `M_LIMIT_EXCEEDED`. The test container has a higher limit. | Checked |
 | Messages to a device after a kill of the bot | They come again until the bot uses the next token. | Checked |
+| A change of the members that ended a batch | It comes again, with the same event ID, as `state` of the next batch. The bridge must know that it had it, or it leaves out the first text after somebody has left. It keeps the IDs in the memory. When it starts again between the two batches, that text is left out, and the owner hears of it. | Checked, "9 a third person, and the bot out of the room" |
 
 ## For the bridge later
 

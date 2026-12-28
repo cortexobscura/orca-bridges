@@ -71,6 +71,8 @@ type Batch struct {
 	// Alone says is newer: a change of the next batch can be in it.
 	Room, Third, OnlyUs bool
 	RoomAt              int
+
+	changes []id.EventID
 }
 
 // Invite asks the bot into a room. The homeserver could have made it up.
@@ -154,6 +156,9 @@ func (c *Client) Listen(ctx context.Context, wait time.Duration, wake <-chan str
 	}
 	if err = c.saveToken(ctx, resp.NextBatch); err != nil {
 		return err
+	}
+	if len(batch.changes) > 0 {
+		c.known = batch.changes
 	}
 	c.mach.MarkOlmHashSavePoint(ctx)
 	if err = c.check(); err == nil {
@@ -472,7 +477,17 @@ func (c *Client) read(ctx context.Context, resp *mautrix.RespSync, fresh bool) (
 		if paired {
 			b.Gap = room.Timeline.Limited
 			b.Room = b.Room || b.Gap || slices.ContainsFunc(room.State.Events, whoIsThere)
-			b.Third = slices.ContainsFunc(room.State.Events, c.third)
+			// Tuwunel sends the last change of a batch again, as state of the next one.
+			// That is no new change, or the first text after it would be left out. After a
+			// new start nobody knows that, so it counts as one.
+			b.Third = slices.ContainsFunc(room.State.Events, func(evt *event.Event) bool {
+				return c.third(evt) && (evt.ID == "" || !slices.Contains(c.known, evt.ID))
+			})
+			for _, evt := range slices.Concat(room.State.Events, room.Timeline.Events) {
+				if whoIsThere(evt) {
+					b.changes = append(b.changes, evt.ID)
+				}
+			}
 		}
 		// what is before the word is old, also a text whose key is not there.
 		old := -1

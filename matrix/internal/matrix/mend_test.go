@@ -1,6 +1,7 @@
 package matrix
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -228,6 +229,41 @@ func TestWhoIsThere(t *testing.T) {
 		}
 		if b.Room != one.room || b.Third != one.third || b.OnlyUs != one.onlyUs || b.RoomAt != one.at {
 			t.Errorf("%s: %v %v %v %d", one.what, b.Room, b.Third, b.OnlyUs, b.RoomAt)
+		}
+	}
+}
+
+// Tuwunel sends a change again, as state of the next batch. Only the very same event
+// is no news.
+func TestChangeThatComesAgain(t *testing.T) {
+	const leaves = `{"type":"m.room.member","event_id":%q,"state_key":"@x:example.org","sender":"@x:example.org","content":{"membership":"leave"}}`
+	c, answer := badClient(t)
+	c.owner, c.http.UserID = "@owner:example.org", "@bot:example.org"
+	c.mach.GetAccount().Shared = true
+	next := func(place, event string, fails error) (third bool) {
+		*answer = `{"next_batch":"next",` + fmt.Sprintf(places[place], fmt.Sprintf(leaves, event)) + `}`
+		err := c.Next(t.Context(), 0, func(b Batch) error { third = b.Third; return fails })
+		if !errors.Is(err, fails) {
+			t.Fatal(err)
+		}
+		return third
+	}
+	full := errors.New("the disk is full")
+	for _, one := range []struct {
+		what, place, event string
+		fails              error
+		third              bool
+	}{
+		{"a change that could not be saved", "timeline", "$1", full, true},
+		{"the same one, as state", "state", "$1", nil, true},
+		{"again", "state", "$1", nil, false},
+		{"another one", "state", "$2", nil, true},
+		{"in the timeline", "timeline", "$2", nil, true},
+		{"with no name", "state", "", nil, true},
+		{"with no name again", "state", "", nil, true},
+	} {
+		if got := next(one.place, one.event, one.fails); got != one.third {
+			t.Errorf("%s: %v", one.what, got)
 		}
 	}
 }

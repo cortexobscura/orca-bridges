@@ -497,6 +497,11 @@ func (s *server) since(d *device, since int) (out obj, news bool) {
 		line, limited, back := []obj{}, false, 0
 		for _, e := range slices.Backward(r.events) {
 			if e.pos <= from {
+				// tuwunel does this too: a change of the room that ended the last batch
+				// comes again as state, although the client has it.
+				if _, ok := e.evt["state_key"]; ok && at <= since {
+					state = append(state, e.evt)
+				}
 				break
 			}
 			if len(line) == maxLine {

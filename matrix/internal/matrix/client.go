@@ -74,6 +74,8 @@ type Client struct {
 	denied  map[id.SenderKey]time.Time // see askAgain
 	saving  atomic.Bool                // the transaction of saveKeys is open
 	synced  bool                       // Next has had a good end since Open
+	// known has the changes of the room in the last batch that had some, see read.
+	known []id.EventID
 	// hold keeps the token out of the store, and held is the last one, see Hold.
 	hold bool
 	held string
