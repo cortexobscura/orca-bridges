@@ -144,32 +144,79 @@ func (b *Bridge) at(t time.Time) {
 
 type tries struct{ first, last time.Time }
 
+// Stop is an error that a new start cannot repair, so a service must not try.
+type Stop struct{ error }
+
+// Unwrap gives the cause.
+func (s Stop) Unwrap() error { return s.error }
+
+// Reason is an error of Run for the log of a service: with no name of a person or
+// a room, which the text of the library can have.
+func Reason(err error) string {
+	switch {
+	case errors.Is(err, matrix.ErrToken):
+		return explain(matrix.ErrToken).Error()
+	case errors.Is(err, matrix.ErrStore):
+		return matrix.Why(err)
+	}
+	return err.Error()
+}
+
+// ready reads the state and says what run still needs.
+func (f *Folder) ready() (s state, err error) {
+	if s, err = f.loadState(); err != nil {
+		return s, err
+	}
+	saved, _, err := matrix.ReadSaved(f.dir)
+	if err != nil {
+		return s, err
+	}
+	if what := f.config.missing(); what != "" && !f.deaf {
+		return s, errors.New(what)
+	}
+	switch {
+	case saved.MasterKey == "":
+		return s, errSetup
+	case saved.User != f.config.Bot || saved.Homeserver != f.config.Homeserver:
+		return s, explain(matrix.ErrOther)
+	case !f.fits(s.Pairing, saved.MasterKey):
+		return s, errPair
+	}
+	return s, nil
+}
+
+// Ready says what keeps run from working, as far as that can be seen with no
+// homeserver. It changes nothing.
+func (f *Folder) Ready(ctx context.Context) error {
+	_, err := f.ready()
+	if err == nil {
+		// a bridge that works all the time can keep others from a look.
+		if _, err = matrix.ReadKeys(ctx, f.dir); errors.Is(err, matrix.ErrChanging) {
+			err = nil
+		}
+		err = explain(err)
+	}
+	if err == nil {
+		err = f.checkTwin()
+	}
+	return err
+}
+
 // Run connects the owner with the bot until ctx ends. The log gets the names of
 // events and states, but no text, no Matrix ID, no room and no key.
 func (f *Folder) Run(ctx context.Context, log *slog.Logger) error {
-	unlock, err := f.lock("run")
+	unlock, err := f.lock(lockOfRun)
+	if errors.Is(err, errTwin) {
+		// not tried again: the copy must not take over when the other one ends.
+		err = Stop{err}
+	}
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	s, err := f.loadState()
+	s, err := f.ready()
 	if err != nil {
-		return err
-	}
-	saved, _, err := matrix.ReadSaved(f.dir)
-	if err != nil {
-		return err
-	}
-	if what := f.config.missing(); what != "" && !f.deaf {
-		return errors.New(what)
-	}
-	switch {
-	case saved.MasterKey == "":
-		return errSetup
-	case saved.User != f.config.Bot || saved.Homeserver != f.config.Homeserver:
-		return explain(matrix.ErrOther)
-	case !f.fits(s.Pairing, saved.MasterKey):
-		return errPair
+		return Stop{err}
 	}
 	c, err := matrix.Open(ctx, f.dir, f.options())
 	if ctx.Err() != nil {
@@ -177,6 +224,9 @@ func (f *Folder) Run(ctx context.Context, log *slog.Logger) error {
 			c.Close()
 		}
 		return nil // a stop is no error
+	}
+	if errors.Is(err, matrix.ErrNoLogin) || errors.Is(err, matrix.ErrLostStore) {
+		return Stop{explain(err)}
 	}
 	if err != nil {
 		return explain(err)
@@ -384,8 +434,10 @@ func (b *Bridge) fatal(err error) error {
 	switch {
 	case b.failed != nil:
 		return b.failed
-	case errors.Is(err, matrix.ErrStore), errors.Is(err, matrix.ErrToken):
-		return explain(err)
+	case errors.Is(err, matrix.ErrToken):
+		return Stop{explain(err)}
+	case errors.Is(err, matrix.ErrStore):
+		return err
 	}
 	return nil
 }

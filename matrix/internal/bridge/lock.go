@@ -25,9 +25,14 @@ type Holder struct {
 	PID     int
 }
 
+// Runs says that it is the bridge itself, and not a setup or a pairing.
+func (h Holder) Runs() bool { return h.Held && h.Command == lockOfRun }
+
 func (h Holder) String() string {
 	return fmt.Sprintf("kali-matrix %s works in this folder now, as process %d", h.Command, h.PID)
 }
+
+const lockOfRun = "run"
 
 func lockPath(dir string) string { return filepath.Join(dir, "lock") }
 
@@ -92,8 +97,22 @@ func readHolder(file *os.File) (Holder, error) {
 }
 
 // Running says which kali-matrix works in the folder.
-func Running(dir string) (Holder, error) {
-	file, err := os.Open(lockPath(dir)) // #nosec G304 -- a name that this program made
+func Running(dir string) (Holder, error) { return holderOf(lockPath(dir)) }
+
+// checkTwin says if a copy of the folder works now.
+func (f *Folder) checkTwin() error {
+	other, err := holderOf(f.accountPath())
+	if err != nil || !other.Held {
+		return err
+	}
+	if own, err := Running(f.dir); err != nil || own.PID == other.PID {
+		return err
+	}
+	return errTwin
+}
+
+func holderOf(path string) (Holder, error) {
+	file, err := os.Open(path) // #nosec G304 -- a name that this program made
 	if errors.Is(err, fs.ErrNotExist) {
 		return Holder{}, nil
 	}
