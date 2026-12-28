@@ -42,14 +42,15 @@ type Proof struct {
 	Run  func(context.Context) error
 	// Alone says that nothing else may run at this time.
 	Alone bool
+	// Long says that it waits for most of a minute, so it must be among the first.
+	Long bool
 }
 
 // Proofs returns all of them. The number at the front is the one of the job.
 func Proofs(e Env) []Proof {
 	e.Runs = max(e.Runs, 1)
 	list := []Proof{
-		// this one waits for most of a minute, so it starts first.
-		{Name: "10 an old wait for mail takes the answer", Run: e.oldWait},
+		{Name: "10 an old wait for mail takes the answer", Long: true, Run: e.oldWait},
 		{Name: "1 the right key pairs, any other does not", Run: e.pairing},
 		{Name: "1 a homeserver that shows another key pairs nothing", Run: e.falseServer},
 		{Name: "1 an owner with no signed device does not pair", Run: e.noSignedDevice},
