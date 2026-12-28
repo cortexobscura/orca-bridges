@@ -18,6 +18,7 @@ func TestSplit(t *testing.T) {
 		"words":                strings.Repeat("word ", 8000),
 		"one word":             strings.Repeat("x", 40_000),
 		"signs of three bytes": strings.Repeat("日本", 7000),
+		"an indent":            strings.Repeat("\n\n    a line of code\n", 2000),
 		"a sign at the cut":    strings.Repeat("x", partBytes-1) + strings.Repeat("é", 10),
 	} {
 		parts := split(filter, text)
@@ -25,7 +26,7 @@ func TestSplit(t *testing.T) {
 			t.Errorf("%s: %d parts", what, len(parts))
 		}
 		for _, part := range parts {
-			if len(part) > partBytes || !utf8.ValidString(part) || part != strings.TrimSpace(part) {
+			if len(part) > partBytes || !utf8.ValidString(part) || strings.TrimSpace(part) == "" || part[0] == '\n' || part != strings.TrimRight(part, " \n") || what == "an indent" && part[0] != ' ' {
 				t.Errorf("%s: a part with %d bytes is not right", what, len(part))
 			}
 		}
@@ -50,6 +51,28 @@ func TestSplit(t *testing.T) {
 	}
 }
 
+// What a client shows as one sign is in one part.
+func TestCutBesideSigns(t *testing.T) {
+	t.Parallel()
+	for _, sign := range []string{"👨\u200d👩\u200d👧", "👍🏽", "❤️", "🇩🇪", "é", "🏴\U000e0067\U000e0062\U000e007f"} {
+		for before := range len(sign) {
+			text := strings.Repeat("x", before) + strings.Repeat(sign, 2*partBytes/len(sign))
+			for i, part := range split(secretsOf(), text) {
+				if i == 0 {
+					part = part[before:]
+				}
+				if strings.ReplaceAll(part, sign, "") != "" {
+					t.Errorf("%q after %d: part %d ends with %q", sign, before, i, part[max(0, len(part)-len(sign)):])
+				}
+			}
+		}
+	}
+	// one sign without an end is cut all the same.
+	if parts := split(secretsOf(), "a"+strings.Repeat("\u0301", partBytes)); len(parts) != 3 {
+		t.Errorf("%d parts", len(parts))
+	}
+}
+
 // What the bot writes must not look like a word of the bridge.
 func TestFalseMark(t *testing.T) {
 	t.Parallel()
@@ -65,8 +88,10 @@ func TestSecrets(t *testing.T) {
 	const own = "xAbC123+/token="
 	filter := secretsOf(own, "", "short")
 	group := "abcd "
+	groups := func(between string) string { return "EsTc" + strings.Repeat(between+"abcd", 11) }
 	for _, secret := range []string{
-		own, "syt_" + "Ym90_abcdefghijklmnop_0a1b2c", "mat_" + "abcdefghijklmnopqrstuvwxyz1234_a1B2c3",
+		own, strings.TrimSuffix(own, "="), groups("  "), groups("-"), groups(" - "), groups("\u00a0"), groups("\u2013"),
+		"syt_" + "Ym90_abcdefghijklmnop_0a1b2c", "mat_" + "abcdefghijklmnopqrstuvwxyz1234_a1B2c3",
 		`"access_token": "0123456789abcdefghij"`, "access_token=0123456789abcdefghij",
 		"EsTc " + strings.TrimSpace(strings.Repeat(group, 11)), "EsTc" + strings.Repeat("abcd", 11),
 		"ghp_" + strings.Repeat("a", 36), // one that all bridges know

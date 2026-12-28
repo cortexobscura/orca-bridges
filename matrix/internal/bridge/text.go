@@ -101,11 +101,12 @@ func secretsOf(own ...string) secret.Filter {
 		`\bm(?:at|ar|ct|cr|ua|pt)_[A-Za-z0-9]{20,}_[A-Za-z0-9]{4,}`,
 		`(?i:\b(?:access|refresh|login)_?token["']?\s*[:=]\s*["']?)[\w.~+/=-]{8,}`,
 		// a recovery key: 48 signs that start with Es, in groups of four or in one
-		`\bEs` + base58 + `{2}(?:\s?` + base58 + `{4}){11}\b`,
+		`\bEs` + base58 + `{2}(?:[\s\p{Z}\p{Pd}]{0,3}` + base58 + `{4}){11}\b`,
 	}
 	for _, word := range own {
-		if len(word) >= 8 {
-			forms = append(forms, regexp.QuoteMeta(word))
+		// a key in base64 is the same one without the signs at its end.
+		if word = strings.TrimRight(word, "="); len(word) >= 8 {
+			forms = append(forms, regexp.QuoteMeta(word)+"=*")
 		}
 	}
 	return secret.New(forms...)
@@ -116,7 +117,7 @@ func secretsOf(own ...string) secret.Filter {
 func split(secrets secret.Filter, answer string) []string {
 	answer = falseMark.ReplaceAllString(bottext.Answer(secrets, answer), "($1)")
 	var parts []string
-	for rest := strings.TrimSpace(answer); rest != ""; {
+	for rest := trim(answer); rest != ""; {
 		if len(parts) == maxParts {
 			parts[maxParts-1] += cutNote
 			break
@@ -126,12 +127,23 @@ func split(secrets secret.Filter, answer string) []string {
 			most -= len(cutNote)
 		}
 		n := fit(rest, most)
-		if part := strings.TrimSpace(rest[:n]); part != "" {
+		if part := trim(rest[:n]); part != "" {
 			parts = append(parts, part)
 		}
-		rest = strings.TrimLeft(rest[n:], "\n")
+		rest = trim(rest[n:])
 	}
 	return parts
+}
+
+// trim takes away the empty lines at both ends, and what follows the last word. The
+// indent of the first line stays.
+func trim(text string) string {
+	text = strings.TrimRightFunc(text, unicode.IsSpace)
+	first := strings.IndexFunc(text, func(r rune) bool { return !unicode.IsSpace(r) })
+	if first < 0 {
+		return ""
+	}
+	return text[strings.LastIndexByte(text[:first], '\n')+1:]
 }
 
 // fit returns how many bytes of the text go in one message.
@@ -149,5 +161,32 @@ func fit(text string, most int) int {
 		_, size := utf8.DecodeRuneInString(text[word:])
 		return word + size
 	}
-	return most
+	for at := most; at > most/2; at-- {
+		if utf8.RuneStart(text[at]) && !joined(text[:at], text[at:]) {
+			return at
+		}
+	}
+	return most // no person writes this
+}
+
+// joined reports whether a client shows the end of one text and the start of the
+// other as one sign, such as an emoji of a family.
+func joined(before, after string) bool {
+	const joiner = '\u200d'
+	last, _ := utf8.DecodeLastRuneInString(before)
+	next, _ := utf8.DecodeRuneInString(after)
+	flag := func(r rune) bool { return r >= 0x1F1E6 && r <= 0x1F1FF } // two letters are one
+	if flag(last) && flag(next) {
+		n := 0
+		for rest := before; ; n++ {
+			r, size := utf8.DecodeLastRuneInString(rest)
+			if !flag(r) {
+				return n%2 == 1
+			}
+			rest = rest[:len(rest)-size]
+		}
+	}
+	return last == joiner || next == joiner || unicode.Is(unicode.M, next) ||
+		next >= 0x1F3FB && next <= 0x1F3FF || // the colors of a skin
+		next >= 0xE0020 && next <= 0xE007F // the letters in some flags
 }
