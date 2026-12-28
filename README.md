@@ -15,7 +15,7 @@ there is no imessage bridge here, because orca is getting its own imessage suppo
 
 each bridge is a program of its own, with its own setup guide, configuration and service. a bridge does not need the other one.
 
-the repository is one go module. only the matrix part has dependencies, everything else uses the standard library alone. [core/](core) has the code that the bridges share: the orca client, the work with launchd and systemd, the log file of a service, the state file and its lock, the filter for secrets, the strict reader of json files, the look at the mailbox terminal and the chat of the bot, the record of the questions that were sent, and the forms of the texts to and from the bot.
+the repository is one go module. only the matrix part has dependencies, everything else uses the standard library alone. [core/](core) has the code that the bridges share: the orca client, the work with launchd and systemd, the log file of a service, the state file and its lock, the filter for secrets, the strict reader of json files, the client for the core of delta chat with its pin and its contract, the look at the mailbox terminal and the chat of the bot, the record of the questions that were sent, and the forms of the texts to and from the bot.
 
 **next:** the matrix bridge. it is in its test week: a week of real use, and the list in [matrix/docs/interop.md](matrix/docs/interop.md). the gates, the delivery, the pairing and the instructions stay in each bridge, because they depend on its network and its users.
 

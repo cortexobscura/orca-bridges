@@ -17,8 +17,8 @@ There are two processes. `kali-delta` is the bridge, in Go. launchd or systemd s
 | package | work |
 | --- | --- |
 | `cmd/kali-delta` | the commands `run`, `setup`, `pair`, `status` and the service commands |
-| `internal/deltachat` | starts the child, makes the rpc calls, has the contract |
-| `core/orca`, at the top of the repository | the Orca CLI, shared with kali |
+| `core/deltachat`, at the top of the repository | starts the child, makes the rpc calls, has the contract |
+| `core/orca` | the Orca CLI, shared with kali |
 | `core/mailbox` | the place for the next question, and the look at a question whose answer did not come by mail; shared with kali |
 | `core/bottext` | the forms of the texts to and from the bot; shared with kali |
 | `internal/bridge` | the gate, the queue, the state, the texts, the filter for secrets |
@@ -99,11 +99,11 @@ Config keys: `bot=1`, `displayname`, `selfavatar`, `selfstatus`. The core keeps 
 
 ## 3. the contract check
 
-`internal/deltachat/contract.json` lists what section 2 names: methods with parameters and results, fields with types, events, enum values.
+`core/deltachat/contract.json` lists what section 2 names: methods with parameters and results, fields with types, events, enum values.
 
 One Go test runs `deltachat-rpc-server --openrpc` and compares. It is red when something of ours is gone, or when a type, the order or the number of parameters is different. It ignores the rest.
 
-`internal/deltachat/pin.json` has the version and one sha256 for each of the four platforms. It is built into the bridge. The bridge checks the binary against it at each start, and stops when it is another one.
+`core/deltachat/pin.json` has the version and one sha256 for each of the four platforms. It is built into the bridge. The bridge checks the binary against it at each start, and stops when it is another one.
 
 Two CI places run the test:
 
