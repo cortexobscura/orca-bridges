@@ -63,9 +63,12 @@ type Batch struct {
 	// many invites were too many. Strangers can send both.
 	LeftOut int
 	// Room says that the members or the encryption of the paired room can have
-	// changed. RoomAt is the Order of the last event that did it, or 0.
-	Room   bool
-	RoomAt int
+	// changed. RoomAt is the Order of the last event that did it, or 0. Third says
+	// that one of these changes was about somebody else, or cannot be read, and
+	// OnlyUs that nobody but the owner and the bot is there after all of them. What
+	// Alone says is newer: a change of the next batch can be in it.
+	Room, Third, OnlyUs bool
+	RoomAt              int
 }
 
 // Invite asks the bot into a room. The homeserver could have made it up.
@@ -432,6 +435,7 @@ func (c *Client) read(ctx context.Context, resp *mautrix.RespSync, fresh bool) (
 		if paired {
 			b.Gap = room.Timeline.Limited
 			b.Room = b.Room || b.Gap || slices.ContainsFunc(room.State.Events, whoIsThere)
+			b.Third = slices.ContainsFunc(room.State.Events, c.third)
 		}
 		// what is before the word is old, also a text whose key is not there.
 		old := -1
@@ -444,7 +448,7 @@ func (c *Client) read(ctx context.Context, resp *mautrix.RespSync, fresh bool) (
 			}
 			if paired && whoIsThere(evt) {
 				order++
-				b.Room, b.RoomAt = true, order
+				b.Room, b.RoomAt, b.Third = true, order, b.Third || c.third(evt)
 			}
 			if i < old {
 				continue
@@ -473,8 +477,33 @@ func (c *Client) read(ctx context.Context, resp *mautrix.RespSync, fresh bool) (
 			}
 			c.step("read")
 		}
+		if paired && b.Room {
+			hidden := func(evt *event.Event) bool { return evt.StateKey != nil && evt.Type.Type == unreadable }
+			members, err := c.state.GetRoomJoinedOrInvitedMembers(ctx, roomID)
+			if err != nil {
+				return b, errors.Join(c.check(), err)
+			}
+			b.OnlyUs = len(members) == 2 && slices.Contains(members, c.owner) && slices.Contains(members, c.http.UserID) &&
+				!slices.ContainsFunc(room.State.Events, hidden) && !slices.ContainsFunc(room.Timeline.Events, hidden)
+		}
 	}
 	return b, c.check()
+}
+
+// third reports whether a change of the room is not that the owner or the bot came,
+// or that it is encrypted.
+func (c *Client) third(evt *event.Event) bool {
+	if !whoIsThere(evt) {
+		return false
+	}
+	switch content := evt.Content.Parsed.(type) {
+	case *event.MemberEventContent:
+		user := id.UserID(evt.GetStateKey())
+		return user != c.owner && user != c.http.UserID || content.Membership != event.MembershipJoin
+	case *event.EncryptionEventContent:
+		return content.Algorithm != id.AlgorithmMegolmV1
+	}
+	return true
 }
 
 // whoIsThere reports whether an event can change who reads the room.

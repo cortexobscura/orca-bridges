@@ -187,6 +187,50 @@ func TestStrangeContent(t *testing.T) {
 	}
 }
 
+// Who is in the room after a batch, and if somebody else had to do with it.
+func TestWhoIsThere(t *testing.T) {
+	c, answer := badClient(t)
+	c.owner, c.http.UserID = "@owner:example.org", "@bot:example.org"
+	member := func(user, how string) string {
+		return fmt.Sprintf(`{"type":"m.room.member","event_id":"$%s%s","state_key":%[1]q,"sender":%[1]q,"content":{"membership":%[2]q}}`, user, how)
+	}
+	const (
+		text   = `{"type":"m.room.encrypted","event_id":"$t","sender":"@owner:example.org","content":{}}`
+		sealed = `{"type":"m.room.encryption","event_id":"$s","state_key":"","sender":"@owner:example.org","content":{"algorithm":"%s"}}`
+	)
+	timeline := func(events ...string) string { return fmt.Sprintf(places["timeline"], strings.Join(events, ",")) }
+	owner, bot, x, y := "@owner:example.org", "@bot:example.org", "@x:example.org", "@y:example.org"
+	for _, one := range []struct {
+		what, sync          string
+		room, third, onlyUs bool
+		at                  int
+	}{
+		{"both come", timeline(member(bot, "join"), member(owner, "join")), true, false, true, 2},
+		{"only a text", timeline(text), false, false, false, 0},
+		{"a new name of the owner", timeline(text, member(owner, "join")), true, false, true, 2},
+		{"an invite", timeline(member(x, "invite"), text), true, true, false, 1},
+		{"it is taken back", timeline(text, member(x, "leave"), text), true, true, true, 2},
+		{"two come, and one goes", timeline(member(x, "join"), member(y, "join"), member(x, "leave")), true, true, false, 3},
+		{"the other one is banned", timeline(member(y, "ban")), true, true, true, 1},
+		{"one comes and goes", timeline(member(x, "join"), text, member(x, "leave")), true, true, true, 3},
+		{"the same in the state", fmt.Sprintf(places["state"], member(x, "leave")), true, true, true, 0},
+		{"the owner goes", timeline(member(owner, "leave")), true, true, false, 1},
+		{"and comes back", timeline(member(owner, "join")), true, false, true, 1},
+		{"the encryption", timeline(fmt.Sprintf(sealed, id.AlgorithmMegolmV1)), true, false, true, 1},
+		{"another encryption", timeline(fmt.Sprintf(sealed, "x")), true, true, true, 1},
+		{"a change with a fault", timeline(`{"type":"m.room.member","state_key":"@x:example.org","sender":"@x:example.org","content":"x"}`), true, true, false, 1},
+	} {
+		*answer = `{"next_batch":"next",` + one.sync + `}`
+		b, err := c.takes(t)
+		if err != nil {
+			t.Fatal(one.what, err)
+		}
+		if b.Room != one.room || b.Third != one.third || b.OnlyUs != one.onlyUs || b.RoomAt != one.at {
+			t.Errorf("%s: %v %v %v %d", one.what, b.Room, b.Third, b.OnlyUs, b.RoomAt)
+		}
+	}
+}
+
 // What a fault can hide, and what it cannot be.
 func TestWhatAFaultHides(t *testing.T) {
 	c, answer := badClient(t)

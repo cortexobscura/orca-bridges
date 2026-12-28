@@ -497,7 +497,7 @@ func TestThirdPerson(t *testing.T) {
 	w.wants("the bot, with a third person", w.bot())
 	w.wants("the owner", w.told(), sayThird)
 	w.home.third = false
-	w.gets(matrix.Batch{Room: true})
+	w.gets(matrix.Batch{Room: true, OnlyUs: true})
 	w.gets(in) // the homeserver brings it again
 	w.gets(texts(matrix.Message{Event: "$k", Session: "NEW", Text: "while, and its key comes later", Time: w.clock}))
 	w.wants("the bot, alone again", w.bot(), "before")
@@ -517,8 +517,9 @@ func TestThirdPerson(t *testing.T) {
 	w.gets(matrix.Batch{})
 	w.home.third = false
 	one, two := w.text(2, "while"), w.text(4, "after")
-	w.gets(matrix.Batch{Room: true, RoomAt: 3, Messages: []matrix.Message{one, two}})
+	w.gets(matrix.Batch{Room: true, Third: true, OnlyUs: true, RoomAt: 3, Messages: []matrix.Message{one, two}})
 	w.wants("the queue, after a batch with the change in it", w.queue(), "after")
+	w.wants("the owner, after a batch with the change in it", w.told(), sayThird, sayVisit)
 	if w.state.Quiet {
 		t.Error("the bridge is still quiet")
 	}
@@ -532,6 +533,58 @@ func TestThirdPerson(t *testing.T) {
 	w.gets(matrix.Batch{})
 	w.wants("the queue, with a third person from the start", w.queue())
 	w.wants("the owner, from the start", w.told(), sayThird)
+}
+
+// The homeserver says who is there now. What a batch has can be from before that.
+func TestThirdPersonInTheMiddle(t *testing.T) {
+	batch := func(b matrix.Batch, m ...matrix.Message) matrix.Batch {
+		b.Room, b.Messages = true, m
+		return b
+	}
+	// the join and a text, and the leave only in the next batch.
+	w := newTestWorld(t)
+	w.gets(texts(w.text(2, "before")))
+	came := batch(matrix.Batch{Third: true, RoomAt: 3}, w.text(4, "while"))
+	went := batch(matrix.Batch{Third: true, OnlyUs: true, RoomAt: 6}, w.text(5, "while, too"), w.text(7, "after"))
+	w.gets(came)
+	w.wants("the queue, after the join", w.queue(), "before")
+	w.gets(went)
+	w.wants("the queue, after the leave", w.queue(), "before", "after")
+	w.wants("the owner", w.told(), sayThird, sayVisit)
+
+	// the same with a kill between the two.
+	w = newTestWorld(t)
+	w.gets(came)
+	w.restart()
+	w.gets(came)
+	w.gets(went)
+	w.wants("the queue, after a kill", w.queue(), "after")
+
+	// the homeserver never tells of the leave. the bridge asks again.
+	w = newTestWorld(t)
+	w.gets(came)
+	w.gets(texts(w.text(5, "while, or after")))
+	w.gets(texts(w.text(6, "after")))
+	w.wants("the queue, with no leave", w.queue(), "after")
+	w.wants("the owner, with no leave", w.told(), sayThird, sayVisit)
+
+	// the join and the leave, both in one batch.
+	w = newTestWorld(t)
+	w.gets(batch(matrix.Batch{Third: true, OnlyUs: true, RoomAt: 3}, w.text(2, "while"), w.text(4, "after")))
+	w.wants("the queue, after a visit", w.queue(), "after")
+	w.wants("the owner, after a visit", w.told(), sayVisit)
+
+	// and in a gap, with no place.
+	w = newTestWorld(t)
+	w.gets(batch(matrix.Batch{Third: true, OnlyUs: true}, w.text(2, "nobody knows when")))
+	w.wants("the queue, after a visit in a gap", w.queue())
+	w.wants("the owner, after a visit in a gap", w.told(), sayVisit)
+
+	// a new name of the owner is no third person.
+	w = newTestWorld(t)
+	w.gets(batch(matrix.Batch{OnlyUs: true, RoomAt: 3}, w.text(2, "one"), w.text(4, "two")))
+	w.wants("the queue, after a new name", w.queue(), "one", "two")
+	w.wants("the owner, after a new name", w.told())
 }
 
 func TestOldMessages(t *testing.T) {

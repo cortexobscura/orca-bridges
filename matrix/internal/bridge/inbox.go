@@ -39,6 +39,7 @@ const (
 	sayFull     = "I got so many messages that I could not read that I cannot tell old ones from new ones any more. I may leave out what you write from now on. Please pair again, in a new chat. The homeserver, or somebody with your password, may have made them up."
 	sayLost     = "I was away for a long time, and could not read all that you wrote. Please send again what I did not mark with " + received + "."
 	sayThird    = "This room is not for the two of us alone any more: somebody else is in it or was invited, or it is not encrypted. I take no messages and give no answers until that is over. Please send your messages again then."
+	sayVisit    = "Somebody else was in this room, or was invited, or it was not encrypted. That is over, but I did not use what you wrote up to then. Please send it again."
 	sayUnsigned = "I did not use a message from one of your devices, because you have not verified this device. Please verify it in your client, and then send the message again."
 	sayRemoved  = "I did not use a message from a device that was removed from your account before. If it is yours, log it out and in again, verify it, and then send the message again."
 	sayClosed   = "I did not use a message from a device that was in this room before the pairing, because I cannot tell its old messages from its new ones. Please write from the device that sent the word of the pairing, or pair again in a new chat."
@@ -58,8 +59,14 @@ func (b *Bridge) take(ctx context.Context, batch matrix.Batch) error {
 		}
 		b.looked = true
 	}
+	if alone && batch.Room && !batch.OnlyUs {
+		// the end of it comes with the next batch, and what the owner writes until then
+		// is from before it.
+		alone, b.looked = false, false
+	}
 	s, now := &b.state, b.now()
 	was := s.Quiet
+	b.missed = false
 	if s.Quiet == alone {
 		s.Quiet, b.changed = !alone, true
 		b.log.Warn("who is in the room has changed", "only_the_owner", alone)
@@ -86,11 +93,16 @@ func (b *Bridge) take(ctx context.Context, batch matrix.Batch) error {
 	slices.SortStableFunc(events, func(a, b matrix.Refusal) int { return cmp.Compare(a.Order, b.Order) })
 	for _, e := range events {
 		s.Order++
-		// the owner knows that nothing is taken until the room is theirs alone again.
-		s.Quiet = !alone || was && e.Order < batch.RoomAt
+		// when somebody else was there, all up to the last change is from that time. with
+		// no place for the change, all of the batch is.
+		s.Quiet = !alone || (was || batch.Third) && (batch.RoomAt == 0 || e.Order < batch.RoomAt)
 		b.decide(e, s.Order, now)
 	}
 	s.Quiet = !alone
+	if alone && b.missed {
+		s.tell("", now, sayVisit)
+		b.changed = true
+	}
 	for _, event := range batch.Deleted {
 		b.takeBack(event, now)
 	}
@@ -157,6 +169,7 @@ func (b *Bridge) decide(e matrix.Refusal, order int, now time.Time) {
 	case e.Edits != "":
 		b.takeBack(e.Edits, now)
 	case s.Quiet:
+		b.missed = true
 		b.log.Info("message ignored", "event", e.Event, "reason", "the room is not for the owner and the bot alone")
 	case e.Reason == matrix.NotText:
 		if e.Content {
@@ -203,6 +216,7 @@ func (b *Bridge) await(e matrix.Refusal, order int, now time.Time) {
 		b.unread(e.Event, now)
 	case !s.isNew(e.Session, e.Index):
 	case s.Quiet:
+		b.missed = true
 		b.handle(e.Session, e.Index, true, now)
 	case len(s.Waiting) >= maxWaiting:
 		b.handle(e.Session, e.Index, true, now)

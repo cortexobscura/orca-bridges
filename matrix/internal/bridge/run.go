@@ -59,6 +59,9 @@ type Bridge struct {
 
 	// looked says that the bridge has asked who is in the room since its start.
 	looked bool
+	// missed says that a message of this batch was not taken, because the room was not
+	// for the owner and the bot alone.
+	missed bool
 	// current is true after a good sync that is not older than a sleep of the
 	// machine. After syncBy nothing waits for it any more.
 	current bool
