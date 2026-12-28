@@ -6,7 +6,7 @@ bridges between chat networks and an [orca](https://github.com/stablyai/orca) bo
 |---|---|---|
 | [kallisti/](kallisti/README.md) | kallisti: one channel, with roles for its users | works |
 | [deltachat/](deltachat/README.md) | delta chat: one person, in an encrypted private chat | works, new |
-| [matrix/](matrix/README.md) | matrix: one person, in an encrypted room | new: the full loop works in tests, nobody has used it yet, and it has no service |
+| [matrix/](matrix/README.md) | matrix: one person, in an encrypted room | new: it works in tests with real encryption and real kills, nobody has used it yet, and it has no service |
 | [imessage/](imessage/README.md) | imessage: one person, through messages on a mac | started: a probe for the test by hand, no bridge yet |
 | | xmpp | planned |
 

@@ -1,6 +1,6 @@
 # matrix
 
-a bridge between one person on matrix and an orca bot, in encrypted rooms. you write to the bot, it gets your message in orca, and its answer comes back as a reply. **it is new:** all of it was tested with made up accounts and a fake orca, and nobody has used it with a real bot yet. it does not run as a service yet.
+a bridge between one person on matrix and an orca bot, in encrypted rooms. you write to the bot, it gets your message in orca, and its answer comes back as a reply. **it is new:** all of it was tested with made up accounts and a fake orca, and nobody has used it with a real bot yet. it does not run as a service yet. [the first real question](docs/first-question.md) is a list of all steps, and says which ones change the account of the bot.
 
 ## what you need
 
@@ -56,6 +56,8 @@ bin/kali-matrix setup
 - it asks for the password of the bot account, and shows nothing while you type. the password is not saved. for a script, `-password-file` reads it from a file with mode 600.
 - it makes one new device and the keys of the bot, and prints the **master key** of the bot. this key is not secret.
 - when it stops halfway, run it again. when all is there, it changes nothing and asks for nothing.
+- **an account that has cross-signing keys already gets new ones**, and its other clients are no longer verified. best is an account that nothing else uses.
+- when you kill it hard (`kill -9`) at the password, the terminal goes on hiding what you type. type `stty sane` and enter. `pair` and `run` change nothing in the terminal.
 - when it says that the account has more devices, log out those that you do not know in a client. an account from a registration in a client has one.
 
 ## pair
@@ -103,6 +105,10 @@ it works until ctrl-c, and writes its log to the terminal. the log has no text, 
 - **orca is off:** you are told one time, and your messages wait for up to a day.
 - **somebody else is in the room**, or was invited: nothing goes in or out, and the bridge also says nothing about it in the room. `status` shows it. when they are gone, the answers that waited come, and you are told to send again what you wrote meanwhile.
 
+- **you upgrade the room:** the bridge does not follow, because the homeserver could have made that up. it tells you one time, and still works in the old room if you can write there. run `pair`, and invite the bot into the newer room.
+- **the room is lost**, because you left it or the bot was put out: what waits for you stays for a day, and `status` says why. run `pair`, and open a new chat.
+- **you write from a device that you have not verified:** the bot does not get it, and you are told one time for each device. after a reset of your identity, nothing goes in or out until you pair again. the bridge says nothing about that in the room, because the new identity could be of somebody else.
+
 a reply to a message brings only its own text to the bot, and not what it answers. a client that writes the old text as a quote (`> ...`) into the new one sends the quote too, with the matrix id in it. files, pictures and reactions do not reach the bot.
 
 ### when it is not sure
@@ -115,6 +121,18 @@ the bridge can end at any moment, also in the middle of a send.
 | a part of an answer reaches you | one time, as long as the homeserver remembers the name of a send. after that **at least** one time | the bridge saves the name first and uses it for each try. tuwunel knew it also after a restart. how long it does is not known |
 | an answer goes from orca to the disk | one time | the question stays open until all parts of its answer are saved, in the same write. after a hard kill it can come up to a minute later, because an old call to orca can have taken it |
 
+### what it cannot promise
+
+- **a message that the homeserver holds back.** nobody sees that it is missing. your sign is that there is no 👀.
+- **who talks to whom and when.** the homeserver sees that, and also 👀 and which message an answer belongs to. it sees no text.
+- **your unlocked phone.** who has a verified device of yours is you, for the bot. after a loss, change your password first, then log the device out, and look that `status` still counts the right number of devices.
+- **a careful bot.** the bot is told to ask you in orca before it deletes something or changes access. the bridge cannot enforce that.
+- **an answer after a question that nobody knows about.** see the table above.
+
+### what is not tested
+
+a real bot and a real orca, kali-matrix with a real client, how a client shows its answers, federation, a loss of power, weeks of work without a stop, and two computers with the same folder. all of it is in [docs/facts.md](docs/facts.md#not-tested).
+
 ## status
 
 ```sh
@@ -125,7 +143,28 @@ it says what is there. it checks that `crypto.db` is whole and has the keys of t
 
 it also says what waits, since when a question is open, and since when orca or the homeserver cannot be reached.
 
+| line | what it tells you |
+| --- | --- |
+| `now` | which kali-matrix works in this folder. with no such line, none runs |
+| `login`, `keys`, `bot key` | the login of the bot and its keys. each of these can ask for `setup` |
+| `owner`, `owner key` | the pairing, and if the homeserver still shows your key. **CHANGED** means that you or somebody else made a new identity |
+| `room` | if the room is encrypted and has you and the bot alone |
+| `waiting`, `question`, `late` | what is on its way in both directions |
+| `bot`, `answers`, `network`, `silence` | something is away or in the way now. with none of these lines, all is well |
+
 the exit code is 0 when the setup, the pairing and the settings for orca are complete and right, and 1 when something of them is missing or wrong.
+
+**the log** has one line for each step of a message. `message` is the id of the event, and `question` the id in orca:
+
+| line | what it means |
+| --- | --- |
+| `message taken` | it is safe on the disk. 👀 follows |
+| `question sent` | the bot has it |
+| `answer`, then `sent` for each part | the answer is there, and the homeserver has it |
+| `event ignored`, `message refused` | it was not from you, not encrypted, or from a device that you have not verified. `reason` says which |
+| `a message waits for its key` | your client did not send the key yet |
+| `no good sync`, `the bot cannot be reached` | the homeserver or orca is away. the bridge tries again by itself |
+| a line with `level=ERROR` | something was lost or needs you |
 
 when it says that there were too many messages that nobody could read, somebody made them up: your homeserver, or a person with your password. change the password, look at your devices, and pair again.
 
@@ -152,6 +191,7 @@ when it says that there were too many messages that nobody could read, somebody 
 |---|---|
 | [docs/facts.md](docs/facts.md) | what was proved, what was wrong in the plan, and what is not tested |
 | [docs/hand-test.md](docs/hand-test.md) | the test by hand with a real client, and its result |
+| [docs/first-question.md](docs/first-question.md) | the steps to the first real question |
 | [cmd/kali-matrix](cmd/kali-matrix/main.go) | the program |
 | [internal/bridge](internal/bridge) | the configuration, the locks, setup, pair, status, and the bridge: the way in, orca, and the way out |
 | [internal/matrix](internal/matrix) | login, pairing, the gate, the sync, the send |

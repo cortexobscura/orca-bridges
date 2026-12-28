@@ -245,7 +245,7 @@ The proofs with 9 at the front run the loop of the bridge from the homeserver to
 | An edit or a delete | Within the quiet time of 6 seconds, the message does not go to the bot, and neither does what was written within seconds of it. This also goes for a message that waits for its key. The owner is told. The new text of an edit is never used. An edit counts only from a signed device of the owner. A delete is not encrypted, so the homeserver can make one up, and can only stop a message with that. | Checked |
 | A third person in the room | The bridge takes nothing until the room has only the owner and the bot again. What was written in that time is not taken later. The bot asks who is there at the start, and at each sign of a change. That answer can be newer than the batch: the join and a text are in one batch, and the leave is in the next one. So a batch must also show by itself that everybody else is gone, and what comes before the last change in it is not taken. The owner hears of that. | Checked, "9 a third person, and the bot out of the room" |
 | The clock is set back | The times that lie in the future become now, so nothing waits longer than it would have from the start. | Checked, with a clock of the test |
-| The owner has another master key | Nothing is taken. The room gets no word about it, because `Send` refuses too: its key could go to whoever made the new identity. The log and `status` show it. | Checked, but for the log |
+| The owner has another master key | Nothing is taken. The room gets no word about it, because `Send` refuses too: its key could go to whoever made the new identity. The log and `status` show it. | Checked, "10 who is not heard, and who reads nothing" |
 | A full disk | Nothing goes on after a save that failed. The next start gets the same batch. | Checked, with a folder that takes no file |
 
 What limits each answer:
@@ -281,7 +281,7 @@ The proofs with 10 at the front run all of the bridge, with a fake Orca that is 
 |---|---|---|
 | What stops a wait for the homeserver | A result of Orca, as long as the homeserver has not begun to answer. The sync after that does not wait and is not stopped, so a slow answer always gets through, and what goes out is not older than what the homeserver knows. | Checked |
 | When is a question sent | After the quiet time, a good look at the mailbox and the chat, and one more sync. When the homeserver is away for a minute, the bridge goes on without that sync. An edit or a delete that comes after it is too late. | Checked |
-| A kill around a question | It is saved as open first. With no ID of Orca after a new start, nobody knows if the bot has it. It is not sent again, and the owner is told. An answer to it cannot be matched and is not sent. | Checked, "10 the bridge killed after "asked"" |
+| A kill around a question | It is saved as open first. With no ID of Orca after a new start, nobody knows if the bot has it. It is not sent again, and the owner is told. An answer to it cannot be matched and is not sent. | Checked, "10 the bridge killed when orca has the question" |
 | A kill around an answer | The question goes and all parts of the answer come in one write. Before it, the next start reads old mail and the chat again. After it, each part has its transaction ID. | Checked |
 | Does the owner get a part two times | Not while the homeserver knows the transaction ID. The proofs with 6 show that Tuwunel does after a kill and a restart. How long it does is not known, so after a long time it is "at least one time". | Checked for that time |
 | A kill while the bridge waits for mail | The program of Orca that waits lives on, for up to 30 seconds, and gets the answer in place of the new bridge. Orca then has it as read. So the bridge reads all mail again 45 seconds after each start, and also before it tells the owner that no answer came. That Orca gives new mail to the oldest wait is read in its program, and was not run. The fake Orca does it. | Checked, "10 an old wait for mail takes the answer" |
@@ -292,12 +292,71 @@ The proofs with 10 at the front run all of the bridge, with a fake Orca that is 
 | Nothing can go out for a day | What waits is dropped after that, and the owner is told when the bridge can write again. | Checked |
 | Orca hangs | Each call has a limit. The bridge takes messages meanwhile, and a stop ends the call. A send is the exception: a stop waits for it for up to a minute. | Checked, "10 orca hangs" |
 
+## Each rule and its proof
+
+A name with a number is a proof in `matrixtest`, on Tuwunel with real encryption. A name with `Test` is a test with a homeserver or an Orca of the test.
+
+### A kill at each step
+
+Each proof kills the process of the whole bridge with `SIGKILL`, and then looks at its files: a kill at another moment is a proof that fails. A new start must then give the owner one 👀 and one answer, and the bot one question. `TestKilledAnywhere` does the same at each side of each save and each call, with a clock of the test.
+
+| The kill comes | After the new start | Proof, "10 the bridge killed ..." |
+|---|---|---|
+| before the message is saved | the batch comes again | "before a message is saved" |
+| after the save, before the token | the batch comes again, and the record knows the message | "after a message is saved, and before the token" |
+| after the token, before the question | it is in the queue, and is sent | "after the token, and before the question" |
+| while the question goes to Orca | it is not sent again, and the owner is told | "right before the question goes to orca", "when orca has the question" |
+| while the bot works | the bridge reads the old mail, and else the chat | "while the bot works, and an old wait has the answer", "while the bot works, and only the chat has the answer", "with an answer that is read and not saved"; and "10 an old wait for mail takes the answer" |
+| after the answer is saved, before the send | it is in the outbox, and is sent | "after the answer is saved, and before its send" |
+| during the send | it is sent again, with the same transaction ID | "during the send, before the key goes out", "during the send, before the text goes out" |
+| after the send, before that is saved | the same, and the homeserver knows the ID | "after the send, and before that is saved"; with a restart of the homeserver too: "6 with a restart of the homeserver between" |
+
+The proofs with 5 and 9 kill at 10 and 8 smaller steps of the way in, such as between the hash of a key and the key.
+
+### Who is heard, and who can read
+
+| Rule or case | Proof |
+|---|---|
+| only the paired room; only encrypted; only a signed device; no second event at the same place | "2 the gate" |
+| only the owner | "2 a forged sender" |
+| a key that was forwarded | "2 forwarded keys" |
+| a key from a backup or from a file | **No proof of its own.** The bridge has no code that brings one in, and the gate takes only the source "direct", which the proof above needs too |
+| the chain of signatures, and the pinned master key | "3 one signature chain for each device, also after a reset", "8 a changed master key" |
+| only a new text; not the own ones of the bot | "2 what is not a new text"; the own ones are left out before the gate, and each proof with an answer would see a loop |
+| a message counts one time | `TestRecord`, `TestBatchTwice`, "9 a message that was given up comes back" |
+| the key of the answers goes to signed devices of the owner alone; no request for a key is answered | "4 who gets the keys of the bot" |
+| a new signed device works at once | "2 the gate", "3 two new devices, and a question that fails" |
+| an unsigned device, also one that a thief or the server added: no order, one word for each device, it reads nothing | "10 who is not heard, and who reads nothing", `TestWhatTheOwnerHears`, "2 a forged sender" |
+| the owner resets the identity | nothing goes in or out, the log and `status` say it: "10 who is not heard, and who reads nothing". Pair again: "8 a changed master key". The plan wanted a word in the room. There is none, because its key could go to whoever made the new identity |
+| an event that is not encrypted | one line in the log: "10 who is not heard, and who reads nothing" |
+| a message of another person | "2 a forged sender", "9 a third person, and the bot out of the room" |
+| the homeserver brings an old event again | "2 the gate", "9 a text from before the pairing comes back as a new one" |
+| it drops, delays or reorders | A late key: "9 the key of the word comes late", `TestKeyComesLater`. **A message that it drops for good cannot be tested: nothing shows it** |
+| it makes up a delete | `TestTakenBack`: it can stop a message, and never make one |
+| it names no device of the owner, or fewer | "4 no answer while the owner has no device", "2 devices that are missing in one answer" |
+| it stands in the middle at the pairing | "1 a homeserver that shows another key pairs nothing". That the owner compares the key of the bot is a step of a person |
+
+### The room
+
+| Rule | Proof |
+|---|---|
+| one direct, encrypted room; the bot leaves any other | "8 the rooms that are not right, and then the right one" |
+| only invites of the owner, and only while `pair` runs | the same, and "9 an invite while the bridge runs" |
+| never a text that is not encrypted | each proof with 10 looks at this for each event. `Put` has no way for a plain text, whatever the homeserver says of the room |
+| a third person joins or is invited: nothing in or out until they are gone; the members are read again after a gap | "9 a third person, and the bot out of the room", "10 a third person while the bot works", `TestThirdPerson`, `TestGapAnswers` |
+| a homeserver that hides a member | **Cannot be tested as "seen": the bot has no other source.** The member reads nothing: "4 who gets the keys of the bot" |
+| another device of the bot reads nothing, and `status` counts it | "10 who is not heard, and who reads nothing" |
+| a room that was upgraded: the owner is told one time, the bridge does not follow, `status` says it | "10 the room is replaced by a newer one", `TestRoomIsReplaced`. The old room still works. The plan said "stops there", but what the owner writes there passes the same gate, and a homeserver could make the upgrade up to stop the bridge |
+| the room is lost: the owner left, or the bot was banned or is out | "10 the owner leaves the room", "10 the bot is banned from the room", "9 a third person, and the bot out of the room"; the outbox stays for a day: `TestRoomIsLost` |
+| a homeserver that forgets the room | **No proof of its own**, because Tuwunel has no way to ask for that. For the bridge it is the same answer as "the bot is out" |
+| nothing from before the pairing | "9 a text from before the pairing comes back as a new one", "9 the same, from another device" |
+
 ## Not tested
 
 - More than the steps of [hand-test.md](hand-test.md) with a real client. All owners in the proofs are the same library as the bot. A fault that both sides share would not show there. The test by hand was with `matrix-probe`; `kali-matrix` itself was not used with a real client yet.
 - A server with federation, a proxy with TLS, or real delays.
 - Loss of power. A `kill -9` does not lose what the system has not yet written to the disk. The database syncs at each commit.
-- A room upgrade.
+- What a real client does after a room upgrade: if it still lets the owner write in the old room, and if it invites the bot into the newer one.
 - A real Orca bot, and how Sable shows a reply, a reaction and a notice of the bot.
 - A disk that is really full or broken. The proofs make them up.
 - Whether goolm is right in itself. We know of no audit.

@@ -1,0 +1,66 @@
+# the first real question
+
+the steps from `config.json` to the answer in your client. all names here are made up: put in your own ones. the reasons for each step are in the [README](../README.md).
+
+**live** marks a step that changes the real account of the bot on the homeserver, or gives work to the real bot. all other steps only read, or change files on this computer.
+
+nobody has done this with a real bot yet. so take a harmless question, and stop at the first thing that is not as it says here.
+
+## before
+
+1. look at the account of the bot in a client. **setup makes a new identity for it. if the account has one already, setup replaces it**, asks for the password for that, and other clients of the bot are no longer verified. best is an account that nothing else uses.
+2. look that the homeserver is tuwunel 2.1.1 or newer.
+3. look that orca runs, and get the two values for the configuration. on macos the program is `/Applications/Orca.app/Contents/Resources/bin/orca`:
+
+   ```sh
+   orca bot list         # the id of the bot, without "bot:"
+   orca worktree list    # the path of a workspace
+   ```
+
+4. build the program, as in [setup](../README.md#setup), and make the folder:
+
+   ```sh
+   mkdir -p ~/.config
+   mkdir -m 700 ~/.config/kali-matrix
+   (umask 077; cat > ~/.config/kali-matrix/config.json) <<'END'
+   {
+     "homeserver": "https://matrix.example.org",
+     "bot": "@bot:example.org",
+     "owner": "@owner:example.org",
+     "bot_id": "00000000-0000-4000-8000-000000000000",
+     "mailbox_workspace": "/path/to/a/workspace"
+   }
+   END
+   ```
+
+5. `bin/kali-matrix status`. it says that the settings for orca are there and that there is no login. its exit code is 1, which is right here.
+
+## setup
+
+6. **live:** `bin/kali-matrix setup`, and type the password of the bot. the account gets one new device and new cross-signing keys. write down the **master key** that it prints.
+7. `bin/kali-matrix status`. the login is complete, and the homeserver takes it. "not paired" is right here. when it says that the account has more devices, look at them in a client.
+
+## pair
+
+8. **live:** `bin/kali-matrix pair`. from here the bot refuses each invite of anybody else, also the ones that are open already.
+9. **live:** in your verified client, open a new direct, encrypted chat with `@bot:example.org`. the bot joins.
+10. write `test`. open the source of this message, look that `sender_identity.verified` is `true`, and paste `sender_identity.master_key` into the terminal. **live:** the bot signs your key.
+11. write the word that the terminal shows into the chat. **live:** the bot writes "paired".
+12. open the source of that message. its `sender_identity.master_key` must be the key of step 6. **if it is another one, stop, and do not write to the bot.**
+13. `bin/kali-matrix status`. all is right, and the exit code is 0.
+
+## the question
+
+14. **live:** `bin/kali-matrix run`, and leave the terminal open. the bridge opens a terminal in orca with the title "kali-matrix mailbox" at the first question. do not close it, and type nothing in it.
+15. **live:** write `what is 2 + 2? answer with the number only, and use no tools.`
+16. look at these, in this order:
+    - 👀 is on your message, within some seconds.
+    - the log says `message taken`, and after 6 seconds `question sent`.
+    - the answer is a reply to your message, and the log says `answer` and then `sent`.
+17. ctrl-c. then `bin/kali-matrix status`: nothing waits, and no question is open.
+
+when it does not go like this, keep the terminal with the log. it has no text, no matrix id and no key. do not send the question again before you have looked into the chat of the bot in orca: it can be there already.
+
+## to undo it
+
+**live:** log the device of the bot out in a client, and leave the chat. then delete `~/.config/kali-matrix`. the new identity of the bot stays on the homeserver. the mailbox terminal in orca can be closed.
