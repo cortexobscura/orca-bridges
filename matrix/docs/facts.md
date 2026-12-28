@@ -31,14 +31,14 @@ In the last run on Tuwunel each kill was done 10 times: 167 runs, 0 failed.
 | 5 | Three messages that were sent while the bridge was dead arrive one time each, after a `kill -9` at each of 10 steps. A read or a write of the database that fails saves no token, and the messages arrive after a new start. | Checked |
 | 6 | An answer whose send was killed at one of 3 steps arrives one time, also when the homeserver was restarted or killed between. | Checked |
 
-To see that the proofs can fail, I broke the code in more than 170 ways, one at a time, on the small homeserver: no transaction, the token saved first, failed queries ignored, a new transaction ID for each try, any trust accepted, and so on. A proof or a test failed each time, with one exception: `AllowKeyShare`, which refuses each request for a key. No request gets that far, because the filter before it lets only encrypted messages in, and the filter has a proof.
+To see that the proofs can fail, I broke the code in more than 200 ways, one at a time, on the small homeserver: no transaction, the token saved first, failed queries ignored, a new transaction ID for each try, any trust accepted, and so on. A proof or a test failed each time, with one exception: `AllowKeyShare`, which refuses each request for a key. No request gets that far, because the filter before it lets only encrypted messages of the owner in, and the filter has a proof.
 
 ## The rules that follow from the facts
 
 1. Pair with the pasted master key. Do not use the emoji verification of the library.
 2. Let the library work on the to-device messages of one sync in **one database transaction**. Save the token last.
 3. After a failed read or write of the database, end the process and start again from the disk. The library only logs some of these errors, and its memory is then ahead of the database.
-4. Give the library only the encrypted to-device messages. Never answer a request for a key.
+4. Give the library only the encrypted to-device messages that are from the owner. Never answer a request for a key.
 5. Accept only the trust state "cross-signed verified", and nothing above it. Compare the owner's master key with the paired one at each message and at each send.
 6. Remember the signing key of each device of the owner that was removed, and never trust it again. See "A removed device".
 7. Save the transaction ID of an answer before the send, and use the same one for each try.
@@ -228,28 +228,47 @@ The proofs with 9 at the front run the loop of the bridge from the homeserver to
 |---|---|---|
 | How does the bridge know that it had a message | By its session and its index in the encryption. The homeserver can change neither, but it can change the time, and bring an event again. No session is ever forgotten, also none whose messages were refused or given up. | Checked |
 | Can made up events fill the record or push something out of it | They push nothing out. There is room for 1,000 sessions that only had refused or given up events. When these are full, no session is new any more: the bot goes on with the ones it knows, tells the owner, and the owner pairs again. A homeserver can force that, and so can somebody with the password of the owner. An honest one needs 1,000 sessions whose key never came. | Checked, "9 a message that was given up comes back" |
-| Can one event stop the loop | It could, and a stranger with any account could send it. The library reads an answer as a whole. A message to the device of the bot with a text in the place of its content made each sync fail, before and after a restart. Now the bot reads the raw answer first (`mend.go`), takes out what the library cannot read, with the same parser, and hands on only the parts that it uses. The log has the number of these events. | Checked, "9 a stranger sends what nobody can read", on Tuwunel, and with each kind of value at 31 places of an answer |
+| Can one event stop the loop | It could, and a stranger with any account could send it. The library reads an answer as a whole. A message to the device of the bot with a text in the place of its content made each sync fail, before and after a restart. Now the bot reads the raw answer first (`mend.go`), takes out what the library cannot read, with the same parser, and hands on only the parts that it uses. The log has the number of what is left out. | Checked, "9 a stranger sends what nobody can read", on Tuwunel, and with each kind of value at 31 places of an answer |
 | What if a fault hides a message of the owner, or a new member | For an event of the room that could be one of these, a stand-in stays. For a message, the owner hears that one could not be read. For a member, the bot asks who is there. When the state of the room has such a fault, the room counts as not right. | Checked |
-| What else stopped the library | A state event with no `state_key` made it panic. A room state with no member made a wrong query, which ended the use of the key store. Both came again after each start. Only a homeserver can send them, and both are changed before the library sees them. A stranger can also open a real encrypted session with the bot: more than 500 sealed messages with wrong things in them did no harm. | Checked |
+| What else stopped the library | A state event with no `state_key` made it panic. A room state with no member made a wrong query, which ended the use of the key store. Both came again after each start. Only a homeserver can send them, and both are changed before the library sees them. | Checked |
+| Can a stranger send so much that no answer gets through | They could. Tuwunel puts all waiting messages for a device into one answer. 9,200 messages of 60 KB, sent in about a second, made it bigger than the 512 MB that the library reads, and it came again after each start. The library also gave one answer 180 seconds in all, and the bridge 60 seconds. Now the answer is read as a stream (`stream.go`), and what nobody needs never stays in the memory. The time limit is 60 seconds in which nothing comes. | Checked, "9 a stranger sends more than any answer can have", on Tuwunel with 550 MB |
+| Which messages to the device stay | Only those with the type `m.room.encrypted` that the homeserver says are from the owner, up to 1 MB each. No key of the owner is lost by that. A room key comes in no other type and has a few KB. The library refuses a key when the sender in the encryption is not the sender outside of it, and the gate wants a device of the owner. The owner is known from `config.json`, also before the pairing. So a real encrypted session of a stranger does not get into `crypto.db` either. | Checked, "9 a stranger sends sealed messages with anything in them" and "2 a forged sender" |
+
 | What does a pairing do to the one before | Until the new one is saved, nothing. The token of each batch stays in the memory, and the store keeps the old one. So a pairing that is stopped leaves all messages for the bridge. The keys are saved at once, because the homeserver gives them only one time. | Checked, "9 a pairing that ends early takes nothing from the old one" |
 | What if the key of the word comes late | The pairing says that a key is missing, and goes on when it is there. | Checked |
 | Where is the floor | At a word that the terminal shows and the owner writes into the room. In the session of the word, all up to its index is old. Every other session whose key the bot has at that moment is closed. The time of the homeserver plays no part. | Checked, "9 a text from before the pairing comes back as a new one" and "9 the same, from another device" |
 | What does the floor not see | A session whose key **and** text the homeserver both held back until after the word. The bot has no sign of it. So nothing but a test text and the word belongs into the room before "paired". | Source |
 | What is the order of the saves | The keys, in one transaction. Then `state.json` in one write: the record, the queue, what waits for a key, and what the owner must hear. Then the token. After a kill the batch comes again, and the record knows what was taken. | Checked, with a `kill -9` at 8 steps |
 | Does Tuwunel give a gap back | Yes, all of it, with `/messages` from `prev_batch` back to the last token. The bridge reads at most 500 events, and stops at the word. A gap that is deeper is told to the owner. When the homeserver gives no answer, the token waits for 5 minutes, and then the gap counts as lost. | Checked |
-| A message whose key comes later | It waits in `state.json`, and holds back the ones after it for 30 seconds. After that they go on without it. After 10 minutes the bot gives up and tells the owner, at most one time in 10 minutes. What it could not tell in that time is in `state.json`, and it tells it after that. A text without its key at the first look is taken one time, also after a kill. | Checked |
+| A message whose key comes later | It waits in `state.json`, and holds back the ones after it for 30 seconds. After that they go on without it. After 10 minutes the bot gives up, but it looks for the key once more before that, because the key can have come while the bridge was off. Then it tells the owner, at most one time in 10 minutes. What it could not tell in that time is in `state.json`, and it tells it after that. A text without its key at the first look is taken one time, also after a kill. | Checked |
 | An edit or a delete | Within the quiet time of 6 seconds, the message does not go to the bot, and neither does what was written within seconds of it. This also goes for a message that waits for its key. The owner is told. The new text of an edit is never used. An edit counts only from a signed device of the owner. A delete is not encrypted, so the homeserver can make one up, and can only stop a message with that. | Checked |
 | A third person in the room | The bridge takes nothing until the room has only the owner and the bot again. What was written in that time is not taken later. The bot asks who is there at the start, and at each sign of a change. | Checked |
 | The clock is set back | The times that lie in the future become now, so nothing waits longer than it would have from the start. | Checked, with a clock of the test |
 | The owner has another master key | Nothing is taken. The room gets no word about it, because `Send` refuses too: its key could go to whoever made the new identity. The log and `status` show it. | Checked, but for the log |
 | A full disk | Nothing goes on after a save that failed. The next start gets the same batch. | Checked, with a folder that takes no file |
 
+What limits each answer:
+
+| Answer | Who can make it big | What stays in the memory |
+|---|---|---|
+| each one | | One value has at most 1 MB, a text in it too, and 200 levels. 64 MB stay in all. With more than that the answer is an error, and the log says that it is too big. |
+| sync, messages to the device | any stranger | nothing of a stranger, see above |
+| sync, invites | any stranger, with as many rooms and as much state as they like | The name of the room and who invited. 100 of strangers and 100 of the owner from one answer. The others are not refused, and their number is in the log. |
+| sync, joined rooms | who is in the room. The bot joins only what the owner invites it to | The events. The homeserver limits how many one answer has. |
+| sync, the rest | | Of the changed devices, only if the owner is one of them. Of left rooms, only the one of the pairing. No presence, no account data, no receipts. |
+| `keys/query` | anybody can sign a key of the owner, if the homeserver shows that | the keys of the owner and the bot, with the signatures of these two |
+| `messages` | who is in the room | 100 events are asked for at once, and 500 in all |
+| `state` | who is in the room | the events, up to the 64 MB |
+| one event | who wrote it | 1 MB |
+
 Known limits:
 
 - A person who came and went within one batch does not stop the messages of that batch, when the room was right before it. All the time that the bridge was off is one batch, so this can be hours or days.
-- A homeserver can stop messages: it can leave them out, delete them, give no answer, send answers that are not JSON, or fill the record. It cannot make one. It cannot bring one two times to the same pairing, as long as `state.json` is there.
-- Somebody with the password of the owner can also fill the record. The bot then takes nothing from new sessions until the next pairing.
-- A stranger can take the one-time keys of the bot. Until the bot has uploaded new ones, a new device of the owner cannot send it a key, and the owner hears that a message could not be read. A stranger can also make `crypto.db` grow, with sessions of their own. Nothing cleans that up yet.
+- A homeserver can stop messages: it can leave them out, delete them, give no answer, send answers that are not JSON or too big, or fill the record. It cannot make one. It cannot bring one two times to the same pairing, as long as `state.json` is there.
+- Somebody with the password of the owner can also fill the record, or send more than 64 MB of messages to the device as the owner. In the first case the bot takes nothing from new sessions until the next pairing, and in the second it takes nothing at all.
+- A stranger can take the one-time keys of the bot. Until the bot has uploaded new ones, a new device of the owner cannot send it a key, and the owner hears that a message could not be read.
+- A stranger can make an answer slow. The bot must read all of it, and the texts of the owner in it come after that. When the program ends before that, it begins again.
+- `crypto.db` grows with each encrypted session, and nothing cleans it yet. A stranger adds nothing to it, but the homeserver, or somebody with the password of the owner, can add sessions.
 - `state.json` grows by about 90 bytes for each session of the owner, which is one for about 100 messages.
 
 ## Not tested
