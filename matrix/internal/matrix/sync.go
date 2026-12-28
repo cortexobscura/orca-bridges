@@ -170,10 +170,13 @@ func (c *Client) Listen(ctx context.Context, wait time.Duration, wake <-chan str
 func (c *Client) poll(ctx context.Context, wait time.Duration, wake <-chan struct{}) (*mautrix.RespSync, error) {
 	// nothing else runs with this context: when it ends, no work on the store is cut.
 	asking, end := context.WithCancel(ctx)
-	defer end()
+	// the goroutine must not take a signal that comes after this.
+	ended := make(chan struct{})
+	defer func() { end(); <-ended }()
 	var answers, cut atomic.Bool
 	asking = httptrace.WithClientTrace(asking, &httptrace.ClientTrace{GotFirstResponseByte: func() { answers.Store(true) }})
 	go func() {
+		defer close(ended)
 		select {
 		case <-wake:
 			if !answers.Load() {

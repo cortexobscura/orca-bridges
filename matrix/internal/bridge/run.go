@@ -84,8 +84,6 @@ type Bridge struct {
 	fails     int
 	failing   time.Time
 	homeAfter time.Time
-	// cut says that the last sync was ended for a result of Orca. The next one is not.
-	cut bool
 	// wakeAt is when the bridge has something to do, also with no news. See at.
 	wakeAt  time.Time
 	leaving bool
@@ -263,12 +261,14 @@ func (b *Bridge) run(ctx context.Context) (err error) {
 
 // finish waits for the calls to Orca that run, and keeps their results.
 func (b *Bridge) finish() (err error) {
-	for b.pending > 0 {
-		<-b.wake
+	for {
+		// first what is there: somebody else can have taken its signal.
 		_, late := b.apply()
-		err = cmp.Or(err, late)
+		if err = cmp.Or(err, late); b.pending == 0 {
+			return err
+		}
+		<-b.wake
 	}
-	return err
 }
 
 // round is what came back from Orca, one sync, and the work that they leave. An
@@ -321,7 +321,7 @@ func (b *Bridge) listen(ctx context.Context, result bool) error {
 		}
 		return nil
 	}
-	if !b.current || result || b.cut {
+	if !b.current || result {
 		wait, wake = 0, nil // what is there already
 	} else {
 		if b.leaving {
@@ -329,7 +329,6 @@ func (b *Bridge) listen(ctx context.Context, result bool) error {
 		}
 		wait = min(wait, max(pollMin, b.wakeAt.Sub(start)))
 	}
-	b.cut = false
 	err := b.home.Listen(ctx, wait, wake, func(batch matrix.Batch) error {
 		news = len(batch.Messages)+len(batch.Refused)+len(batch.Deleted)+len(batch.Invites) > 0 || batch.Room
 		return b.take(ctx, batch)
@@ -344,7 +343,6 @@ func (b *Bridge) listen(ctx context.Context, result bool) error {
 		b.sendAfter = time.Time{}
 	}
 	if errors.Is(err, matrix.ErrCut) {
-		b.cut = true
 		if woke {
 			b.current, b.syncBy = false, b.now().Add(upTime)
 		}

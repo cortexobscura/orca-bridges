@@ -71,6 +71,32 @@ func TestListenIsCut(t *testing.T) {
 	}
 }
 
+// A signal that comes after the end of a wait is for the next one.
+func TestSignalAfterTheWait(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"next_batch":"next"}`)) }))
+	defer server.Close()
+	c := openTest(t, server.URL)
+	wake := make(chan struct{}, 1)
+	over, stop := context.WithCancel(t.Context())
+	stop()
+	for n := range 1000 {
+		ctx := t.Context()
+		if n%2 == 0 {
+			ctx = over
+		}
+		if _, err := c.poll(ctx, 0, wake); err != nil && ctx != over {
+			t.Fatal(err)
+		}
+		wake <- struct{}{}
+		time.Sleep(50 * time.Microsecond)
+		select {
+		case <-wake:
+		default:
+			t.Fatalf("round %d: the signal is gone", n)
+		}
+	}
+}
+
 // What the homeserver says to a send, and what that means for the next try.
 func TestPutErrors(t *testing.T) {
 	code, body, header := 0, "", ""
