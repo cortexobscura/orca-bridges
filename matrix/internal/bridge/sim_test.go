@@ -354,7 +354,7 @@ func (w *sim) texts() (list []string) {
 // atMail runs do one time, when the bridge gets its next mail.
 func (w *sim) atMail(do func()) {
 	w.calling = func(name string) {
-		if name == "Wait" {
+		if name == "Wait" || name == "All" {
 			w.calling = nil
 			do()
 		}

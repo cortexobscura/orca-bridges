@@ -240,6 +240,15 @@ func TestMailThatWasRead(t *testing.T) {
 	w.works(10 * time.Second)
 	w.wants("after a new start", w.heard(), "one")
 
+	// it was read before the start.
+	_, q = w.asks("read")
+	w.answer(q, "read")
+	w.mail[len(w.mail)-1].read = true
+	w.begins()
+	w.in(5*time.Second, func() {})
+	w.works(5 * time.Second)
+	w.wants("at once after a new start", w.heard(), "one", "read")
+
 	_, q = w.asks("two")
 	w.broken["Wait"] = context.DeadlineExceeded
 	w.works(2 * time.Second)
@@ -247,7 +256,7 @@ func TestMailThatWasRead(t *testing.T) {
 	w.works(2 * time.Second)
 	delete(w.broken, "Wait")
 	w.works(time.Minute)
-	w.wants("after a lost check", w.heard(), "one", "two")
+	w.wants("after a lost check", w.heard(), "one", "read", "two")
 
 	// a check for a late question gets the answer before the bridge knows the question.
 	w = newSim(t)
@@ -950,5 +959,21 @@ func TestClockSetBackBeforeTheLastLook(t *testing.T) {
 	w.answer(q, "answer")
 	w.mail[0].read = true
 	w.works(answerWait)
+	w.wants("the owner", w.heard(), "answer")
+}
+
+// The bridge was off until after the end of a question, and the mail cannot be read
+// for some minutes after the start. The answer is there.
+func TestNoMailAfterAStart(t *testing.T) {
+	t.Parallel()
+	w := newSim(t)
+	_, q := w.asks("one")
+	w.answer(q, "answer")
+	w.clock = w.clock.Add(time.Hour)
+	w.begins()
+	w.fail["Wait"], w.fail["All"] = errOffline, errOffline
+	w.works(answerWait / 2)
+	clear(w.fail)
+	w.works(2 * time.Minute)
 	w.wants("the owner", w.heard(), "answer")
 }
