@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color/palette"
 	"image/gif"
@@ -189,6 +190,44 @@ func TestCoreOffline(t *testing.T) {
 	c.Kill()
 	if ids, err := open().AccountIDs(ctx); err != nil || !slices.Equal(ids, []uint32{account}) {
 		t.Errorf("after a kill: %v, %v", ids, err)
+	}
+}
+
+// TestCoreLongMessage: core keeps a text of any length. The answer over MaxLine must still
+// have its id at the start, or a call for it only ends at its deadline.
+func TestCoreLongMessage(t *testing.T) {
+	dir, ctx := t.TempDir(), t.Context()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Start(coreBinary(t), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Kill)
+	account, err := c.AddAccount(ctx)
+	if err == nil {
+		err = c.SetConfig(ctx, account, "bot", "1") // for others, core cuts a long text
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for size, want := range map[int]error{1 << 20: nil, MaxLine + 1: ErrAnswer} {
+		id, err := get[uint32](ctx, c, "add_device_message", account, fmt.Sprint("size ", size), map[string]any{"text": strings.Repeat("a", size)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		begin := time.Now()
+		if _, err := c.Message(ctx, account, id); !errors.Is(err, want) || time.Since(begin) > callDeadline/2 {
+			t.Errorf("%d bytes: %v after %s", size, err, time.Since(begin))
+		}
+		// It can be deleted without being read.
+		if err := c.Delete(ctx, account, id); err != nil {
+			t.Error(err)
+		}
+		if _, err := c.Message(ctx, account, id); err == nil {
+			t.Error("the message is still there")
+		}
 	}
 }
 

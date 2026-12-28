@@ -26,7 +26,7 @@ const (
 )
 
 // ErrAnswer says that core works, and that its answer to this one call does not have
-// what the client needs.
+// what the client needs, or is over MaxLine.
 var ErrAnswer = errors.New("the answer of core cannot be used")
 
 // Message has only the fields that the bridge uses.
@@ -177,6 +177,15 @@ func (c *Client) AddTransport(ctx context.Context, account uint32, link string) 
 // StartIO goes online. It returns before there is a connection.
 func (c *Client) StartIO(ctx context.Context, account uint32) error {
 	return c.do(ctx, "start_io", account)
+}
+
+// Connected is the least value of Connectivity with a connection to the relay.
+const Connected = 3000
+
+// Connectivity says how well core is connected now. After the end of a network, core needs
+// some time to see it.
+func (c *Client) Connectivity(ctx context.Context, account uint32) (uint32, error) {
+	return get[uint32](ctx, c, "get_connectivity", account)
 }
 
 // MaybeNetwork makes core test its connections now, for example after a sleep.

@@ -280,6 +280,7 @@ var calls = map[string]func(context.Context, *Client) error{
 	"SetConfig":       func(x context.Context, c *Client) error { return c.SetConfig(x, 1, "bot", "1") },
 	"AddTransport":    func(x context.Context, c *Client) error { return c.AddTransport(x, 1, "x") },
 	"StartIO":         func(x context.Context, c *Client) error { return c.StartIO(x, 1) },
+	"Connectivity":    func(x context.Context, c *Client) error { _, err := c.Connectivity(x, 1); return err },
 	"MaybeNetwork":    func(x context.Context, c *Client) error { return c.MaybeNetwork(x) },
 	"MessageIDs":      func(x context.Context, c *Client) error { _, err := c.MessageIDs(x, 1, 2); return err },
 	"Message":         func(x context.Context, c *Client) error { _, err := c.Message(x, 1, 2); return err },

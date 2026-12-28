@@ -77,7 +77,7 @@ func fakeCore(mode string) {
 		case "never answers":
 		case "a line too long":
 			if method == "add_account" {
-				answer(id, `"`+strings.Repeat("x", maxLine)+`"`)
+				answer(id, `"`+strings.Repeat("x", MaxLine)+`"`)
 			} else {
 				answer(id, "[1]")
 			}
@@ -206,13 +206,13 @@ func TestEventsHaveNoDeadline(t *testing.T) {
 	}
 }
 
-func TestLineTooLongIsDropped(t *testing.T) {
+// TestLineTooLong: its call ends at once with ErrAnswer, and the next one works.
+func TestLineTooLong(t *testing.T) {
 	c := startFake(t, "a line too long")
-	c.callDeadline = 2 * time.Second
-	if _, err := c.AddAccount(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("got %v", err)
+	begin := time.Now()
+	if _, err := c.AddAccount(t.Context()); !errors.Is(err, ErrAnswer) || time.Since(begin) > callDeadline/2 {
+		t.Errorf("got %v after %s", err, time.Since(begin))
 	}
-	c.callDeadline = callDeadline
 	ids, err := c.AccountIDs(t.Context())
 	if err != nil || !slices.Equal(ids, []uint32{1}) {
 		t.Errorf("the next call: %v, %v", ids, err)
@@ -221,13 +221,32 @@ func TestLineTooLongIsDropped(t *testing.T) {
 
 func TestReadLineLimit(t *testing.T) {
 	r := bufio.NewReaderSize(strings.NewReader("12345678901234567890\n1234567890123456789012\nok\n"), 16)
-	for _, want := range []string{"12345678901234567890\n", "", "ok\n"} {
-		if line, err := readLine(r, 21); err != nil || string(line) != want {
-			t.Errorf("got %q, %v; want %q", line, err, want)
+	for _, want := range []string{"12345678901234567890\n", "1234567890123456789012\n", "ok\n"} {
+		if line, long, err := readLine(r, 21); err != nil || string(line) != want || long != (len(want) > 21) {
+			t.Errorf("got %q, %v, %v; want %q", line, long, err, want)
 		}
 	}
-	if _, err := readLine(r, 21); err != io.EOF {
+	if _, _, err := readLine(r, 21); err != io.EOF {
 		t.Errorf("got %v at the end", err)
+	}
+	r = bufio.NewReaderSize(strings.NewReader(strings.Repeat("x", 5000)+"\n"), 16)
+	if line, long, err := readLine(r, 1000); err != nil || !long || len(line) != lineHead {
+		t.Errorf("%d bytes are kept, %v, %v", len(line), long, err)
+	}
+}
+
+// TestLineID: only the id of the answer itself counts, and not one in a text.
+func TestLineID(t *testing.T) {
+	for head, want := range map[string]uint64{
+		`{"jsonrpc":"2.0","id":37,"result":{"text":"aaa`:            37,
+		`{"jsonrpc":"2.0","result":"{\"jsonrpc\":\"2.0\",\"id\":5,`: 0,
+		`{"jsonrpc":"2.0","id":null,"error":`:                       0,
+		`x{"jsonrpc":"2.0","id":37,`:                                0,
+		`{"jsonrpc":"2.0","id":37`:                                  0,
+	} {
+		if id := lineID([]byte(head)); (id == nil) != (want == 0) || id != nil && *id != want {
+			t.Errorf("%s: %v", head, id)
+		}
 	}
 }
 

@@ -9,6 +9,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
+	"slices"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -17,9 +20,12 @@ import (
 const (
 	callDeadline = 30 * time.Second
 	stopDeadline = 10 * time.Second
-	maxLine      = 16 << 20
 	maxStderr    = 16 << 10
 )
+
+// MaxLine is how long an answer of core can be. Core has no limit for the text of a
+// message, and anybody who can write to the account can send a long one.
+const MaxLine = 16 << 20
 
 // Client is one running core. When the child ends, by itself or not, all
 // waiting and all later calls fail, and a new Client is necessary.
@@ -56,6 +62,7 @@ type response struct {
 	ID     *uint64         `json:"id"`
 	Result json.RawMessage `json:"result"`
 	Error  *RPCError       `json:"error"`
+	long   bool            // the line was over MaxLine
 }
 
 // RPCError is an error that core gave as the answer to a call.
@@ -138,13 +145,17 @@ func (c *Client) write() {
 func (c *Client) read(stdout io.Reader) {
 	r := bufio.NewReaderSize(stdout, 64<<10)
 	for {
-		line, err := readLine(r, maxLine)
+		line, long, err := readLine(r, MaxLine)
 		if err != nil {
 			break
 		}
-		var resp response
-		// A line that was too long is nil here. Its call meets its deadline.
-		if json.Unmarshal(line, &resp) != nil || resp.ID == nil {
+		resp := response{long: long}
+		if long {
+			resp.ID = lineID(line)
+		} else if json.Unmarshal(line, &resp) != nil {
+			continue
+		}
+		if resp.ID == nil {
 			continue
 		}
 		c.mu.Lock()
@@ -167,23 +178,42 @@ func (c *Client) read(stdout io.Reader) {
 	close(c.done)
 }
 
-// readLine returns the next line, or nil for a line longer than limit.
-func readLine(r *bufio.Reader, limit int) ([]byte, error) {
-	var line []byte
-	tooLong := false
+// lineHead is how much is kept of a line that is too long.
+const lineHead = 100
+
+var idForm = regexp.MustCompile(`^\{"jsonrpc":"2\.0","id":([0-9]{1,18}),`)
+
+// lineID reads the id at the start of a line that was cut. Without it, the call meets its
+// deadline.
+func lineID(head []byte) *uint64 {
+	found := idForm.FindSubmatch(head)
+	if found == nil {
+		return nil
+	}
+	id, err := strconv.ParseUint(string(found[1]), 10, 64)
+	if err != nil {
+		return nil
+	}
+	return &id
+}
+
+// readLine returns the next line. Of one longer than limit it returns only the start.
+func readLine(r *bufio.Reader, limit int) (line []byte, tooLong bool, err error) {
 	for {
 		part, err := r.ReadSlice('\n')
 		if err != nil && !errors.Is(err, bufio.ErrBufferFull) {
-			return nil, err
+			return nil, false, err
 		}
-		if len(line)+len(part) > limit {
-			tooLong, line = true, nil
+		if !tooLong && len(line)+len(part) > limit {
+			tooLong = true
+			line = append(line, part[:min(len(part), lineHead)]...)
+			line = slices.Clone(line[:min(len(line), lineHead)]) // and the rest is free
 		}
 		if !tooLong {
 			line = append(line, part...)
 		}
 		if err == nil {
-			return line, nil
+			return line, tooLong, nil
 		}
 	}
 }
@@ -233,6 +263,9 @@ func (c *Client) call(ctx context.Context, deadline time.Duration, method string
 		}
 	case <-ctx.Done():
 		return nil, fmt.Errorf("%s: %w", method, ctx.Err())
+	}
+	if resp.long {
+		return nil, fmt.Errorf("%s: %w: it has more than %d MB", method, ErrAnswer, MaxLine>>20)
 	}
 	if resp.Error != nil {
 		return nil, fmt.Errorf("%s: %w", method, resp.Error)
