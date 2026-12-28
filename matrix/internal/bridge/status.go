@@ -86,6 +86,8 @@ func (f *Folder) Status(ctx context.Context, out io.Writer) (ready bool, err err
 		bad("owner", "paired with older keys of the bot. run kali-matrix pair")
 	case p.Word == "":
 		bad("owner", "paired by an older version. run kali-matrix pair")
+	case s.Full:
+		bad("owner", "paired, but there were too many messages that nobody could read. run kali-matrix pair")
 	default:
 		say("owner", "paired at %s", p.At.Local().Format("2006-01-02 15:04"))
 	}

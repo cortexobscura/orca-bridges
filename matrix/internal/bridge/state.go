@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"cmp"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -36,10 +37,15 @@ type state struct {
 	Outbox  []item    `json:"outbox,omitempty"`
 	// Quiet is true while the room is not for the owner and the bot alone.
 	Quiet bool `json:"quiet,omitempty"`
+	// Full says that there were too many events that the bot could not read, see
+	// maxForeign. Then only the sessions of the record count.
+	Full bool `json:"full,omitempty"`
 	// Devices has the keys of the refused devices that the owner knows of.
 	Devices []string `json:"devices,omitempty"`
 	// Unread is when the owner last heard of a message that nobody can read.
 	Unread time.Time `json:"unread,omitzero"`
+	// Owed is the last such event since then, of which the owner did not hear yet.
+	Owed *string `json:"owed,omitempty"`
 	// LastMessage is for the status.
 	LastMessage time.Time `json:"last_message,omitzero"`
 }
@@ -59,8 +65,8 @@ type mark struct {
 	// old text from a new one. Told is true when the owner knows that.
 	Closed bool `json:"closed,omitempty"`
 	Told   bool `json:"told,omitempty"`
-	// Foreign is a session with refused events alone. Whoever has the password of
-	// the owner can make many, so only the last ones stay.
+	// Foreign is a session with refused events alone, or with events that were given
+	// up. The homeserver can make up as many as it likes.
 	Foreign bool `json:"foreign,omitempty"`
 }
 
@@ -70,6 +76,7 @@ type waiting struct {
 	Session string    `json:"session"`
 	Index   uint      `json:"index"`
 	Order   int       `json:"order"`
+	Sent    time.Time `json:"sent"`
 	Got     time.Time `json:"got"`
 }
 
@@ -98,8 +105,13 @@ type item struct {
 
 const (
 	// keepSeen is how many texts can come out of their order in one session.
-	keepSeen    = 100
-	keepForeign = 50
+	keepSeen = 100
+	// maxForeign is how many foreign sessions the record can have. None of them is
+	// ever forgotten: its event could come back later with its key, as a second copy
+	// of what the owner has sent again since. When they are too many, no session is
+	// new any more, and the owner must pair again. An honest homeserver does not get
+	// there: that takes so many sessions whose key never came.
+	maxForeign = 1000
 )
 
 func (s *state) mark(session string) *mark {
@@ -114,7 +126,10 @@ func (s *state) mark(session string) *mark {
 // isNew reports whether the event at this place was not handled yet.
 func (s *state) isNew(session string, index uint) bool {
 	m := s.mark(session)
-	return m == nil || !m.Closed && index >= m.From && !slices.Contains(m.Seen, index)
+	if m == nil {
+		return !s.Full
+	}
+	return !m.Closed && index >= m.From && !slices.Contains(m.Seen, index)
 }
 
 // handle notes that the event at this place needs nothing more. foreign says that
@@ -125,9 +140,9 @@ func (s *state) handle(session string, index uint, foreign bool) {
 	}
 	m := s.mark(session)
 	if m == nil {
-		is := func(m mark) bool { return m.Foreign }
-		if old := slices.IndexFunc(s.Sessions, is); foreign && s.foreign() >= keepForeign {
-			s.Sessions = slices.Delete(s.Sessions, old, old+1)
+		if foreign && s.foreign() >= maxForeign {
+			s.Full = true
+			return
 		}
 		s.Sessions = append(s.Sessions, mark{Session: session, Foreign: foreign})
 		m = &s.Sessions[len(s.Sessions)-1]
@@ -151,14 +166,18 @@ func (s *state) foreign() (n int) {
 
 // floor makes the record of a new pairing. The word came at this place, so what the
 // same device wrote up to then is old. Of each other session whose key is there,
-// nobody can tell what is old.
-func (s *state) floor(sessions []string, word string, index uint) {
+// nobody can tell what is old. The room is new, so an honest homeserver has few.
+func (s *state) floor(sessions []string, word string, index uint) error {
+	if len(sessions) > maxForeign {
+		return errors.New("the bot got too many keys for this room. open a new chat with the bot, and try again")
+	}
 	s.Sessions = []mark{{Session: word, From: index + 1}}
 	for _, one := range sessions {
 		if one != word {
 			s.Sessions = append(s.Sessions, mark{Session: one, Closed: true})
 		}
 	}
+	return nil
 }
 
 // tell puts a text for the owner into the outbox. The same text one time is
@@ -167,6 +186,12 @@ func (s *state) tell(reply string, now time.Time, text string) {
 	if !slices.ContainsFunc(s.Outbox, func(i item) bool { return i.Text == text }) {
 		s.Outbox = append(s.Outbox, item{Key: rand.Text(), Text: text, Reply: reply, At: now})
 	}
+}
+
+// enqueue puts a message at its place among the others.
+func (s *state) enqueue(m message) {
+	at, _ := slices.BinarySearchFunc(s.Queue, m.Order, func(m message, o int) int { return cmp.Compare(m.Order, o) })
+	s.Queue = slices.Insert(s.Queue, at, m)
 }
 
 func (s *state) react(event string, now time.Time, emoji string) {

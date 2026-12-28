@@ -78,6 +78,9 @@ func (f *Folder) Pair(ctx context.Context, line Line, out io.Writer) error {
 	end := time.Now().Round(0).Add(f.pairTime)
 	limited, cancel := until(ctx, end)
 	defer cancel()
+	// what comes from here on belongs to the pairing that is there, until there is a
+	// new one. so its bridge gets all of it again when this ends without one.
+	c.Hold(f.fits(p.s.Pairing, c.MasterKey()))
 	if p.s.Pairing != nil {
 		p.say("there is a pairing already. it stays until a new one is complete.")
 	}
@@ -241,24 +244,23 @@ func (p *pairer) confirm(ctx context.Context, got matrix.Pairing) error {
 		word = strings.ToLower(rand.Text()[:8])
 	}
 	p.say("\n"+asksWord+"\n\n  %s\n\nwhat you wrote before it does not go to the bot.", word)
+	h := heard{word: word}
 	for done := false; !done; {
 		err := p.sync(ctx, func(b matrix.Batch) error {
 			if _, err := p.invited(ctx, b.Invites); err != nil {
 				return err
 			}
-			i := slices.IndexFunc(b.Messages, func(m matrix.Message) bool {
-				return strings.EqualFold(strings.TrimSpace(m.Text), word)
-			})
-			if i < 0 {
-				return nil
+			if err := h.take(ctx, p, b); err != nil || h.at == nil {
+				return err
 			}
 			// somebody can have come in the meantime.
 			if err := p.look(ctx, got.Room); err != nil {
 				return err
 			}
-			if err := p.finish(ctx, got, b.Messages[i], b); err != nil {
+			if err := p.finish(ctx, got, &h); err != nil {
 				return err
 			}
+			p.c.Hold(false)
 			done = true
 			return nil
 		})
@@ -270,38 +272,116 @@ func (p *pairer) confirm(ctx context.Context, got matrix.Pairing) error {
 	return nil
 }
 
+// heard is what the owner wrote into the room since the bot asked for the word. The
+// key of a message can come after the message, also the one of the word.
+type heard struct {
+	word    string
+	at      *matrix.Message
+	texts   []matrix.Message
+	waiting []matrix.Refusal
+	said    bool
+}
+
+func (h *heard) take(ctx context.Context, p *pairer, b matrix.Batch) error {
+	list := b.Messages
+	for _, r := range b.Refused {
+		if r.Reason == matrix.NoKey {
+			// the homeserver can make these up. the word can be written again.
+			h.waiting = append(h.waiting[max(0, len(h.waiting)-maxWaiting+1):], r)
+			if !h.said {
+				h.said = true
+				p.say("there is a message in the room whose key did not come yet. if it is not the word, write the word now. if it is, and nothing happens for a minute, write it again.")
+			}
+		}
+	}
+	for _, r := range slices.Clone(h.waiting) {
+		there, err := p.c.HasKey(ctx, r.Session)
+		if err != nil {
+			return err
+		}
+		if !there {
+			continue
+		}
+		got, err := p.c.Read(ctx, r.Event)
+		if errors.Is(err, matrix.ErrStore) || ctx.Err() != nil {
+			return err
+		}
+		if err != nil || got.Reason == matrix.NoKey {
+			continue // the next batch tries again
+		}
+		h.waiting = slices.DeleteFunc(h.waiting, func(o matrix.Refusal) bool { return o.Event == r.Event })
+		if got.Reason == "" {
+			list = append(list, got.Message)
+		}
+	}
+	for _, m := range list {
+		if h.at == nil && strings.EqualFold(strings.TrimSpace(m.Text), h.word) {
+			h.at = &m
+			continue
+		}
+		h.texts = append(h.texts, m)
+	}
+	return nil
+}
+
+// after counts the texts that came after the word, and returns the last index of
+// its session.
+func (h *heard) after() (n int, last uint) {
+	last = h.at.Index
+	for _, m := range h.texts {
+		if m.Session == h.at.Session && m.Index > h.at.Index {
+			n, last = n+1, max(last, m.Index)
+		}
+	}
+	return n, last
+}
+
 const asksWord = "one more step. write this word into the room, from the same client:"
 
 // finish saves the pairing with its floor. Nothing of an older pairing stays: its
 // messages are in another room, and the owner can have a new identity since then.
-func (p *pairer) finish(ctx context.Context, got matrix.Pairing, word matrix.Message, b matrix.Batch) error {
+func (p *pairer) finish(ctx context.Context, got matrix.Pairing, h *heard) error {
 	sessions, err := p.c.Sessions(ctx)
 	if err != nil {
 		return err
 	}
-	last := word.Index
-	for _, m := range b.Messages {
-		if m.Session == word.Session {
-			last = max(last, m.Index) // the bot does not see this batch again
-		}
-	}
-	got.Word = word.Event
+	more, last := h.after() // the bot does not see these texts again
+	got.Word = h.at.Event
 	next := state{Leave: p.s.Leave}
 	if old := p.s.Pairing; old != nil && old.Room != got.Room {
 		next.mustLeave(old.Room)
 	}
 	next.stays(got.Room)
 	next.Pairing = &pairing{Pairing: got, BotKey: p.c.MasterKey(), At: time.Now().UTC().Truncate(time.Second)}
-	next.floor(sessions, word.Session, last)
+	if err = next.floor(sessions, h.at.Session, last); err != nil {
+		return err
+	}
 	if err = p.saveState(next); err != nil {
 		return err
 	}
-	if n := len(p.s.Queue); n > 0 {
-		p.say("%d message(s) of the old chat did not get to the bot. write again what you still need.", n)
+	p.dropped()
+	if more > 0 {
+		p.say("%d text(s) that you wrote after the word came too early, and do not go to the bot. write them again.", more)
 	}
 	p.s = next
 	p.step("paired")
 	return nil
+}
+
+// dropped says what ends with the old pairing.
+func (p *pairer) dropped() {
+	if p.s.Pairing == nil {
+		return
+	}
+	p.say("\nthe old chat is over. what you wrote there and the bot has not got goes nowhere. write again what you still need.")
+	if n := len(p.s.Queue) + len(p.s.Waiting); n > 0 {
+		p.say("%d message(s) of it waited for the bot.", n)
+	}
+	for _, i := range p.s.Outbox {
+		if !i.React {
+			p.say("the bridge still wanted to tell you there: %s", i.Text)
+		}
+	}
 }
 
 var errRoom = errors.New("the room is not encrypted, or somebody else than the owner and the bot is in it")

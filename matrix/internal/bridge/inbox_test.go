@@ -31,6 +31,7 @@ type home struct {
 	left    []string
 	waits   []time.Duration
 	during  func() // runs while the homeserver waits
+	leaving func() // the same, for each room that the bot leaves
 }
 
 func (h *home) Next(_ context.Context, wait time.Duration, take func(matrix.Batch) error) error {
@@ -63,6 +64,9 @@ func (h *home) Alone(context.Context) (bool, error) {
 }
 func (h *home) Leave(_ context.Context, room string) error {
 	h.left = append(h.left, room)
+	if h.leaving != nil {
+		h.leaving()
+	}
 	return nil
 }
 
@@ -89,7 +93,9 @@ func newTestWorld(t *testing.T) *world {
 		t.Fatal(err)
 	}
 	s := state{Pairing: &pairing{Pairing: matrix.Pairing{Room: room, Owner: "@owner:example.org", MasterKey: "m", Word: "$word"}, BotKey: "b"}}
-	s.floor([]string{"OTHER", device}, device, 1)
+	if err = s.floor([]string{"OTHER", device}, device, 1); err != nil {
+		t.Fatal(err)
+	}
 	if err = f.saveState(s); err != nil {
 		t.Fatal(err)
 	}
@@ -255,26 +261,23 @@ func TestRecord(t *testing.T) {
 	if m = s.mark("A"); len(m.Seen) != keepSeen || s.isNew("A", 11) || s.isNew("A", 998) || !s.isNew("A", 997) {
 		t.Errorf("the record with holes: from %d, %d seen", m.From, len(m.Seen))
 	}
-}
 
-// Whoever has the password can make refused sessions without an end. They must not
-// fill the record, and must not push out a session of the owner.
-func TestForeignSessions(t *testing.T) {
-	var s state
-	s.floor([]string{"OLD"}, "A", 0)
-	s.handle("A", 1, false)
-	for i := range 500 {
+	if err := s.floor([]string{"OLD", "A"}, "A", 3); err != nil || s.isNew("OLD", 7) || s.isNew("A", 3) || !s.isNew("A", 4) || !s.isNew("NEW", 0) {
+		t.Errorf("the floor: %+v, %v", s.Sessions, err)
+	}
+	s.handle("F", 0, true)
+	s.handle("F", 1, false) // the owner has signed the device
+	if s.foreign() != 0 || s.isNew("F", 0) {
+		t.Error("a session of the owner still counts as a foreign one")
+	}
+	for i := range maxForeign + 1 {
 		s.handle(fmt.Sprint("F", i), 0, true)
 	}
-	if len(s.Sessions) != keepForeign+2 || s.isNew("A", 1) || s.isNew("OLD", 7) || s.isNew("F499", 0) {
-		t.Errorf("%d sessions", len(s.Sessions))
+	if !s.Full || s.isNew("NEW", 0) || s.isNew("F0", 0) || !s.isNew("A", 4) {
+		t.Error("the full record")
 	}
-	s.handle("F499", 1, false) // the owner has signed the device
-	for i := range 500 {
-		s.handle(fmt.Sprint("G", i), 0, true)
-	}
-	if s.isNew("F499", 0) || s.isNew("F499", 1) {
-		t.Error("the record of a device that was signed later is gone")
+	if err := s.floor(make([]string, maxForeign+1), "A", 0); err == nil {
+		t.Error("a floor with keys without an end")
 	}
 }
 
@@ -364,7 +367,7 @@ func TestFloodOfUnreadable(t *testing.T) {
 		}
 		w.gets(b)
 	}
-	if len(w.state.Waiting) != maxWaiting || len(w.state.Sessions) > keepForeign+2 {
+	if len(w.state.Waiting) != maxWaiting || w.state.Full {
 		t.Errorf("%d waiting, %d sessions", len(w.state.Waiting), len(w.state.Sessions))
 	}
 	w.wants("the owner", w.told(), sayUnread)
@@ -442,7 +445,7 @@ func TestTakenBack(t *testing.T) {
 			w.gets(b)
 			w.pass(quiet)
 			w.wants("the bot, in one batch", w.bot())
-			w.wants("the owner, in one batch", w.told(), sayBack)
+			w.wants("the owner, in one batch", w.told(), sayGone)
 			w = newTestWorld(t)
 			lost := matrix.Refusal{Message: matrix.Message{Event: "$lost", Session: "NEW"}, Reason: matrix.NoKey}
 			w.gets(matrix.Batch{Refused: []matrix.Refusal{lost}})
@@ -451,8 +454,9 @@ func TestTakenBack(t *testing.T) {
 			lost.Reason, lost.Text = "", "first"
 			w.home.events["$lost"] = lost
 			w.gets(texts(lost.Message))
-			w.wants("the queue, with a key after it", w.queue())
-			w.wants("the owner, with a key after it", w.told(), sayBack)
+			w.pass(quiet)
+			w.wants("the bot, with a key after it", w.bot())
+			w.wants("the owner, with a key after it", w.told(), sayGone)
 		})
 	}
 	// only the owner can edit.
@@ -471,7 +475,9 @@ func TestTakenBack(t *testing.T) {
 	w.home.keys["NEW"] = true
 	w.home.events["$lost"] = matrix.Refusal{Message: matrix.Message{Event: "$lost"}, Reason: matrix.Deleted}
 	w.gets(matrix.Batch{})
-	w.wants("the owner, after a delete", w.told(), sayBack)
+	w.pass(quiet)
+	w.wants("the bot, after a delete", w.bot())
+	w.wants("the owner, after a delete", w.told(), sayGone)
 	if len(w.state.Waiting) != 0 {
 		t.Error("a deleted message still waits")
 	}

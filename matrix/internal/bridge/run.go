@@ -20,6 +20,10 @@ const (
 	// still. So much between the two in one sync is a sleep, or a clock that was set.
 	// What the answer says can be from before that.
 	slept = 15 * time.Second
+	// Anybody can invite the bot, and the messages of the owner must not wait for the
+	// refusals. After some of them, the bridge does other work for leaveShare times
+	// as long.
+	leaveShare = 10
 )
 
 // homeserver is the part of matrix.Client that the bridge uses.
@@ -61,6 +65,7 @@ type Bridge struct {
 	syncBy  time.Time
 	fails   int
 	leaving bool
+	leaveAt time.Time // not before this time, see leaveShare
 	// tried is when a waiting message was last asked for.
 	tried map[string]time.Time
 }
@@ -169,6 +174,8 @@ func (b *Bridge) round(ctx context.Context) error {
 	start, wait, news := b.now(), pollTime, false
 	if !b.current {
 		wait = 0 // what is there already
+	} else if b.leaving {
+		wait = min(wait, max(0, b.leaveAt.Sub(start)))
 	}
 	err := b.home.Next(ctx, wait, func(batch matrix.Batch) error {
 		news = len(batch.Messages)+len(batch.Refused)+len(batch.Deleted)+len(batch.Invites) > 0 || batch.Room
@@ -193,15 +200,19 @@ func (b *Bridge) round(ctx context.Context) error {
 		b.log.Info("the homeserver answers again")
 	}
 	b.fails, b.current = 0, !woke
-	if b.leaving {
+	b.rewind(b.now())
+	if b.leaving && !b.now().Before(b.leaveAt) {
+		begin := b.now()
 		b.leaving = false
 		b.folder.leaveRooms(ctx, b.home, &b.state, func(string, ...any) {}, b.state.Leave...)
+		b.leaveAt = b.now().Add(leaveShare * max(0, b.now().Sub(begin)))
 		b.changed = true // leaveRooms only says it when it cannot save
 	}
 	if err = b.fatal(b.retry(ctx)); err != nil {
 		return err
 	}
 	b.expire(b.now())
+	b.settle(b.now())
 	if err = b.commit(); err != nil {
 		return err
 	}

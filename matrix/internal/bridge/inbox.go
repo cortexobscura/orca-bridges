@@ -35,13 +35,15 @@ const (
 const (
 	sayTextOnly = "I can read text only. Please send it as text."
 	sayOld      = "Some of your messages are more than a day old, so I did not use them. This is the last one. Please send again what you still need."
-	sayUnread   = "I could not read one or more of your messages. Please send them again. If this happens again, your client may not trust my device."
+	sayUnread   = "I could not read one or more of your messages. Please send them again. If this happens again, your client may not trust my device, or you have not verified the device that you write from."
+	sayFull     = "I got so many messages that I could not read that I cannot tell old ones from new ones any more. I may leave out what you write from now on. Please pair again, in a new chat. The homeserver, or somebody with your password, may have made them up."
 	sayLost     = "I was away for a long time, and could not read all that you wrote. Please send again what I did not mark with " + received + "."
 	sayThird    = "This room is not for the two of us alone any more: somebody else is in it or was invited, or it is not encrypted. I take no messages and give no answers until that is over. Please send your messages again then."
 	sayUnsigned = "I did not use a message from one of your devices, because you have not verified this device. Please verify it in your client, and then send the message again."
 	sayRemoved  = "I did not use a message from a device that was removed from your account before. If it is yours, log it out and in again, verify it, and then send the message again."
 	sayClosed   = "I did not use a message from a device that was in this room before the pairing, because I cannot tell its old messages from its new ones. Please write from the device that sent the word of the pairing, or pair again in a new chat."
 	sayBack     = "A message of yours was changed or deleted before the bot got it. I left it out, with what you wrote within seconds of it. Please write again what you still need."
+	sayGone     = "A message of yours was changed or deleted before the bot got it. I left it out. Please write again what you still need."
 )
 
 // take decides about all that is in one batch, and saves that in one write. The
@@ -64,6 +66,10 @@ func (b *Bridge) take(ctx context.Context, batch matrix.Batch) error {
 		if s.Quiet {
 			s.tell("", now, sayThird)
 		}
+	}
+	if batch.Unreadable > 0 {
+		// one that can be a message of the owner is in Refused too.
+		b.log.Warn("the homeserver sent events with faults. they are left out", "count", batch.Unreadable)
 	}
 	if batch.Lost {
 		b.log.Warn("a gap could not be read")
@@ -119,17 +125,25 @@ func (b *Bridge) decide(e matrix.Refusal, order int, now time.Time) {
 		}
 		return
 	}
+	if s.Full && s.mark(e.Session) == nil {
+		b.unread(e.Event, now)
+		return
+	}
 	if !s.isNew(e.Session, e.Index) {
 		b.log.Debug("event known", "event", e.Event)
 		return
 	}
 	b.changed = true
 	refused := e.Reason != "" && e.Reason != matrix.NotText
-	s.handle(e.Session, e.Index, refused)
+	b.handle(e.Session, e.Index, refused, now)
 	switch {
 	case refused:
 		b.log.Warn("message refused", "event", e.Event, "reason", e.Reason)
-		if e.Key != "" && !slices.Contains(s.Devices, e.Key) && len(s.Devices) < maxDevices {
+		switch {
+		case e.Key == "" || slices.Contains(s.Devices, e.Key):
+		case len(s.Devices) >= maxDevices:
+			b.unread(e.Event, now) // somebody can have filled the list to hide the next one
+		default:
 			s.Devices = append(s.Devices, e.Key)
 			say := sayUnsigned
 			if e.Reason == matrix.Removed {
@@ -150,10 +164,7 @@ func (b *Bridge) decide(e matrix.Refusal, order int, now time.Time) {
 	case strings.TrimSpace(e.Text) == "":
 		s.tell(e.Event, now, sayTextOnly)
 	default:
-		at, _ := slices.BinarySearchFunc(s.Queue, order, func(m message, o int) int { return cmp.Compare(m.Order, o) })
-		s.Queue = slices.Insert(s.Queue, at, message{
-			Event: e.Event, Text: strings.TrimSpace(e.Text), Sent: e.Time.UTC(), Got: now, Order: order,
-		})
+		s.enqueue(message{Event: e.Event, Text: strings.TrimSpace(e.Text), Sent: e.Time.UTC(), Got: now, Order: order})
 		s.LastMessage = now
 		s.react(e.Event, now, received)
 		b.log.Info("message taken", "event", e.Event)
@@ -168,62 +179,84 @@ func (b *Bridge) old(event string, now time.Time) {
 	b.log.Info("message ignored", "event", event, "reason", "it is more than a day old")
 }
 
-// await notes an event whose key is not there.
-func (b *Bridge) await(e matrix.Refusal, order int, now time.Time) {
+// handle is the one of the state. The owner hears at once when the record is full.
+func (b *Bridge) handle(session string, index uint, foreign bool, now time.Time) {
 	s := &b.state
-	switch {
-	case !s.isNew(e.Session, e.Index) ||
-		slices.ContainsFunc(s.Waiting, func(w waiting) bool { return w.Event == e.Event }):
-		return
-	case s.Quiet:
-		s.handle(e.Session, e.Index, true)
-	case len(s.Waiting) >= maxWaiting:
-		s.handle(e.Session, e.Index, true)
-		b.unread(e.Event, now)
-	default:
-		s.Waiting = append(s.Waiting, waiting{e.Event, e.Session, e.Index, order, now})
-		b.log.Info("a message waits for its key", "event", e.Event)
+	was := s.Full
+	if s.handle(session, index, foreign); s.Full && !was {
+		b.log.Error("too many events that could not be read: pair again")
+		s.tell("", now, sayFull)
+		s.Unread = now
 	}
 	b.changed = true
 }
 
-// unread tells the owner of a message that nobody can read.
-func (b *Bridge) unread(event string, now time.Time) {
+// await notes an event whose key is not there.
+func (b *Bridge) await(e matrix.Refusal, order int, now time.Time) {
 	s := &b.state
+	switch {
+	case slices.ContainsFunc(s.Waiting, func(w waiting) bool { return w.Event == e.Event }):
+	case s.Full && s.mark(e.Session) == nil:
+		b.unread(e.Event, now)
+	case !s.isNew(e.Session, e.Index):
+	case s.Quiet:
+		b.handle(e.Session, e.Index, true, now)
+	case len(s.Waiting) >= maxWaiting:
+		b.handle(e.Session, e.Index, true, now)
+		b.unread(e.Event, now)
+	default:
+		s.Waiting = append(s.Waiting, waiting{e.Event, e.Session, e.Index, order, e.Time.UTC(), now})
+		b.changed = true
+		b.log.Info("a message waits for its key", "event", e.Event)
+	}
+}
+
+// unread tells the owner of a message that nobody can read, or later, when the
+// owner has just heard of another one.
+func (b *Bridge) unread(event string, now time.Time) {
 	b.log.Warn("a message could not be read", "event", event)
-	if since := now.Sub(s.Unread); since >= 0 && since < unreadEach {
+	b.state.Owed, b.changed = &event, true
+	b.settle(now)
+}
+
+// settle tells the owner what is owed since the last word about such messages.
+func (b *Bridge) settle(now time.Time) {
+	s := &b.state
+	if s.Owed == nil || now.Sub(s.Unread) < unreadEach {
 		return
 	}
-	s.Unread, b.changed = now, true
-	s.tell(event, now, sayUnread)
+	say := sayUnread
+	if s.Full {
+		say = sayFull
+	}
+	s.tell(*s.Owed, now, say)
+	s.Unread, s.Owed, b.changed = now, nil, true
 }
 
 // takeBack notes that the owner changed or deleted an event. One that the bot has
 // already stays as it is, and the new text is never used.
 func (b *Bridge) takeBack(event string, now time.Time) {
 	s := &b.state
+	if i := slices.IndexFunc(s.Waiting, func(w waiting) bool { return w.Event == event }); i >= 0 {
+		b.log.Info("a message was changed or deleted while it waited for its key", "event", event)
+		// it takes its place in the queue with no text, so that what belongs to it goes
+		// with it. see dropBack.
+		w := s.Waiting[i]
+		b.endWait(w, now)
+		s.enqueue(message{Event: event, Sent: w.Sent, Got: now, Order: w.Order, Back: true})
+	}
 	for i := range s.Queue {
 		if s.Queue[i].Event == event && !s.Queue[i].Back {
 			s.Queue[i].Back, b.changed = true, true
 		}
 	}
-	if s.forget(event) {
-		b.log.Info("a message was changed or deleted while it waited for its key", "event", event)
-		s.tell("", now, sayBack)
-		b.changed = true
-	}
 }
 
-// forget ends the wait for a key. The event is handled.
-func (s *state) forget(event string) bool {
-	i := slices.IndexFunc(s.Waiting, func(w waiting) bool { return w.Event == event })
-	if i < 0 {
-		return false
-	}
-	w := s.Waiting[i]
-	s.handle(w.Session, w.Index, true)
-	s.Waiting = slices.Delete(s.Waiting, i, i+1)
-	return true
+// endWait ends the wait for a key for good. The event is handled.
+func (b *Bridge) endWait(w waiting, now time.Time) {
+	s := &b.state
+	b.handle(w.Session, w.Index, true, now)
+	s.Waiting = slices.DeleteFunc(s.Waiting, func(o waiting) bool { return o.Event == w.Event })
 }
 
 // retry looks at the messages that wait for a key, when the key is there now. The
@@ -274,8 +307,7 @@ func (b *Bridge) retry(ctx context.Context) error {
 
 func (b *Bridge) giveUp(w waiting, now time.Time) {
 	s := &b.state
-	s.forget(w.Event)
-	b.changed = true
+	b.endWait(w, now)
 	if i := slices.IndexFunc(s.Queue, func(m message) bool { return m.Order > w.Order }); i >= 0 {
 		s.Queue[i].Missing = true
 	}
@@ -294,4 +326,33 @@ func (b *Bridge) expire(now time.Time) {
 		b.changed = true
 		return true
 	})
+}
+
+// rewind repairs the times of the state after the clock was set back. Without it,
+// all that waits would wait until the clock is there again.
+func (b *Bridge) rewind(now time.Time) {
+	s := &b.state
+	back := func(t *time.Time) {
+		if t.After(now) {
+			*t, b.changed = now, true
+		}
+	}
+	back(&s.Unread)
+	for i := range s.Queue {
+		back(&s.Queue[i].Got)
+	}
+	for i := range s.Waiting {
+		back(&s.Waiting[i].Got)
+	}
+	for event, at := range b.tried {
+		if at.After(now) {
+			b.tried[event] = now
+		}
+	}
+	if b.syncBy.Sub(now) > upTime {
+		b.syncBy = now.Add(upTime)
+	}
+	if b.leaveAt.Sub(now) > leaveShare*leaveTime {
+		b.leaveAt = now
+	}
 }

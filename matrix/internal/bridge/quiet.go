@@ -24,6 +24,7 @@ func (b *Bridge) upToDate(now time.Time) bool { return b.current || !now.Before(
 // Nothing calls it yet: the way to Orca is not there.
 func (b *Bridge) next(now time.Time) ([]message, error) {
 	s := &b.state
+	b.rewind(now)
 	if len(s.Queue) == 0 || s.Quiet || !b.upToDate(now) {
 		return nil, nil
 	}
@@ -62,7 +63,7 @@ func (b *Bridge) next(now time.Time) ([]message, error) {
 func (b *Bridge) dropBack(now time.Time) {
 	s := &b.state
 	var left []message
-	reply, dropped := "", 0
+	reply, dropped, others := "", 0, 0
 	for queue := s.Queue; len(queue) > 0; {
 		n := 1
 		for n < len(queue) && queue[n].Sent.Sub(queue[n-1].Sent).Abs() <= quiet {
@@ -79,6 +80,7 @@ func (b *Bridge) dropBack(now time.Time) {
 			s.unreact(m.Event)
 			if !m.Back {
 				reply = m.Event
+				others++
 			}
 		}
 	}
@@ -87,5 +89,9 @@ func (b *Bridge) dropBack(now time.Time) {
 	}
 	b.log.Info("messages were changed or deleted before the bot got them", "dropped", dropped, "left", len(left))
 	s.Queue, b.changed = left, true
-	s.tell(reply, now, sayBack)
+	say := sayGone
+	if others > 0 {
+		say = sayBack
+	}
+	s.tell(reply, now, say)
 }
