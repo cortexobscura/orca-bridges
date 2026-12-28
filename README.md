@@ -10,6 +10,8 @@ bridges between chat networks and an [orca](https://github.com/stablyai/orca) bo
 | [imessage/](imessage/README.md) | imessage: one person, through messages on a mac | started: a probe for the test by hand, no bridge yet |
 | | xmpp | planned |
 
+[peer/](peer/README.md) is another kind of bridge: the bots of two people do small jobs for each other, in one encrypted group. **it is not ready for use.** the core of it is there, with no network and no pairing yet.
+
 each bridge is a program of its own, with its own setup guide, configuration and service. a bridge does not need the other one.
 
 the repository is one go module. only the matrix part has dependencies, everything else uses the standard library alone. [core/](core) has the code that the bridges share: the orca client, the work with launchd and systemd, the log file of a service, the state file and its lock, the filter for secrets, the strict reader of json files, the look at the mailbox terminal and the chat of the bot, the record of the questions that were sent, and the forms of the texts to and from the bot.

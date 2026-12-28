@@ -91,7 +91,7 @@ One bot ordered, the other did the work and sent the answer over the relay. No r
 
 ## what the real bridge must do better
 
-A review of the probe found these. They are not fixed here.
+A review of the probe found these. They are not fixed here. [peer/](../../peer/README.md) has the core of the real bridge, and an answer to each of them.
 
 - **A message of the bot that is gone blocks it for good.** Core answers with an error for a message that was deleted, for example by a timer of the chat. Each new start of the bot fails at the same place, and nothing after it goes out. Take such a message as gone, or allow no timer.
 - **The caps count orders and not runs.** An order whose run is killed each time runs the model without a limit. Count the tries of each job, and give up after a few.
