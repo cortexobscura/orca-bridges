@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -171,5 +172,97 @@ func TestYes(t *testing.T) {
 	hear("a yes for all changes", 2)
 	if b.st.Stopped != "" {
 		t.Error("it is still stopped")
+	}
+}
+
+// TestPast: a guest who was there between two looks stops the engine with no note and
+// with the four there again. A yes remembers this guest, and nobody else.
+func TestPast(t *testing.T) {
+	g, a, b := pair(t, goodList)
+	stops := func(want int, what string) {
+		t.Helper()
+		rounds(g, 2, b)
+		b.again()
+		rounds(g, 1, b)
+		if b.count("stopped") != want {
+			t.Fatalf("%s: %q", what, b.events)
+		}
+	}
+	stops(0, "nobody was there")
+	a.order(job.ReleaseNotes, goodRepo)
+	rounds(g, 1, a)
+	g.past = []string{keyGuest}
+	stops(1, "a guest was there")
+	if b.reads != 0 {
+		t.Fatal("a job ran")
+	}
+	b.yes(b.st.Stop)
+	stops(1, "after the yes")
+	if b.reads != 1 || b.st.Stopped != "" {
+		t.Fatalf("it does not go on: %q", b.events)
+	}
+	g.past = []string{keyGuest, "HHHH"}
+	stops(2, "another guest")
+	old := b.st.Stop
+	g.past = []string{keyGuest, "HHHH", "IIII"}
+	stops(3, "one more during the stop")
+	if Yes(b.dir, old) == nil {
+		t.Error("the yes for the stop before counts")
+	}
+	b.yes(b.st.Stop)
+	stops(3, "after the second yes")
+	g.past = nil // the list forgets after some time
+	stops(3, "a shorter list")
+	g.past = []string{keyGuest}
+	stops(4, "the first guest again")
+}
+
+// TestPastDuringJob: the same during a job holds back its answer.
+func TestPastDuringJob(t *testing.T) {
+	g, a, b := pair(t, goodList)
+	a.order(job.CheckPR, goodPull)
+	rounds(g, 1, a)
+	b.during = func() { g.past = []string{keyGuest} }
+	rounds(g, 2, b)
+	if b.runs != 1 || b.count("stopped") != 1 || len(g.inbox(keyP, keyB)) != 0 {
+		t.Errorf("%q", b.events)
+	}
+}
+
+// TestBegin: after a new yes in a pairing, nothing from before runs or goes out, and the
+// ledger is still there.
+func TestBegin(t *testing.T) {
+	g, a, b := pair(t, goodList)
+	first := b.from(nil)
+	g.post(keyA, Message{Text: first})
+	rounds(g, 3, b)
+	g.post(keyA, Message{Text: b.from(func(m *message.Message) { m.Job, m.Input = job.CheckPR, []byte(goodPull) })})
+	rounds(g, 1)
+	b.die = func(point string) bool { return point == "running" }
+	rounds(g, 1, b) // a job waits
+	b.die = nil
+	b.order(job.ReleaseNotes, goodRepo)
+	b.takeOrders() // a message waits, and one more order is only a file
+	b.order(job.ReleaseNotes, goodRepo)
+	g.change()
+	late := b.net.add(Message{Key: keyA, Text: b.from(nil), Ready: true})
+	if err := Begin(b.dir, late, []string{keyGuest}); !errors.Is(err, ErrRunning) {
+		t.Fatalf("while it runs: %v", err)
+	}
+	b.Close()
+	jobs, messages, open, err := Counts(b.dir)
+	if err != nil || jobs != 1 || messages != 1 || open != 2 {
+		t.Fatalf("%d jobs, %d messages, %d open, %v", jobs, messages, open, err)
+	}
+	if err := Begin(b.dir, late, []string{keyGuest}); err != nil {
+		t.Fatal(err)
+	}
+	b.open(b.dir)
+	g.past = []string{keyGuest}
+	sent := len(g.inbox(keyP, keyB))
+	g.post(keyA, Message{Text: first})
+	rounds(g, 4, b, a)
+	if b.reads != 1 || b.runs != 0 || b.st.Stopped != "" || len(g.inbox(keyP, keyB)) != sent || b.count("repeated") != 1 {
+		t.Errorf("%d reads, %d runs, %q", b.reads, b.runs, b.events)
 	}
 }

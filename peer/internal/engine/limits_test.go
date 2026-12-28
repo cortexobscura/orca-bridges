@@ -194,7 +194,7 @@ func TestNoModel(t *testing.T) {
 			}
 		}
 		b.Close()
-		b.Engine = must[*Engine](t)(Open(b.dir, b.net, b.keys, 0, b.log))
+		b.Engine = must[*Engine](t)(Open(b.dir, b.net, b.keys, b.log))
 		if b.jobs.Model != nil {
 			t.Errorf("there is a model with %q", text)
 		}
@@ -461,7 +461,7 @@ func TestOpen(t *testing.T) {
 	g := newGroup()
 	a := newSide(t, g, keyA, keyB, goodList)
 	open := func(dir string, keys Keys) error {
-		e, err := Open(dir, a.net, keys, 0, a.log)
+		e, err := Open(dir, a.net, keys, a.log)
 		if err == nil {
 			e.Close()
 		}
@@ -506,8 +506,10 @@ func TestBeforePairing(t *testing.T) {
 	b := newSide(t, g, keyB, keyA, goodList)
 	id := b.net.add(Message{Key: keyA, Text: b.from(nil), Ready: true})
 	b.Close()
-	b.Engine = must[*Engine](t)(Open(b.dir, b.net, b.keys, id, b.log))
-	b.jobs = job.Jobs{Web: b, Model: b}
+	if err := Begin(b.dir, id, nil); err != nil {
+		t.Fatal(err)
+	}
+	b.open(b.dir)
 	rounds(g, 2, b)
 	if b.count("accepted") != 0 {
 		t.Error("an order from before the pairing was accepted")

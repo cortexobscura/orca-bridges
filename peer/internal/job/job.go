@@ -84,8 +84,11 @@ func read(name string, input json.RawMessage) (order, error) {
 // network.
 func (j Jobs) Prepare(list List, name string, input json.RawMessage) (Work, error) {
 	allowed, on := list[name]
-	if !on || name == CheckPR && j.Model == nil {
+	if !on {
 		return nil, message.Refusal{Status: message.NotOnList, Text: "this job is not on the list"}
+	}
+	if name == CheckPR && j.Model == nil {
+		return nil, message.Refusal{Status: message.NotOnList, Text: "this job is off here, because it has no model"}
 	}
 	o, err := read(name, input)
 	if err != nil {

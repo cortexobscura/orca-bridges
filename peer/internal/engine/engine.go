@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -78,8 +79,8 @@ type Engine struct {
 }
 
 // Open takes the folder of the bridge, and ends a model run that a killed one left
-// behind. from is the last message before the pairing was complete.
-func Open(dir string, t Transport, keys Keys, from uint64, log *slog.Logger) (*Engine, error) {
+// behind. Begin comes before it, one time for each pairing.
+func Open(dir string, t Transport, keys Keys, log *slog.Logger) (*Engine, error) {
 	info, err := os.Stat(dir)
 	if err != nil {
 		return nil, err
@@ -90,18 +91,11 @@ func Open(dir string, t Transport, keys Keys, from uint64, log *slog.Logger) (*E
 	if four := keys.all(); four[0] == "" || len(slices.Compact(four)) != 4 {
 		return nil, errors.New("the pairing does not have four different keys")
 	}
-	lock, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- own folder
+	unlock, err := Lock(filepath.Join(dir, "lock"))
 	if err != nil {
 		return nil, err
 	}
-	if err = statefile.Lock(lock, statefile.IsHeld); err != nil {
-		_ = lock.Close()
-		if statefile.IsHeld(err) {
-			err = errors.New("another orca-peer works in this folder now")
-		}
-		return nil, err
-	}
-	e := &Engine{dir: dir, transport: t, keys: keys, log: log, unlock: func() { statefile.Release(lock) },
+	e := &Engine{dir: dir, transport: t, keys: keys, log: log, unlock: unlock,
 		now: time.Now, pause: pause, point: func(string) {}, sync: (*os.File).Sync, given: map[uint64]time.Time{}}
 	if err = model.EndOld(dir); err == nil {
 		e.st, err = readState(dir)
@@ -110,13 +104,35 @@ func Open(dir string, t Transport, keys Keys, from uint64, log *slog.Logger) (*E
 		e.Close()
 		return nil, err
 	}
-	e.st.From = max(e.st.From, from)
 	e.jobs.Web = job.DirectWeb()
 	if e.jobs.Model, err = model.Load(dir, log); err != nil {
 		log.Error("there is no model, so check-pr is off", "error", err)
 	}
 	return e, nil
 }
+
+// UseWeb puts something else in the place of the web, for a test.
+func (e *Engine) UseWeb(w http.RoundTripper) { e.jobs.Web = w }
+
+// Lock takes a lock file. It is free again after the returned function, or when the
+// process ends.
+func Lock(path string) (unlock func(), err error) {
+	lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- own folder
+	if err != nil {
+		return nil, err
+	}
+	if err = statefile.Lock(lock, statefile.IsHeld); err != nil {
+		_ = lock.Close()
+		if statefile.IsHeld(err) {
+			err = ErrRunning
+		}
+		return nil, err
+	}
+	return func() { statefile.Release(lock) }, nil
+}
+
+// ErrRunning is the error of Lock when another one has it.
+var ErrRunning = errors.New("another orca-peer works in this folder now")
 
 // Close gives the folder back.
 func (e *Engine) Close() { e.unlock() }
@@ -199,10 +215,14 @@ type arrival struct {
 	Message
 }
 
-const whyChanged = "something in the group was changed"
+const (
+	whyChanged = "something in the group was changed"
+	whyPast    = "somebody was in the group for some time"
+)
 
 // look returns the messages that were not handled, and why the engine must stop, or "".
-// A note about a change counts also when a second change took the first one back.
+// A note about a change counts also when a second change took the first one back, and so
+// does somebody who was in the group since the last look and left no note.
 func (e *Engine) look(ctx context.Context) (arrived []arrival, change string, err error) {
 	ids, err := e.transport.Messages(ctx, e.st.From)
 	if err != nil {
@@ -232,6 +252,18 @@ func (e *Engine) look(ctx context.Context) (arrived []arrival, change string, er
 			arrived = append(arrived, arrival{id, m})
 		}
 	}
+	past, err := e.transport.Past(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, key := range past {
+		if change == "" && !slices.Contains(e.st.Past, key) {
+			change = whyPast
+		}
+	}
+	// Like a note, it counts one time. A later yes is for all who are in the list. Who is
+	// not in it any more counts again.
+	e.st.Past = past
 	return arrived, change, nil
 }
 

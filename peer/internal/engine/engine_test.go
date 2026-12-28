@@ -117,7 +117,7 @@ func (s *side) setList(dir, list string) {
 
 func (s *side) open(dir string) {
 	s.t.Helper()
-	s.Engine = must[*Engine](s.t)(Open(dir, s.net, s.keys, 0, slog.New(s)))
+	s.Engine = must[*Engine](s.t)(Open(dir, s.net, s.keys, slog.New(s)))
 	s.now = func() time.Time { return s.clock }
 	s.pause = func(context.Context) error { return nil }
 	s.sync = func(*os.File) error {

@@ -10,10 +10,13 @@ import (
 // relies on all of this:
 //
 //   - It only has messages that are encrypted and signed.
-//   - Each change of the group leaves a note, also one that is taken back at once. The
-//     engine does not see a change with no note that is taken back between two looks.
 //   - When Members or Messages returns, it has all changes that Send would obey: Send
-//     never writes for a member that a call before it could not show.
+//     never writes for a member that a call before it could not show. So the look at
+//     Members right before each send and each job is what protects the group.
+//   - A change of the group mostly leaves a note, but not always: who made it can delete
+//     the note for everyone, and a note can be lost. Notes and Past are only more signs.
+//     A guest who comes and goes between two looks, with no note and not for the first
+//     time in 60 days, is not seen.
 //   - A new message has a higher id than all before it. With a lower one, it can be lost
 //     with no stop, also when it is a note.
 //   - An error that is not ErrGone or ErrUnreadable means that the connection is broken.
@@ -22,6 +25,9 @@ type Transport interface {
 	// Members returns the key of each member of now, also the own one. A member with
 	// no known key has "".
 	Members(ctx context.Context) ([]string, error)
+	// Past returns the keys of those who were members some time ago, and are not now. It
+	// can forget the old ones, and says nothing about how often somebody was there.
+	Past(ctx context.Context) ([]string, error)
 	// Messages returns the ids over after of all messages in the group, also the own
 	// ones and the notes about changes.
 	Messages(ctx context.Context, after uint64) ([]uint64, error)

@@ -31,6 +31,9 @@ type state struct {
 	Stopped string `json:"stopped,omitempty"` // why. only a yes makes it empty again
 	Stop    string `json:"stop,omitempty"`    // the id of this stop, which the yes must name
 
+	// Past are the former members of the last look. A new one is a stop.
+	Past []string `json:"past,omitempty"`
+
 	// All messages up to From are handled, and those in Handled.
 	From    uint64   `json:"from"`
 	Handled []uint64 `json:"handled,omitempty"`
@@ -162,6 +165,47 @@ func Yes(dir, stop string) error {
 		return errors.New("this is not the stop of now")
 	}
 	return save(filepath.Join(dir, yesFile), stop, (*os.File).Sync)
+}
+
+// Begin makes the folder ready for a pairing that the owner has just confirmed. from is
+// the last message before it, and past are the former members of now. What waits from
+// before goes away: orders, jobs, answers and a stop. The ledger and the caps stay, so
+// that nothing runs a second time.
+func Begin(dir string, from uint64, past []string) error {
+	unlock, err := Lock(filepath.Join(dir, "lock"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	s, err := readState(dir)
+	if err != nil {
+		return err
+	}
+	files, err := filepath.Glob(filepath.Join(dir, orders, "*.json"))
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		if err := os.Remove(file); err != nil {
+			return err
+		}
+	}
+	s.From, s.Handled, s.Past = from, nil, past
+	s.Jobs, s.Outbox, s.Stopped, s.Stop = nil, nil, "", ""
+	return save(filepath.Join(dir, stateFile), s, (*os.File).Sync)
+}
+
+// Counts says how many jobs of the peer wait, how many messages wait to go out, and how
+// many own orders have no answer.
+func Counts(dir string) (jobs, messages, open int, err error) {
+	s, err := readState(dir)
+	for _, o := range s.Orders {
+		if o.Status == "" {
+			open++
+		}
+	}
+	placed, _ := filepath.Glob(filepath.Join(dir, orders, "*.json"))
+	return len(s.Jobs), len(s.Outbox), open + len(placed), err
 }
 
 // answerFile is what the owner reads. The text is from the peer.

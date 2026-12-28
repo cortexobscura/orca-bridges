@@ -33,6 +33,7 @@ type group struct {
 	views   map[string]*view
 	tick    int
 	passed  []string // the texts that the relay did not lose
+	past    []string // who was a member
 }
 
 // view is the transport of one member.
@@ -44,6 +45,7 @@ type view struct {
 	coming   []coming
 	gone     map[string]bool // the texts that were deleted
 	bad      uint64          // a message that cannot be loaded
+	down     bool            // the connection ended
 }
 
 type coming struct {
@@ -111,7 +113,17 @@ func (g *group) change() {
 	}
 }
 
-func (v *view) Members(context.Context) ([]string, error) { return slices.Clone(v.members), nil }
+// ended is the error of each call after the end of the connection.
+func (v *view) ended() error {
+	if v.down {
+		return errBroken
+	}
+	return nil
+}
+
+func (v *view) Members(context.Context) ([]string, error) { return slices.Clone(v.members), v.ended() }
+
+func (v *view) Past(context.Context) ([]string, error) { return slices.Clone(v.past), v.ended() }
 
 func (v *view) Messages(_ context.Context, after uint64) ([]uint64, error) {
 	var ids []uint64
@@ -120,11 +132,14 @@ func (v *view) Messages(_ context.Context, after uint64) ([]uint64, error) {
 			ids = append(ids, id)
 		}
 	}
-	return ids, nil // in any order
+	return ids, v.ended() // in any order
 }
 
 func (v *view) Message(_ context.Context, id uint64) (Message, error) {
 	m, there := v.messages[id]
+	if v.down {
+		return m, errBroken
+	}
 	if !there {
 		return m, ErrGone
 	}
@@ -137,8 +152,8 @@ func (v *view) Message(_ context.Context, id uint64) (Message, error) {
 var errBroken = errors.New("the connection to the transport ended")
 
 func (v *view) Send(_ context.Context, text string) (uint64, error) {
-	broken := v.happens(v.faults.broken)
-	if broken && v.happens(0.5) {
+	broken := v.happens(v.faults.broken) || v.down
+	if v.down || broken && v.happens(0.5) {
 		return 0, errBroken
 	}
 	id := v.add(Message{Key: v.key, Text: text, Ready: true})
@@ -172,7 +187,7 @@ func (v *view) deliver(id uint64) {
 }
 
 func (v *view) Resend(_ context.Context, id uint64) error {
-	if _, there := v.messages[id]; !there {
+	if _, there := v.messages[id]; !there || v.down {
 		return errBroken
 	}
 	v.deliver(id)
