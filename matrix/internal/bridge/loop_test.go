@@ -934,3 +934,21 @@ func TestSleepBeforeTheLastLook(t *testing.T) {
 	w.works(time.Minute)
 	w.wants("the owner", w.heard(), "answer")
 }
+
+// The clock is set back after the last look at all mail. That look is from the
+// future now, and still not from after the end of the question.
+func TestClockSetBackBeforeTheLastLook(t *testing.T) {
+	t.Parallel()
+	w := newSim(t)
+	_, q := w.asks("one")
+	w.works(2 * oldWait)
+	w.clock = w.clock.Add(-time.Hour)
+	for _, h := range w.held {
+		h.until = h.until.Add(-time.Hour)
+	}
+	w.works(5 * time.Minute)
+	w.answer(q, "answer")
+	w.mail[0].read = true
+	w.works(answerWait)
+	w.wants("the owner", w.heard(), "answer")
+}
