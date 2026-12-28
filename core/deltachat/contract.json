@@ -6,6 +6,7 @@
     "add_transport_from_qr": {"params": ["accountId uint32", "qr string"], "result": "null"},
     "create_chat_by_contact_id": {"params": ["accountId uint32", "contactId uint32"], "result": "uint32"},
     "create_group_chat": {"params": ["accountId uint32", "name string", "protect boolean"], "result": "uint32"},
+    "delete_messages": {"params": ["accountId uint32", "messageIds []uint32"], "result": "null"},
     "get_all_account_ids": {"params": [], "result": "[]uint32"},
     "get_chat_contacts": {"params": ["accountId uint32", "chatId uint32"], "result": "[]uint32"},
     "get_chat_securejoin_qr_code": {"params": ["accountId uint32", "chatId uint32?"], "result": "string"},
@@ -16,6 +17,7 @@
     "get_config": {"params": ["accountId uint32", "key string"], "result": "string?"},
     "get_message_ids": {"params": ["accountId uint32", "chatId uint32", "infoOnly boolean", "addDaymarker boolean"], "result": "[]uint32"},
     "get_next_event_batch": {"params": [], "result": "[]Event"},
+    "get_past_chat_contacts": {"params": ["accountId uint32", "chatId uint32"], "result": "[]uint32"},
     "is_configured": {"params": ["accountId uint32"], "result": "boolean"},
     "marknoticed_chat": {"params": ["accountId uint32", "chatId uint32"], "result": "null"},
     "maybe_network": {"params": [], "result": "null"},
@@ -35,11 +37,13 @@
       "chatId": "uint32",
       "downloadState": "DownloadState",
       "fromId": "uint32",
+      "infoContactId": "uint32?",
       "isEdited": "boolean",
       "isForwarded": "boolean",
       "isInfo": "boolean",
       "quote": "MessageQuote?",
       "state": "uint32",
+      "systemMessageType": "SystemMessageType",
       "text": "string",
       "timestamp": "int64",
       "viewType": "Viewtype"
@@ -51,6 +55,7 @@
     "MessageData": {"quotedMessageId": "uint32?", "text": "string?"}
   },
   "events": {
+    "ChatModified": {"chatId": "uint32"},
     "ImapInboxIdle": {},
     "IncomingMsg": {"chatId": "uint32", "msgId": "uint32"},
     "IncomingReaction": {"chatId": "uint32", "contactId": "uint32", "msgId": "uint32", "reaction": "string"},
@@ -58,6 +63,7 @@
   },
   "enums": {
     "DownloadState": ["Done"],
+    "SystemMessageType": ["MemberAddedToGroup"],
     "Viewtype": ["Call"]
   }
 }

@@ -3,6 +3,7 @@ package deltachat
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -20,7 +21,13 @@ const (
 	DownloadDone = "Done"
 
 	ViewCall = "Call" // the view type of a call. Its text is one of core
+
+	MemberAdded = "MemberAddedToGroup" // the kind of a note about a new member
 )
+
+// ErrAnswer says that core works, and that its answer to this one call does not have
+// what the client needs.
+var ErrAnswer = errors.New("the answer of core cannot be used")
 
 // Message has only the fields that the bridge uses.
 type Message struct {
@@ -35,6 +42,10 @@ type Message struct {
 	Timestamp     int64  `json:"timestamp"`
 	State         uint32 `json:"state"`
 	Quote         *Quote `json:"quote"`
+	// Kind says what an info message is about, and About names the contact of it, or
+	// is 0. For a new member, FromID added About.
+	Kind  string `json:"systemMessageType"`
+	About uint32 `json:"infoContactId"`
 }
 
 // Quote is the message that a reply answers.
@@ -65,6 +76,9 @@ const (
 	// connection core starts at the end of the inbox. So a new account must not
 	// show an invite link before it, or the handshake can stop for good.
 	ImapInboxIdle = "ImapInboxIdle"
+	// ChatModified comes for a change of the members, the name and more, also when its
+	// note was deleted. It is lost when nobody listens.
+	ChatModified = "ChatModified"
 )
 
 var eventFields = map[string][]string{
@@ -72,6 +86,7 @@ var eventFields = map[string][]string{
 	IncomingReaction: {"chatId", "msgId", "contactId", "reaction"},
 	ReactionsChanged: {"chatId", "msgId", "contactId"},
 	ImapInboxIdle:    {},
+	ChatModified:     {"chatId"},
 }
 
 // decode reads a value of core. A required field that is missing or null is an
@@ -184,7 +199,7 @@ func (c *Client) Message(ctx context.Context, account, id uint32) (Message, erro
 	}
 	var m Message
 	err = decode(raw, &m, "chatId", "fromId", "text", "viewType", "isInfo",
-		"isForwarded", "isEdited", "downloadState", "timestamp", "state")
+		"isForwarded", "isEdited", "downloadState", "timestamp", "state", "systemMessageType")
 	if err == nil && m.Quote != nil {
 		var q struct{ Quote json.RawMessage }
 		if err = json.Unmarshal(raw, &q); err == nil {
@@ -192,7 +207,7 @@ func (c *Client) Message(ctx context.Context, account, id uint32) (Message, erro
 		}
 	}
 	if err != nil {
-		return Message{}, fmt.Errorf("%s: %w", method, err)
+		return Message{}, fmt.Errorf("%s: %w: %w", method, ErrAnswer, err)
 	}
 	return m, nil
 }
@@ -242,6 +257,12 @@ func (c *Client) Resend(ctx context.Context, account uint32, ids ...uint32) erro
 	return c.do(ctx, "resend_messages", account, ids)
 }
 
+// Delete removes messages here, and what still waits to go out of them. The others
+// keep what they have.
+func (c *Client) Delete(ctx context.Context, account uint32, ids ...uint32) error {
+	return c.do(ctx, "delete_messages", account, ids)
+}
+
 // React sets the reaction of the account on a message.
 func (c *Client) React(ctx context.Context, account, id uint32, emoji string) error {
 	return c.do(ctx, "send_reaction", account, id, []string{emoji})
@@ -267,6 +288,12 @@ func (c *Client) CreateGroup(ctx context.Context, account uint32, name string) (
 // is in the group.
 func (c *Client) Members(ctx context.Context, account, chat uint32) ([]uint32, error) {
 	return get[[]uint32](ctx, c, "get_chat_contacts", account, chat)
+}
+
+// PastMembers lists the contacts that were removed from a group in the last 60 days,
+// also when the notes about it are gone. It does not say how often.
+func (c *Client) PastMembers(ctx context.Context, account, chat uint32) ([]uint32, error) {
+	return get[[]uint32](ctx, c, "get_past_chat_contacts", account, chat)
 }
 
 // AddMember adds a contact to a group. Each member can do that.
@@ -307,6 +334,23 @@ func (c *Client) InviteLink(ctx context.Context, account uint32) (string, error)
 // link: the same call on a link that was withdrawn before opens it again.
 func (c *Client) WithdrawInvites(ctx context.Context, account uint32) error {
 	link, err := c.InviteLink(ctx, account)
+	return c.withdraw(ctx, account, link, err)
+}
+
+// GroupLink makes a link that adds anyone who has it to the group, until
+// WithdrawGroup. It is a secret.
+func (c *Client) GroupLink(ctx context.Context, account, chat uint32) (string, error) {
+	return get[string](ctx, c, "get_chat_securejoin_qr_code", account, chat)
+}
+
+// WithdrawGroup removes all links of a group. It withdraws a new link too, one time, so
+// after a crash it can run again.
+func (c *Client) WithdrawGroup(ctx context.Context, account, chat uint32) error {
+	link, err := c.GroupLink(ctx, account, chat)
+	return c.withdraw(ctx, account, link, err)
+}
+
+func (c *Client) withdraw(ctx context.Context, account uint32, link string, err error) error {
 	if err != nil {
 		return err
 	}
@@ -341,8 +385,7 @@ func Hide(err error, secrets ...string) error {
 	return hidden{err, text}
 }
 
-// Join opens an invite link and returns the chat. Only test accounts that play
-// the owner use it.
+// Join opens an invite link and returns the chat, before the other side has answered.
 func (c *Client) Join(ctx context.Context, account uint32, link string) (uint32, error) {
 	return get[uint32](ctx, c, "secure_join", account, link)
 }
@@ -357,7 +400,7 @@ func (c *Client) Fingerprints(ctx context.Context, account, contact uint32) ([2]
 	}
 	prints, err := parseFingerprints(text)
 	if err != nil {
-		return [2]string{}, fmt.Errorf("%s: %w", method, err)
+		return [2]string{}, fmt.Errorf("%s: %w: %w", method, ErrAnswer, err)
 	}
 	return prints, nil
 }

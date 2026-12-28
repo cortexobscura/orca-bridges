@@ -287,16 +287,20 @@ var calls = map[string]func(context.Context, *Client) error{
 	"Notice":          func(x context.Context, c *Client) error { return c.Notice(x, 1, 2) },
 	"Send":            func(x context.Context, c *Client) error { _, err := c.Send(x, 1, 2, "x", 3); return err },
 	"Resend":          func(x context.Context, c *Client) error { return c.Resend(x, 1, 2) },
+	"Delete":          func(x context.Context, c *Client) error { return c.Delete(x, 1, 2) },
 	"React":           func(x context.Context, c *Client) error { return c.React(x, 1, 2, "x") },
 	"Chat":            func(x context.Context, c *Client) error { _, err := c.Chat(x, 1, 2); return err },
 	"Accept":          func(x context.Context, c *Client) error { return c.Accept(x, 1, 2) },
 	"CreateGroup":     func(x context.Context, c *Client) error { _, err := c.CreateGroup(x, 1, "x"); return err },
 	"Members":         func(x context.Context, c *Client) error { _, err := c.Members(x, 1, 2); return err },
+	"PastMembers":     func(x context.Context, c *Client) error { _, err := c.PastMembers(x, 1, 2); return err },
 	"AddMember":       func(x context.Context, c *Client) error { return c.AddMember(x, 1, 2, 3) },
 	"RemoveMember":    func(x context.Context, c *Client) error { return c.RemoveMember(x, 1, 2, 3) },
 	"IsBot":           func(x context.Context, c *Client) error { _, err := c.IsBot(x, 1, 2); return err },
 	"InviteLink":      func(x context.Context, c *Client) error { _, err := c.InviteLink(x, 1); return err },
 	"WithdrawInvites": func(x context.Context, c *Client) error { return c.WithdrawInvites(x, 1) },
+	"GroupLink":       func(x context.Context, c *Client) error { _, err := c.GroupLink(x, 1, 2); return err },
+	"WithdrawGroup":   func(x context.Context, c *Client) error { return c.WithdrawGroup(x, 1, 2) },
 	"Join":            func(x context.Context, c *Client) error { _, err := c.Join(x, 1, "x"); return err },
 	"Fingerprints":    func(x context.Context, c *Client) error { _, err := c.Fingerprints(x, 1, 2); return err },
 	"Events": func(x context.Context, c *Client) error {
@@ -400,7 +404,8 @@ func TestContractFitsClient(t *testing.T) {
 	if got := goFields(Event{}); len(eventFields) != len(want.Events) || !maps.Equal(got, inEvents) {
 		t.Errorf("the client has the event fields %v, the contract has %v", got, inEvents)
 	}
-	if !slices.Equal(want.Enums["DownloadState"], []string{DownloadDone}) || !slices.Equal(want.Enums["Viewtype"], []string{ViewCall}) || len(want.Enums) != 2 {
+	if !slices.Equal(want.Enums["DownloadState"], []string{DownloadDone}) || !slices.Equal(want.Enums["Viewtype"], []string{ViewCall}) ||
+		!slices.Equal(want.Enums["SystemMessageType"], []string{MemberAdded}) || len(want.Enums) != 3 {
 		t.Errorf("the contract has the enum values %v", want.Enums)
 	}
 
@@ -430,7 +435,7 @@ func goFields(v any) map[string]string {
 // goTypes turns types of the contract into the kinds that Go has for them.
 func goTypes(fields map[string]string) map[string]string {
 	kinds := map[string]string{"uint32": "uint32", "int64": "int64", "int64?": "int64", "string": "string", "boolean": "bool",
-		"MessageQuote?": "ptr", "DownloadState": "string", "Viewtype": "string"}
+		"MessageQuote?": "ptr", "uint32?": "uint32", "SystemMessageType": "string", "DownloadState": "string", "Viewtype": "string"}
 	out := map[string]string{}
 	for name, t := range fields {
 		out[name] = kinds[t]

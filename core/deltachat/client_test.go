@@ -29,7 +29,7 @@ func TestMain(m *testing.M) {
 }
 
 const goodMessage = `{"id":7,"chatId":10,"fromId":11,"text":"hi","viewType":"Text","isInfo":false,` +
-	`"isForwarded":false,"isEdited":false,"downloadState":"Done","timestamp":5,"state":10,"quote":null,"newField":[1]}`
+	`"isForwarded":false,"isEdited":false,"downloadState":"Done","timestamp":5,"state":10,"quote":null,"systemMessageType":"Unknown","newField":[1]}`
 
 func fakeCore(mode string) {
 	in := bufio.NewReader(os.Stdin)
