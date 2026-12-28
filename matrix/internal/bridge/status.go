@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/cortexobscura/orca-bridges/matrix/internal/matrix"
@@ -139,6 +140,10 @@ func (f *Folder) Status(ctx context.Context, out io.Writer) (ready bool, err err
 		bad("room", "the bot is not in it any more. run kali-matrix pair")
 	case !r.Room.Encrypted:
 		bad("room", "it is not encrypted")
+	case r.Room.Replaced:
+		bad("room", "it was replaced by a newer one. run kali-matrix pair, and then invite the bot into that one")
+	case !slices.Contains(r.Room.Members, p.Owner):
+		bad("room", "the owner is not in it any more. run kali-matrix pair")
 	case !r.OnlyUs:
 		bad("room", "it has %d members, and not only the owner and the bot", len(r.Room.Members))
 	default:

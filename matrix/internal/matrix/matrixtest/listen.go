@@ -157,9 +157,13 @@ func (x *place) goes(ctx context.Context, o bridge.Options) (stop func() error, 
 	if err != nil {
 		return nil, err
 	}
+	log := slog.New(slog.DiscardHandler)
+	if x.log != nil {
+		log = slog.New(slog.NewTextHandler(x.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	ended := make(chan error, 1)
-	go func() { ended <- f.Run(ctx, slog.New(slog.DiscardHandler)) }()
+	go func() { ended <- f.Run(ctx, log) }()
 	return sync.OnceValue(func() error { cancel(); return <-ended }), nil
 }
 

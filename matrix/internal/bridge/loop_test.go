@@ -439,6 +439,50 @@ func TestThirdPersonAndTheAnswer(t *testing.T) {
 	w.wants("the rest", w.heard()[1:], "x")
 }
 
+// The bot was put out of the room, or the owner has left it. What waits stays for a
+// day, and the bridge asks nobody anything meanwhile.
+func TestRoomIsLost(t *testing.T) {
+	t.Parallel()
+	w := newSim(t)
+	_, q := w.asks("one")
+	w.works(5 * time.Second)
+	w.third = true // for the bridge, all rooms that are not for the two alone are the same
+	w.batches = append(w.batches, matrix.Batch{Room: true, Third: true, RoomAt: 1})
+	w.answer(q, "answer")
+	w.works(time.Hour)
+	w.clock = w.clock.Add(outboxAge - 3*time.Hour)
+	w.begins()
+	w.works(time.Hour)
+	if n := len(w.state.Outbox); n != 1 {
+		t.Errorf("%d in the outbox after 23 hours", n)
+	}
+	w.clock = w.clock.Add(2 * time.Hour)
+	w.works(time.Minute)
+	if len(w.state.Outbox) != 1 || w.state.Outbox[0].Text != sayLapsed {
+		t.Errorf("in the outbox after a day: %+v", w.state.Outbox)
+	}
+	w.wants("the owner", w.heard())
+}
+
+// Somebody has upgraded the room. The owner hears of it one time.
+func TestRoomIsReplaced(t *testing.T) {
+	t.Parallel()
+	w := newSim(t)
+	again := matrix.Batch{Replaced: true}
+	w.batches = append(w.batches, again)
+	w.works(time.Minute)
+	w.batches = append(w.batches, again)
+	w.works(time.Minute)
+	w.begins()
+	w.batches = append(w.batches, again)
+	w.works(time.Minute)
+	w.wants("the owner", w.heard(), "note: "+sayReplaced)
+	_, q := w.asks("one")
+	w.answer(q, "answer")
+	w.works(time.Minute)
+	w.wants("the owner, still in the old room", w.heard(), "note: "+sayReplaced, "answer")
+}
+
 func TestHomeserverIsAway(t *testing.T) {
 	t.Parallel()
 	w := newSim(t)

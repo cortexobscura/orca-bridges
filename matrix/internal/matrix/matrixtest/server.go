@@ -383,6 +383,18 @@ func (s *server) roomCall(d *device, req *http.Request, r *room, p []string, bod
 	case "kick":
 		s.member(r, d.user, str(body, "user_id"), "leave")
 		return obj{}
+	case "ban":
+		s.member(r, d.user, str(body, "user_id"), "ban")
+		return obj{}
+	case "upgrade":
+		// the same people are not in the new room.
+		first := []any{}
+		if sealed := r.state["m.room.encryption|"]; sealed != nil {
+			first = append(first, sealed)
+		}
+		next := s.create(d, obj{"initial_state": first}).(obj)["room_id"].(string)
+		s.add(r, d.user, "m.room.tombstone", new(""), obj{"body": "replaced", "replacement_room": next})
+		return obj{"replacement_room": next}
 	case "redact":
 		for _, e := range r.events {
 			if str(e.evt, "event_id") == p[3] {

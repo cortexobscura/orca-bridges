@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -75,7 +76,8 @@ type place struct {
 	e           Env
 	dir, shared string
 	owner       *party
-	bot         *party // the account, with no device
+	bot         *party    // the account, with no device
+	log         io.Writer // of the bridge, or nil
 }
 
 func (e Env) place(ctx context.Context) (_ *place, err error) {

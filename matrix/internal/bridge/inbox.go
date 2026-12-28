@@ -42,6 +42,7 @@ const (
 	sayUnsigned = "I did not use a message from one of your devices, because you have not verified this device. Please verify it in your client, and then send the message again."
 	sayRemoved  = "I did not use a message from a device that was removed from your account before. If it is yours, log it out and in again, verify it, and then send the message again."
 	sayClosed   = "I did not use a message from a device that was in this room before the pairing, because I cannot tell its old messages from its new ones. Please write from the device that sent the word of the pairing, or pair again in a new chat."
+	sayReplaced = "This room was replaced by a newer one. I do not go there by myself, because the homeserver could have made that up. Please run kali-matrix pair, and then invite me into the newer room."
 	sayBack     = "A message of yours was changed or deleted before the bot got it. I left it out, with what you wrote within seconds of it. Please write again what you still need."
 	sayGone     = "A message of yours was changed or deleted before the bot got it. I left it out. Please write again what you still need."
 )
@@ -80,6 +81,12 @@ func (b *Bridge) take(ctx context.Context, batch matrix.Batch) error {
 		b.log.Warn("a gap could not be read")
 		s.tell("", now, sayLost)
 		b.changed = true
+	}
+	if batch.Replaced && !s.Replaced {
+		// what the owner still writes here passes the same gate, so it still counts.
+		b.log.Warn("the room was replaced by a newer one. the bridge does not follow: pair again")
+		s.tell("", now, sayReplaced)
+		s.Replaced, b.changed = true, true
 	}
 	events := slices.Clone(batch.Refused)
 	for _, m := range batch.Messages {

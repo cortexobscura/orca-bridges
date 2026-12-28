@@ -15,6 +15,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/cortexobscura/orca-bridges/matrix/internal/bridge"
+	"github.com/cortexobscura/orca-bridges/matrix/internal/matrix"
 )
 
 // These proofs use the whole bridge: from the client of the owner to the fake orca,
@@ -24,6 +25,10 @@ func (e Env) loopProofs() []Proof {
 		{Name: "10 a question and its long answer", Run: e.longAnswer},
 		{Name: "10 a third person while the bot works", Run: e.answerWaits},
 		{Name: "10 orca hangs", Run: e.orcaHangs},
+		{Name: "10 the room is replaced by a newer one", Run: e.upgraded},
+		{Name: "10 the owner leaves the room", Run: func(ctx context.Context) error { return e.roomLost(ctx, false) }},
+		{Name: "10 the bot is banned from the room", Run: func(ctx context.Context) error { return e.roomLost(ctx, true) }},
+		{Name: "10 who is not heard, and who reads nothing", Run: e.whole},
 	}
 	for _, c := range crashes {
 		list = append(list, Proof{Name: "10 the bridge killed " + c.when, Run: func(ctx context.Context) error { return e.killedAnswering(ctx, c) }})
@@ -469,4 +474,206 @@ func (e Env) killedAnswering(ctx context.Context, c crash) error {
 		return err
 	}
 	return errors.Join(x.gets(ctx, room, want...), stop(), x.questions(c.asked))
+}
+
+// upgraded has an owner who upgrades the room. The bridge says so one time, also over
+// a new start, does not follow an invite there, and still works in the old room.
+func (e Env) upgraded(ctx context.Context) error {
+	x, _, room, end, err := e.coupled(ctx)
+	defer end()
+	if err != nil {
+		return err
+	}
+	if err = x.orca(func(s *orcaState) { s.Answers = map[string]string{"one": "answer"} }); err != nil {
+		return err
+	}
+	stop, err := x.runs(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stop() }()
+	got, err := x.owner.UpgradeRoom(ctx, room, &mautrix.ReqUpgradeRoom{NewVersion: "11"})
+	if err != nil {
+		return named("upgrade", err)
+	}
+	next := got.ReplacementRoom
+	word := seen{"m.notice", "[bridge] This room was replaced by a newer one. I do not go there by myself, because the homeserver could have made that up. Please run kali-matrix pair, and then invite me into the newer room.", "", false}
+	if err = x.gets(ctx, room, word); err != nil {
+		return err
+	}
+	if _, err = x.owner.InviteUser(ctx, next, inviteOf(x.bot)); err != nil {
+		return err
+	}
+	if err = until(ctx, func() (bool, error) { how, err := x.member(ctx, next); return how == "leave", err }); err != nil {
+		return named("the invite into the newer room", err)
+	}
+	if err = stop(); err != nil {
+		return err
+	}
+	if err = x.status(ctx, false, "it was replaced by a newer one"); err != nil {
+		return err
+	}
+	if stop, err = x.runs(ctx, nil); err != nil {
+		return err
+	}
+	one, err := x.owner.tell(ctx, room, x.bot.UserID, "one")
+	if err != nil {
+		return err
+	}
+	if err = x.gets(ctx, room, word, eyes(one), seen{"m.text", "answer", one, false}); err != nil {
+		return err
+	}
+	return errors.Join(stop(), x.in(ctx, room))
+}
+
+// roomLost has an answer that is there when the owner leaves the room, or bans the
+// bot. The answer waits, the bridge goes on, and the status says why. A new pairing
+// makes a new room.
+func (e Env) roomLost(ctx context.Context, banned bool) error {
+	x, _, room, end, err := e.coupled(ctx)
+	defer end()
+	if err != nil {
+		return err
+	}
+	if banned {
+		// both have the same power, and nobody can ban such a one.
+		c, err := x.client()
+		if err != nil {
+			return err
+		}
+		power := &event.PowerLevelsEventContent{Users: map[id.UserID]int{x.owner.UserID: 100, x.bot.UserID: 0}}
+		if _, err = c.SendStateEvent(ctx, room, event.StatePowerLevels, "", power); err != nil {
+			return named("less power for the bot", err)
+		}
+	}
+	if err = x.orca(func(s *orcaState) { s.Answers = map[string]string{"one": "secret answer"} }); err != nil {
+		return err
+	}
+	stop, err := x.runs(ctx, func(name string) {
+		switch {
+		case name != "asked":
+		case banned:
+			_, _ = x.owner.BanUser(ctx, room, &mautrix.ReqBanUser{UserID: x.bot.UserID})
+		default:
+			_, _ = x.owner.LeaveRoom(ctx, room)
+		}
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stop() }()
+	if _, err = x.owner.tell(ctx, room, x.bot.UserID, "one"); err != nil {
+		return err
+	}
+	waits := func() (bool, error) {
+		l, err := x.listened()
+		return l.Quiet && l.told("secret answer") == 1, err
+	}
+	if err = named("the answer waits", until(ctx, waits)); err != nil {
+		return err
+	}
+	time.Sleep(3 * time.Second)
+	if ok, err := waits(); err != nil || !ok {
+		return fmt.Errorf("the answer does not wait any more: %w", orNil(err))
+	}
+	if err = stop(); err != nil {
+		return named("the end of the bridge", err)
+	}
+	why := "the owner is not in it any more"
+	if banned {
+		why = "the bot is not in it any more"
+	}
+	if err = x.status(ctx, false, why, "nothing goes in or out"); err != nil {
+		return err
+	}
+	fresh, err := x.pairWith(ctx, x.owner.master())
+	if err != nil {
+		return named("pair again", err)
+	}
+	return errors.Join(x.in(ctx, fresh), x.status(ctx, true))
+}
+
+// whole checks the trust with the whole bridge: what the owner hears, what Orca gets,
+// what the log says, and what the other devices can read.
+func (e Env) whole(ctx context.Context) error {
+	x, _, room, end, err := e.coupled(ctx)
+	defer end()
+	if err != nil {
+		return err
+	}
+	if err = x.orca(func(s *orcaState) { s.Answers = map[string]string{"one": "answer"} }); err != nil {
+		return err
+	}
+	unsigned, err := x.e.another(ctx, x.owner)
+	if err != nil {
+		return err
+	}
+	unsigned.knows(ctx, room)
+	twin, err := x.e.another(ctx, x.bot)
+	if err != nil {
+		return err
+	}
+	log := &session{}
+	x.log = log
+	stop, err := x.runs(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stop() }()
+
+	bad, err := unsigned.tell(ctx, room, x.bot.UserID, "bad one")
+	if err != nil {
+		return err
+	}
+	want := []seen{{"m.notice", "[bridge] I did not use a message from one of your devices, because you have not verified this device. Please verify it in your client, and then send the message again.", bad, false}}
+	if err = named("a device that nobody signed", x.gets(ctx, room, want...)); err != nil {
+		return err
+	}
+	if _, err = unsigned.tell(ctx, room, x.bot.UserID, "bad one again"); err != nil {
+		return err
+	}
+	if _, err = x.owner.SendText(ctx, room, "a plain one"); err != nil {
+		return err
+	}
+	one, err := x.owner.tell(ctx, room, x.bot.UserID, "one")
+	if err != nil {
+		return err
+	}
+	want = append(want, eyes(one), seen{"m.text", "answer", one, false})
+	if err = named("the owner hears of it one time", x.gets(ctx, room, want...)); err != nil {
+		return err
+	}
+	for who, p := range map[string]*party{"the unsigned device": unsigned, "another device of the bot": twin} {
+		if texts, sealed, err := p.reads(ctx, room, x.bot.UserID); err != nil || sealed < 2 || len(texts) > 0 {
+			return fmt.Errorf("%s sees %d events and reads %d of them: %w", who, sealed, len(texts), orNil(err))
+		}
+	}
+	if err = x.status(ctx, true, "the account of the bot has 1 more"); err != nil {
+		return err
+	}
+
+	// the owner has a new identity, or somebody made one.
+	if err = x.owner.reset(ctx); err != nil {
+		return err
+	}
+	if _, err = x.owner.tell(ctx, room, x.bot.UserID, "one, after the reset"); err != nil {
+		return err
+	}
+	says := func() (bool, error) { return strings.Contains(log.shown(), string(matrix.OwnerChanged)), nil }
+	if err = named("the log after a reset", until(ctx, says)); err != nil {
+		return err
+	}
+	time.Sleep(8 * time.Second) // more than the quiet time
+	if err = named("after a reset", x.gets(ctx, room, want...)); err != nil {
+		return err
+	}
+	if err = errors.Join(stop(), x.questions(1), x.status(ctx, false, "CHANGED since the pairing")); err != nil {
+		return err
+	}
+	for _, private := range []string{"bad one", "a plain one", "answer\"", x.owner.UserID.String(), x.bot.UserID.String(), room.String(), x.owner.master()} {
+		if strings.Contains(log.shown(), private) {
+			return fmt.Errorf("the log has %.12q", private)
+		}
+	}
+	return nil
 }

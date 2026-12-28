@@ -38,6 +38,8 @@ type state struct {
 	Outbox  []item    `json:"outbox,omitempty"`
 	// Quiet is true while the room is not for the owner and the bot alone.
 	Quiet bool `json:"quiet,omitempty"`
+	// Replaced is true when the owner knows that there is a newer room for this one.
+	Replaced bool `json:"replaced,omitempty"`
 	// Full says that there were too many events that the bot could not read, see
 	// maxForeign. Then only the sessions of the record count.
 	Full bool `json:"full,omitempty"`

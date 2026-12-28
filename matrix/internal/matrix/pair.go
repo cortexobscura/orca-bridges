@@ -146,6 +146,9 @@ func (c *Client) Use(p Pairing) error {
 type Room struct {
 	Encrypted bool
 	Members   []string // joined and invited
+	// Replaced says that there is a newer room for this one. The homeserver can make
+	// that up, so nothing follows it.
+	Replaced bool
 }
 
 // Look asks for the state of a room that the bot is in.
@@ -158,6 +161,7 @@ func (c *Client) Look(ctx context.Context, room string) (r Room, err error) {
 		content, ok := evt.Content.Parsed.(*event.EncryptionEventContent)
 		r.Encrypted = ok && content.Algorithm == id.AlgorithmMegolmV1
 	}
+	r.Replaced = state[event.StateTombstone][""] != nil
 	for kind := range state {
 		if kind.Type == unreadable {
 			r.Members = append(r.Members, "") // somebody can hide behind it

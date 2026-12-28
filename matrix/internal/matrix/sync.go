@@ -71,6 +71,8 @@ type Batch struct {
 	// Alone says is newer: a change of the next batch can be in it.
 	Room, Third, OnlyUs bool
 	RoomAt              int
+	// Replaced says that somebody has upgraded the paired room, see Room.
+	Replaced bool
 
 	changes []id.EventID
 }
@@ -487,6 +489,7 @@ func (c *Client) read(ctx context.Context, resp *mautrix.RespSync, fresh bool) (
 				return c.third(evt) && (evt.ID == "" || !slices.Contains(c.known, evt.ID))
 			})
 			for _, evt := range slices.Concat(room.State.Events, room.Timeline.Events) {
+				b.Replaced = b.Replaced || evt.Type.Type == event.StateTombstone.Type && evt.StateKey != nil && *evt.StateKey == ""
 				if whoIsThere(evt) {
 					b.changes = append(b.changes, evt.ID)
 				}
