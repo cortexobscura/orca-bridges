@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -52,18 +53,54 @@ const (
 	// A connection that held so long starts the waits from the beginning.
 	goodTime = time.Minute
 	maxHeard = 64
+	// fresh is the most time between the writing of a line and the bot. Each checkEvery
+	// the bridge proves again how old a new line can be. See Said.
+	fresh      = 30 * time.Second
+	checkEvery = 10 * time.Second
+	// The timers of Go can stand still while the computer sleeps. So nothing waits for
+	// longer than this without a look at the clock.
+	lookEvery = time.Second
 )
+
+// Said is a new public line of an owner.
+type Said struct {
+	Text string
+	// After is a time before which the line was not written, by the clock of this
+	// computer: the bridge sent its own message then, and got it back before the line.
+	After time.Time
+	// Limit is how long after that the line counts as new.
+	Limit time.Duration
+}
+
+// Fresh reports whether the line is still new. A line can wait in the network, in the
+// system or in the bridge for as long as the computer sleeps or the network stands.
+func (s Said) Fresh(now time.Time) bool { return since(s.After, now) <= s.Limit }
+
+// since is the longer of the times that the two clocks give. The monotonic one can
+// stand still in a sleep, and the other one can be set. When that one was set back, the
+// time is not known, and so it is very long.
+func since(t, now time.Time) time.Duration {
+	return longer(now.Round(0).Sub(t.Round(0)), now.Sub(t))
+}
+
+func longer(wall, monotonic time.Duration) time.Duration {
+	if wall < -time.Second {
+		return math.MaxInt64
+	}
+	return max(wall, monotonic)
+}
 
 // Room keeps the bridge in the room.
 type Room struct {
 	cfg   Config
 	log   *slog.Logger
-	heard chan string
+	heard chan Said
 	posts chan post
 	ready atomic.Bool
 
 	// Timing, which tests make short.
-	confirmWait, claimWait, takeWait, retryMin, window time.Duration
+	confirmWait, claimWait, takeWait, retryMin, window, fresh, checkEvery time.Duration
+	clock                                                                 func() time.Time
 }
 
 type post struct {
@@ -74,12 +111,14 @@ type post struct {
 
 // New prepares a room. Run connects.
 func New(c Config, log *slog.Logger) *Room {
-	return &Room{cfg: c, log: log, heard: make(chan string, maxHeard), posts: make(chan post),
-		confirmWait: confirmWait, claimWait: claimWait, takeWait: takeWait, retryMin: retryMin, window: paceWindow}
+	return &Room{cfg: c, log: log, heard: make(chan Said, maxHeard), posts: make(chan post),
+		confirmWait: confirmWait, claimWait: claimWait, takeWait: takeWait, retryMin: retryMin, window: paceWindow,
+		fresh: fresh, checkEvery: checkEvery, clock: time.Now}
 }
 
-// Heard gives the text of each new public line of an owner.
-func (r *Room) Heard() <-chan string { return r.heard }
+// Heard gives each new public line of an owner. The one who takes it must look again
+// if it is fresh.
+func (r *Room) Heard() <-chan Said { return r.heard }
 
 // Ready reports whether the bridge is in the room under its name.
 func (r *Room) Ready() bool { return r.ready.Load() }
@@ -156,6 +195,10 @@ func (r *Room) namesUs(text string) bool {
 // key, three things are sure: all before it is old, the bridge has its name, and
 // each line it wrote before was handled. No clock and no prose of the server is
 // needed for that.
+//
+// A fourth thing follows: what comes after this message was written after the bridge
+// sent it. So the bridge knows for each line how old it can be, wherever the line
+// waited, and needs only its own clock.
 type visit struct {
 	*Room
 	conn *conn
@@ -167,8 +210,13 @@ type visit struct {
 	back bool
 	// rejected counts the lines that the server refused.
 	rejected int
-	// doubt is after a word of the server that can be about the bridge's name.
+	// doubt is after a word of the server that can be about the bridge's name, until the
+	// private message comes back. held has the lines of owners from that time.
 	doubt bool
+	held  []Said
+	// sent is when the last private message went out, and proven is the same for the
+	// last one that came back.
+	sent, proven time.Time
 }
 
 func (r *Room) visit(ctx context.Context) error {
@@ -191,30 +239,55 @@ func (v *visit) run(ctx context.Context) error {
 			continue
 		}
 		tries = 0
-		if v.doubt {
-			v.doubt = false
-			before := v.rejected
-			ok, err := v.confirm(ctx)
-			if err != nil {
-				return err
-			}
-			if !ok && v.rejected == before {
-				v.lose()
+		// A post starts only when its first two lines can go one after the other, so that
+		// the name is proven right before the text. A check leaves room for a post, or
+		// a stranger who changes a name again and again could hold all posts back.
+		now, posts := time.Now(), v.posts
+		if v.pace.wait(now, 2, MaxLine, true) > 0 {
+			posts = nil
+		}
+		wait := v.pace.wait(now, 2, 0, false)
+		if wait == 0 && (v.doubt || since(v.proven, v.clock()) >= v.checkEvery) {
+			select {
+			case p := <-posts:
+				p.done <- v.post(p.ctx, p.text)
+			default:
+				if err := v.check(ctx); err != nil {
+					return err
+				}
 			}
 			continue
 		}
+		if wait == 0 {
+			wait = min(lookEvery, v.checkEvery)
+		}
+		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			t.Stop()
 			return ctx.Err()
+		case <-t.C:
 		case l, open := <-v.conn.lines:
 			if !open {
+				t.Stop()
 				return v.conn.err
 			}
 			v.handle(l)
-		case p := <-v.posts:
+		case p := <-posts:
 			p.done <- v.post(p.ctx, p.text)
 		}
+		t.Stop()
 	}
+}
+
+// check proves the name and the age of new lines again.
+func (v *visit) check(ctx context.Context) error {
+	before := v.rejected
+	ok, err := v.confirm(ctx)
+	if err == nil && !ok && v.rejected == before {
+		v.lose()
+	}
+	return err
 }
 
 // claim takes the name, which the bridge does not have after a login as Guest<N> or
@@ -233,13 +306,13 @@ func (v *visit) claim(ctx context.Context, tries int) error {
 		return err
 	}
 	if ok {
-		v.named, v.doubt = true, false
+		v.named = true
 		v.ready.Store(true)
 		v.log.Info("in the room", "name", v.cfg.Name)
 		return nil
 	}
 	if tries%30 == 0 {
-		v.log.Warn("the bridge does not have its name, so it neither hears nor answers; it tries again", "name", v.cfg.Name, "retry_in", v.claimWait)
+		v.log.Warn("the bridge does not have its name, so it neither hears nor answers; it tries again. somebody else can have the name, or an operator muted the bridge", "name", v.cfg.Name, "retry_in", v.claimWait)
 	}
 	return nil
 }
@@ -247,7 +320,8 @@ func (v *visit) claim(ctx context.Context, tries int) error {
 func (v *visit) lose() {
 	v.named = false
 	v.ready.Store(false)
-	v.log.Warn("the bridge lost its name", "name", v.cfg.Name)
+	v.held = nil
+	v.log.Warn("the bridge's own message did not come back, so it neither hears nor answers for now. it lost its name, an operator muted it, or the network is slow", "name", v.cfg.Name)
 }
 
 // handle takes one line.
@@ -261,14 +335,21 @@ func (v *visit) handle(l line) {
 			v.log.Debug("a line from before the bridge was there under its name is dropped")
 			return
 		}
-		select {
-		case v.heard <- l.text:
-		default:
+		said := Said{l.text, v.proven, v.fresh}
+		if !v.doubt {
+			v.pass(said)
+		} else if len(v.held) < maxHeard {
+			v.held = append(v.held, said)
+		} else {
 			v.log.Error("too many lines of owners wait, and one is dropped")
 		}
 	case kindPrivate:
 		if v.word != "" && l.from == v.cfg.Key.Fingerprint() && l.text == v.word && strings.EqualFold(l.name, v.cfg.Name) {
-			v.back = true
+			v.back, v.proven, v.doubt = true, v.sent, false
+			for _, said := range v.held {
+				v.pass(said)
+			}
+			v.held = nil
 		} else if v.owner(l.from) {
 			v.log.Info("a private message of an owner is ignored; the bridge answers only in the room")
 		}
@@ -280,6 +361,19 @@ func (v *visit) handle(l line) {
 		}
 	case kindAnnounce:
 		v.doubt = true
+	}
+}
+
+// pass gives a line on when it is surely new.
+func (v *visit) pass(said Said) {
+	if !said.Fresh(v.clock()) {
+		v.log.Warn("a line of an owner is dropped, because it can be old: the computer slept, or the network stood still")
+		return
+	}
+	select {
+	case v.heard <- said:
+	default:
+		v.log.Error("too many lines of owners wait, and one is dropped")
 	}
 }
 
@@ -303,10 +397,10 @@ func (v *visit) pause(ctx context.Context, d time.Duration) error {
 }
 
 // write sends one line when its time comes. began is false when nothing of it went
-// out.
+// out. An answer does not go out when the name came in doubt in the meantime.
 func (v *visit) write(ctx context.Context, text string, answer bool) (began bool, err error) {
 	for {
-		d := v.pace.wait(time.Now(), len(text), answer)
+		d := v.pace.wait(time.Now(), 1, len(text), answer)
 		if d == 0 {
 			break
 		}
@@ -317,7 +411,13 @@ func (v *visit) write(ctx context.Context, text string, answer bool) (began bool
 	if err = ctx.Err(); err != nil {
 		return false, err
 	}
+	if answer && v.doubt {
+		return false, errors.New("the name is in doubt")
+	}
 	v.pace.add(time.Now(), len(text))
+	if !answer {
+		v.sent = v.clock() // Before the write, so that it is never too late.
+	}
 	_, err = v.conn.in.Write([]byte(text + "\n"))
 	return true, err
 }

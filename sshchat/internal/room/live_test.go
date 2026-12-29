@@ -301,13 +301,14 @@ func (p *person) answers(bridge key) []string {
 // world is one server, one bridge and one owner, with keys that are made for it.
 type world struct {
 	*testing.T
-	dir, address                             string
-	host, otherHost, bridge, owner, stranger key
-	network                                  *proxy
-	log, serverLog                           *output
-	alice                                    *person
-	joined                                   int
-	asked, answers                           []string
+	dir, address                                 string
+	host, otherHost, bridge, owner, stranger, op key
+	network                                      *proxy
+	log, serverLog                               *output
+	alice                                        *person
+	process                                      *os.Process
+	joined                                       int
+	asked, answers                               []string
 }
 
 func (w *world) in(name string) string { return filepath.Join(w.dir, name) }
@@ -322,7 +323,7 @@ func (w *world) write(name, text string, mode os.FileMode) {
 // serve starts the server. With reserved, it keeps the name for the bridge.
 func (w *world) serve(k key, reserved bool) (stop func()) {
 	w.Helper()
-	args := []string{"-i", k.path, "--bind", w.address, "--allowlist", w.in("allow"), "-vv"}
+	args := []string{"-i", k.path, "--bind", w.address, "--allowlist", w.in("allow"), "--admin", w.in("admin"), "-vv"}
 	if reserved {
 		args = append(args, "--reserved-names", w.in("reserved"))
 	}
@@ -351,6 +352,7 @@ func (w *world) run() (stop func() error, ended chan error) {
 	if err := cmd.Start(); err != nil {
 		w.Fatal(err)
 	}
+	w.process = cmd.Process
 	w.Cleanup(func() { _ = cmd.Process.Kill() })
 	ended = make(chan error, 1)
 	go func() { ended <- cmd.Wait() }()
@@ -395,6 +397,8 @@ func newWorld(t *testing.T) *world {
 	w := &world{T: t, dir: dir, log: &output{}, serverLog: &output{}}
 	w.host, w.otherHost, w.bridge = makeKey(t, w.in("host")), makeKey(t, w.in("host2")), makeKey(t, w.in("key"))
 	w.owner, w.stranger = makeKey(t, w.in("owner")), makeKey(t, w.in("stranger"))
+	w.op = makeKey(t, w.in("op"))
+	w.write("admin", w.op.line()+"\n", 0o600)
 	w.write("allow", w.bridge.line()+"\n"+w.owner.line()+"\n"+w.stranger.line()+"\n", 0o600)
 	w.write("reserved", "kali "+w.bridge.line()+"\n", 0o600)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -447,6 +451,7 @@ func TestLive(t *testing.T) {
 	for name, part := range map[string]func(*world){
 		"who is heard": liveOwner, "burst and long answers": liveBurst, "long session": liveSession,
 		"cuts and a taken name": liveCuts, "server restart": liveRestart, "bridge restart and host key": liveStop,
+		"freeze": liveFreeze, "rename and mute": liveOperator,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -562,6 +567,55 @@ func liveRestart(w *world) {
 	mallory.end()
 	w.inside()
 	w.expect("after the restart")
+}
+
+// The lines of a freeze wait in the system, and come on the same connection.
+func liveFreeze(w *world) {
+	w.serve(w.host, true)
+	w.alice = enter(w.T, w.address, "alice", "bot", w.owner)
+	w.run()
+	w.inside()
+	w.expect("one")
+	if err := w.process.Signal(syscall.SIGSTOP); err != nil {
+		w.Fatal(err)
+	}
+	w.alice.say("kali, order of the freeze", "kali, another order of the freeze")
+	time.Sleep(40 * time.Second)
+	if err := w.process.Signal(syscall.SIGCONT); err != nil {
+		w.Fatal(err)
+	}
+	time.Sleep(5 * time.Second)
+	w.expect("after the freeze")
+	if strings.Contains(w.log.String(), "not connected") {
+		w.Error("the connection did not hold, so this proves nothing")
+	}
+}
+
+func liveOperator(w *world) {
+	w.serve(w.host, false)
+	w.alice = enter(w.T, w.address, "alice", "bot", w.owner)
+	op := enter(w.T, w.address, "op", "bot", w.op)
+	mallory := enter(w.T, w.address, "mallory", "bot", w.stranger)
+	w.run()
+	w.inside()
+	w.expect("one")
+	lost := func(n int) {
+		w.Helper()
+		wait(w.T, 60*time.Second, "a warning", func() bool { return strings.Count(w.log.String(), "it lost its name, an operator muted it") == n })
+	}
+	op.say("/rename kali foo")
+	mallory.say("/nick kali")
+	w.alice.say("kali, order to a stranger")
+	lost(1)
+	mallory.say("/nick mallory")
+	w.inside()
+	w.expect("after the name is back")
+	op.say("/mute kali")
+	lost(2)
+	w.alice.say("kali, order to a muted bridge")
+	op.say("/mute kali")
+	w.inside()
+	w.expect("after the mute")
 }
 
 func liveStop(w *world) {

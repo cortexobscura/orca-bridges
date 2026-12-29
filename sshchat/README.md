@@ -121,7 +121,9 @@ the first word of the line is the name, with a space, a comma or a colon after i
 ## what it does to be safe
 
 - **old lines.** the server shows the last lines of the room at each join. the bridge writes a private message with a random word to its own name, and drops all public lines until this comes back from its own key. the server handles that message only after the old lines, so no clock is compared. it does this at each new connection.
+- **late lines.** when the computer sleeps, the bridge is frozen or the network stands still, lines wait on the way and come later on the same connection. so the bridge writes such a private message every 10 seconds, also when nothing happens. a line that comes after it was written after it was sent. the bridge passes a line on only when this proves that it is at most 30 seconds old, by the clock of this computer. a line that can be older is dropped, and the log says so.
 - **its name.** the same message proves that the bridge has its name. without the name it neither hears nor answers; it tries to take it back each 10 seconds, and the log says so. it looks before and after each line that it writes.
+- **when the name is in doubt.** after a word of the server about a name like its own, the bridge first proves its name again. lines of owners wait for that time. they go to the bot only when the name is proven, and are dropped when it is not. no answer goes out in that time either.
 - **who wrote a line.** the kind and the key are read only from the first fields of a line, which the server writes. the text after them is never read as a line again. text of the server itself, also when it repeats words of a user, is never a message and never proves who somebody is.
 - **answers are no commands.** the server takes a line that starts with `/` as a command. each line that the bridge sends starts with a letter, a digit or a space. control characters are taken out.
 - **the host key.** with another host key the bridge signs in nowhere, and stops. it does not start again by itself.
@@ -130,11 +132,12 @@ the first word of the line is the name, with a space, a comma or a colon after i
 
 ## what it cannot do
 
-- **messages from the time when the bridge is away are lost.** this is also true for the seconds of a new connection. nobody is told.
+- **messages from the time when the bridge is away are lost.** this is also true for the seconds of a new connection, and for a sleep of this computer. nobody in the room is told.
+- **a line can be up to 30 seconds late.** in a gap that is shorter than that, the bridge cannot tell a late line from a new one, and passes it on. on a very slow network it can also drop a line that is new. and a question that the bridge accepted before a sleep still goes to the bot after it, when it is not older than an hour.
 - it does not encrypt, and cannot take back or edit a line. a line that you wrote is with the bot at once.
 - no files, no reactions, no replies to a line. with more questions at a time, nothing shows which answer is for which question; they come in order, but a late one can come at any time.
 - it does not see a line without the name, so the bot does not know what was said before.
-- **when an operator mutes the bridge, it cannot notice:** the server takes its lines and shows them to nobody.
+- **when an operator mutes the bridge, it neither hears nor answers.** the server then drops all that the bridge writes, also the message that proves its name. the bridge notices this after 10 to 20 seconds, and a question before that still reaches the bot. from then on questions are lost, and answers wait until the bridge is no longer muted. the log cannot tell a mute from a lost name, so it names both. nobody in the room is told.
 - when the network dies without a word, the server can keep the old session, with the reserved name, for some minutes. the bridge waits as a guest for that time.
 - the bot cannot write by itself. it can only answer.
 - one room of one server, and one bridge for each name.
@@ -143,10 +146,10 @@ the first word of the line is the name, with a space, a comma or a colon after i
 
 `make check` runs what ci runs. the tests use a small ssh server and a fake orca.
 
-`make live` runs the built program against a real server on this computer, with keys that it makes and a fake orca. it needs less than two minutes, and is not in ci:
+`make live` runs the built program against a real server on this computer, with keys that it makes and a fake orca. it needs about two minutes, and is not in ci:
 
 ```
 SSH_CHAT=<path of a built ssh-chat-v2> make live
 ```
 
-**dependencies:** `golang.org/x/crypto/ssh`, and with it `golang.org/x/sys`, both of the go project and under BSD-3-Clause. the standard library has no ssh. only `internal/room` imports it, and a test checks this for each go file of the repository.
+**dependencies:** `golang.org/x/crypto/ssh`, and with it `golang.org/x/sys`, both of the go project and under BSD-3-Clause. the standard library has no ssh. only `internal/room` imports it, and it imports no other library. a test checks this for each go file of the repository.

@@ -29,7 +29,7 @@ func offline() error { return &orca.Error{Code: "runtime_unavailable", Unsent: t
 
 // fakeRoom is a room with one owner.
 type fakeRoom struct {
-	heard chan string
+	heard chan room.Said
 	mu    sync.Mutex
 	away  bool
 	lines []string
@@ -46,8 +46,8 @@ func (r *fakeRoom) Run(ctx context.Context) error {
 		return err
 	}
 }
-func (r *fakeRoom) Heard() <-chan string { return r.heard }
-func (r *fakeRoom) Ready() bool          { r.mu.Lock(); defer r.mu.Unlock(); return !r.away }
+func (r *fakeRoom) Heard() <-chan room.Said { return r.heard }
+func (r *fakeRoom) Ready() bool             { r.mu.Lock(); defer r.mu.Unlock(); return !r.away }
 func (r *fakeRoom) Post(_ context.Context, text string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -56,6 +56,11 @@ func (r *fakeRoom) Post(_ context.Context, text string) error {
 		return r.post(text)
 	}
 	return nil
+}
+
+// say gives the bridge a new line of the owner.
+func (r *fakeRoom) say(text string) {
+	r.heard <- room.Said{Text: text, After: time.Now(), Limit: time.Minute}
 }
 
 func (r *fakeRoom) got() string { r.mu.Lock(); defer r.mu.Unlock(); return strings.Join(r.lines, "\n") }
@@ -202,7 +207,7 @@ type world struct {
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	w := &world{t: t, room: &fakeRoom{heard: make(chan string), ended: make(chan error, 1)}, orca: newOrca(), log: &logs{},
+	w := &world{t: t, room: &fakeRoom{heard: make(chan room.Said), ended: make(chan error, 1)}, orca: newOrca(), log: &logs{},
 		cfg: Config{Server: "chat.example.org:2022", HostKey: keyB, Name: "kali", Owners: []string{keyA}, Bot: botID, Chat: orca.NewChat,
 			KeyFile: "/key", Workspace: "/work", StateFile: filepath.Join(t.TempDir(), "state.json"), OrcaBin: "/orca"}}
 	if err := w.cfg.validate(); err != nil {

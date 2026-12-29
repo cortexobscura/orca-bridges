@@ -26,14 +26,14 @@ type pace struct {
 	held   time.Time
 }
 
-// wait returns how long a line of this size must wait. An answer waits for the
-// limit of the bytes too.
-func (p *pace) wait(now time.Time, bytes int, answer bool) time.Duration {
+// wait returns how long a line of this size must wait, when so many lines go out from
+// then on. An answer waits for the limit of the bytes too.
+func (p *pace) wait(now time.Time, lines, bytes int, answer bool) time.Duration {
 	for len(p.sent) > paceLines && now.Sub(p.sent[0].at) >= byteWindow {
 		p.sent = p.sent[1:]
 	}
 	wait := p.held.Sub(now)
-	if n := len(p.sent); n >= paceLines {
+	if n := len(p.sent) + lines - 1; n >= paceLines {
 		wait = max(wait, p.sent[n-paceLines].at.Add(p.window).Sub(now))
 	}
 	if answer {

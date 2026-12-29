@@ -145,7 +145,7 @@ func TestPace(t *testing.T) {
 	var at []time.Time
 	bytes := 0
 	for len(at) < 200 {
-		if d := p.wait(now, MaxLine, true); d > 0 {
+		if d := p.wait(now, 1, MaxLine, true); d > 0 {
 			now = now.Add(d)
 			continue
 		}
@@ -165,7 +165,7 @@ func TestPace(t *testing.T) {
 		}
 	}
 	p.hold(now)
-	if p.wait(now, 1, false) != paceWindow {
+	if p.wait(now, 1, 1, false) != paceWindow {
 		t.Error("no wait after a refusal")
 	}
 }

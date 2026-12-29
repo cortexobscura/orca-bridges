@@ -28,6 +28,6 @@ vuln:
 
 # the built program against a real ssh-chat-v2 on this computer, with keys that are
 # made for the test and a fake orca. SSH_CHAT is the path of the built server. it
-# needs less than two minutes.
+# needs about two minutes.
 live:
 	go test -race -tags live -count=1 -v -timeout 10m -run '^TestLive' ./internal/room

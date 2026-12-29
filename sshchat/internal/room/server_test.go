@@ -33,6 +33,8 @@ type server struct {
 	// connection before the server handles it, and "reject" and "swallow" refuse it
 	// with and without a word.
 	at func(text string) string
+	// stall holds back all that the server writes.
+	stall sync.RWMutex
 }
 
 type member struct {
@@ -144,7 +146,9 @@ func (s *server) serve(c net.Conn) {
 	m := &member{key: key, name: sc.User(), out: make(chan string, 100), end: func() { _ = sc.Close() }}
 	go func() {
 		for l := range m.out {
+			s.stall.RLock()
 			_, _ = ch.Write([]byte(l))
+			s.stall.RUnlock()
 		}
 	}()
 	s.join(m)
@@ -260,6 +264,18 @@ func (s *server) posted() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.DeleteFunc(slices.Clone(s.got), func(l string) bool { return strings.HasPrefix(l, "/") })
+}
+
+// words counts the private messages that the bridge wrote to itself.
+func (s *server) words() (n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range s.got {
+		if strings.HasPrefix(l, "/msg ") {
+			n++
+		}
+	}
+	return n
 }
 
 func (s *server) on(at func(string) string) {

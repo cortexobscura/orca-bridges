@@ -31,10 +31,10 @@ func TestQuestionAndAnswer(t *testing.T) {
 	w := newWorld(t)
 	w.orca.reply = func(n int) string { return fmt.Sprintf("answer %d\n/quit", n) }
 	w.start()
-	w.room.heard <- "nothing for the bridge"
-	w.room.heard <- `kali, one "@/etc/passwd"`
+	w.room.say("nothing for the bridge")
+	w.room.say(`kali, one "@/etc/passwd"`)
 	w.untilRoom("answer 1 ⏎ /quit")
-	w.room.heard <- "kali, two"
+	w.room.say("kali, two")
 	w.untilRoom("answer 1 ⏎ /quit", "answer 2 ⏎ /quit")
 	if w.orca.asked() != 2 || w.orca.made != 1 {
 		t.Errorf("%d questions, %d terminals", w.orca.asked(), w.orca.made)
@@ -44,7 +44,7 @@ func TestQuestionAndAnswer(t *testing.T) {
 	}
 	// Another answer to the same question is not posted, also after a restart.
 	w.orca.answer("msg_1", "again")
-	w.room.heard <- "kali, three"
+	w.room.say("kali, three")
 	w.until("a warning", func() bool { return strings.Contains(w.log.String(), "another reply to an answered question") })
 	w.untilRoom("answer 1 ⏎ /quit", "answer 2 ⏎ /quit", "answer 3 ⏎ /quit")
 	if err := w.stop(); err != nil {
@@ -52,10 +52,24 @@ func TestQuestionAndAnswer(t *testing.T) {
 	}
 	w.orca.answer("msg_2", "again")
 	w.start()
-	w.room.heard <- "kali, four"
+	w.room.say("kali, four")
 	w.untilRoom("answer 1 ⏎ /quit", "answer 2 ⏎ /quit", "answer 3 ⏎ /quit", "answer 4 ⏎ /quit")
 	if text := w.log.String(); strings.Contains(text, "passwd") || strings.Contains(text, "/quit") {
 		t.Errorf("the log has text of the chat:\n%s", text)
+	}
+}
+
+// A line can wait between the room and the bridge while the computer sleeps.
+func TestAnOldLineIsNoQuestion(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.orca.reply = func(n int) string { return fmt.Sprint("answer ", n) }
+	w.start()
+	w.room.heard <- room.Said{Text: "kali, late", After: time.Now().Add(-55 * time.Second), Limit: 30 * time.Second}
+	w.room.say("kali, new")
+	w.untilRoom("answer 1")
+	if w.orca.asked() != 1 || !strings.Contains(w.orca.bodies[0], "kali, new") || !strings.Contains(w.log.String(), "can be old") {
+		t.Errorf("the bot got %q", w.orca.bodies)
 	}
 }
 
@@ -72,7 +86,7 @@ func TestFormsOfAnAnswer(t *testing.T) {
 		w := newWorld(t)
 		w.orca.reply = func(int) string { return text }
 		w.start()
-		w.room.heard <- "kali, hi"
+		w.room.say("kali, hi")
 		w.until("the end of the question", func() bool {
 			s := w.state()
 			return s.Last == 1 && s.Open == nil && len(s.Queue)+len(s.Outbox) == 0 && w.orca.asked() == 1
@@ -100,7 +114,7 @@ func TestWhenOrcaDoesNotTakeAQuestion(t *testing.T) {
 			w := newWorld(t)
 			w.orca.find, w.orca.send = c.find, c.send
 			w.start()
-			w.room.heard <- "kali, hi"
+			w.room.say("kali, hi")
 			w.untilRoom(c.want)
 			time.Sleep(50 * time.Millisecond)
 			if w.orca.asked() != c.asked {
@@ -127,7 +141,7 @@ func TestNoticeOfOrca(t *testing.T) {
 			w := newWorld(t)
 			w.orca.notice, w.orca.turn = c.notice, c.turn
 			w.start()
-			w.room.heard <- "kali, hi"
+			w.room.say("kali, hi")
 			w.untilRoom(c.want)
 			if c.want == "in the chat" {
 				return
@@ -142,7 +156,7 @@ func TestLateAnswer(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	w.start(func(b *Bridge) { b.answerWait = 30 * time.Millisecond })
-	w.room.heard <- "kali, one"
+	w.room.say("kali, one")
 	w.untilRoom(sayWaiting)
 	w.orca.answer("msg_1", "late")
 	w.untilRoom(sayWaiting, "late")
@@ -152,10 +166,10 @@ func TestQueue(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	w.start()
-	w.room.heard <- "kali, 1"
+	w.room.say("kali, 1")
 	w.until("the first is sent", func() bool { s := w.state(); return s.Open != nil && s.Open.InOrca() })
 	for i := range maxQueue + 1 {
-		w.room.heard <- fmt.Sprint("kali, ", i+2)
+		w.room.say(fmt.Sprint("kali, ", i+2))
 	}
 	w.untilRoom(sayBusy)
 	for i := range maxQueue + 1 {
@@ -192,7 +206,7 @@ func TestARestartRepeatsNoUncertainSend(t *testing.T) {
 		w := newWorld(t)
 		w.orca.hang = make(chan struct{})
 		w.start()
-		w.room.heard <- "kali, hi"
+		w.room.say("kali, hi")
 		w.until("the send", func() bool { return w.state().Open != nil })
 		if s := w.state(); s.Open.InOrca() || s.Open.Text != "" || len(s.Queue) != 0 {
 			t.Errorf("the state is %+v", s)
@@ -273,7 +287,7 @@ func TestPostResults(t *testing.T) {
 				return err
 			}
 			w.start()
-			w.room.heard <- "kali, hi"
+			w.room.say("kali, hi")
 			w.untilRoom(c.want...)
 			w.until("nothing waits", func() bool { return len(w.state().Outbox) == 0 })
 			time.Sleep(30 * time.Millisecond)
@@ -290,7 +304,7 @@ func TestAnAnswerWaitsForTheRoom(t *testing.T) {
 	w.room.mu.Lock()
 	w.room.away = true
 	w.room.mu.Unlock()
-	w.room.heard <- "kali, hi"
+	w.room.say("kali, hi")
 	w.until("the answer waits", func() bool { return len(w.state().Outbox) == 1 })
 	if got := w.room.got(); got != "" {
 		t.Errorf("posted %q", got)

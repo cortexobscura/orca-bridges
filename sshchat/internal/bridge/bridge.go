@@ -65,7 +65,7 @@ type Orca interface {
 // Room is the part of the room that the bridge uses.
 type Room interface {
 	Run(ctx context.Context) error
-	Heard() <-chan string
+	Heard() <-chan room.Said
 	Ready() bool
 	Post(ctx context.Context, text string) error
 }
@@ -179,8 +179,8 @@ func (b *Bridge) Run(ctx context.Context) error {
 			}
 			cancel()
 			return errors.Join(Stop{err}, b.drain())
-		case text := <-b.room.Heard():
-			err = b.hear(text)
+		case said := <-b.room.Heard():
+			err = b.hear(said)
 		case apply := <-b.results:
 			b.pending--
 			err = apply()
@@ -222,10 +222,14 @@ func (b *Bridge) begin() error {
 }
 
 // hear takes a new public line of an owner.
-func (b *Bridge) hear(text string) error {
-	s := b.store
+func (b *Bridge) hear(said room.Said) error {
+	s, text := b.store, said.Text
 	if !addressed(text, b.cfg.Name) {
 		b.log.Debug("a line of an owner is not for the bridge")
+		return nil
+	}
+	if !said.Fresh(time.Now()) {
+		b.log.Warn("a line of an owner is dropped, because it waited in the bridge and can be old")
 		return nil
 	}
 	s.Last++

@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -69,11 +70,11 @@ func heard(t *testing.T, s *server, r *Room) []string {
 	var all []string
 	for {
 		select {
-		case text := <-r.Heard():
-			if text == last {
+		case said := <-r.Heard():
+			if said.Text == last {
 				return all
 			}
-			all = append(all, text)
+			all = append(all, said.Text)
 		case <-time.After(10 * time.Second):
 			t.Fatalf("the last line did not come after %q", all)
 		}
@@ -193,6 +194,191 @@ func TestNameIsTakenBack(t *testing.T) {
 				t.Errorf("posted %q", got)
 			}
 		})
+	}
+}
+
+// What was written in a sleep or while the network stood still comes later, on the
+// same connection. No line of that time is new.
+func TestLateLinesAreNotHeard(t *testing.T) {
+	t.Parallel()
+	for name, sleeps := range map[string]bool{"the computer sleeps": true, "the network stands": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var slept atomic.Int64
+			s := newServer(t)
+			r, l := enter(t, s, func(r *Room) {
+				// As in a sleep, only the clock on the wall goes on, and no timer sees it.
+				r.clock = func() time.Time { return time.Now().Round(0).Add(time.Duration(slept.Load())) }
+				r.confirmWait, r.checkEvery, r.fresh = time.Minute, 100*time.Millisecond, 2*time.Second
+				if sleeps {
+					r.checkEvery, r.fresh = 10*time.Second, 30*time.Second
+				}
+			})
+			until(t, "ready", r.Ready)
+			s.say(ownerKey, "alice", "kali, one")
+			if got := heard(t, s, r); !slices.Equal(got, []string{"kali, one"}) {
+				t.Fatalf("heard %q", got)
+			}
+			s.stall.Lock()
+			s.say(ownerKey, "alice", "kali, late order")
+			if !sleeps {
+				time.Sleep(300 * time.Millisecond) // A check comes between the lines, and is as late.
+			}
+			for range 2 {
+				s.say(ownerKey, "alice", "kali, late order")
+			}
+			if sleeps {
+				slept.Store(int64(55 * time.Second))
+			} else {
+				time.Sleep(2500 * time.Millisecond)
+			}
+			s.stall.Unlock()
+			until(t, "the late lines are dropped", func() bool { return strings.Count(l.String(), "it can be old") == 3 })
+			words := s.words()
+			until(t, "a new check", func() bool { return s.words() > words+1 || sleeps && s.words() > 1 })
+			time.Sleep(50 * time.Millisecond) // It comes back.
+			s.say(ownerKey, "alice", "kali, two")
+			if got := heard(t, s, r); !slices.Equal(got, []string{"kali, two"}) {
+				t.Errorf("heard %q", got)
+			}
+		})
+	}
+}
+
+func TestFresh(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	for after, want := range map[time.Time]bool{
+		now: true, now.Add(-29 * time.Second): true, now.Add(-31 * time.Second): false, {}: false,
+		// Somebody set the clock.
+		now.Round(0).Add(-31 * time.Second): false, now.Round(0).Add(time.Hour): false, now.Round(0).Add(time.Millisecond): true,
+	} {
+		if got := (Said{After: after, Limit: fresh}).Fresh(now); got != want {
+			t.Errorf("%v: %v", now.Sub(after), got)
+		}
+	}
+	// In a sleep only the clock on the wall goes on, and that one can be set back too.
+	if longer(time.Minute, time.Second) != time.Minute || longer(time.Second, time.Minute) != time.Minute || longer(-time.Minute, 0) < time.Hour {
+		t.Error("the wrong clock counts")
+	}
+}
+
+func TestLinesWaitWhileTheNameIsInDoubt(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	r, l := enter(t, s, func(r *Room) { r.confirmWait = 2 * time.Second })
+	until(t, "ready", r.Ready)
+	// An operator gives the bridge another name, and a stranger takes the free one.
+	s.mu.Lock()
+	s.rename(s.members["kali"], "nobody")
+	stranger := &member{key: strangerKey, name: "mallory"}
+	s.rename(stranger, "kali")
+	s.sayTo(nil, "msg "+ownerKey+"= alice kali, for the stranger")
+	s.mu.Unlock()
+	until(t, "the loss is noticed", func() bool { return strings.Contains(l.String(), "lost its name") })
+	s.mu.Lock()
+	s.sayTo(nil, "msg "+ownerKey+"= alice kali, for the stranger too")
+	s.rename(stranger, "mallory")
+	s.mu.Unlock()
+	until(t, "the name is back", func() bool { return joins(l) == 2 })
+	if got := heard(t, s, r); got != nil {
+		t.Errorf("heard %q", got)
+	}
+	// With another name that only looks like it, the line comes when the name is proven.
+	const text = "kali, for the bridge"
+	checked := false
+	s.on(func(line string) string {
+		if strings.HasPrefix(line, "/msg") && !checked {
+			checked = true
+			select {
+			case said := <-r.Heard():
+				t.Errorf("heard %q before the check", said.Text)
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		return ""
+	})
+	s.mu.Lock()
+	s.rename(stranger, "kali2")
+	s.sayTo(nil, "msg "+ownerKey+"= alice "+text)
+	s.mu.Unlock()
+	if got := heard(t, s, r); !slices.Equal(got, []string{text}) {
+		t.Errorf("heard %q", got)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !checked {
+		t.Error("the bridge did not look at its name")
+	}
+}
+
+func TestNoAnswerUnderAWrongName(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	r, l := enter(t, s, func(r *Room) { r.window = 500 * time.Millisecond })
+	until(t, "ready", r.Ready)
+	first := true
+	s.on(func(line string) string {
+		if first && strings.HasPrefix(line, "/msg") {
+			// The text must wait after the good check, and the new name comes in that time.
+			first = false
+			bridge := s.members["kali"]
+			bridge.out <- at(0) + " sys - - Message rejected: a test\n"
+			time.AfterFunc(100*time.Millisecond, func() {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				s.rename(bridge, "nobody")
+			})
+		}
+		return ""
+	})
+	post := func() error {
+		for {
+			if err := r.Post(context.Background(), "an answer"); err == nil || strings.Contains(err.Error(), "doubt") {
+				return err
+			}
+		}
+	}
+	if err := post(); !errors.Is(err, ErrNotSent) {
+		t.Errorf("got %v", err)
+	}
+	if got := s.posted(); len(got) != 0 {
+		t.Errorf("posted %q", got)
+	}
+	until(t, "the name is back", func() bool { return joins(l) == 2 })
+	if err := post(); err != nil {
+		t.Error(err)
+	}
+}
+
+// Each new name that looks like the bridge's one makes a check necessary.
+func TestAStrangerCannotHoldPostsBack(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	r, _ := enter(t, s, func(r *Room) {
+		r.window, r.takeWait, r.confirmWait = 100*time.Millisecond, 5*time.Second, 5*time.Second
+	})
+	until(t, "ready", r.Ready)
+	ctx, stop := context.WithCancel(context.Background())
+	var renames sync.WaitGroup
+	defer renames.Wait()
+	defer stop()
+	renames.Go(func() {
+		stranger := &member{key: strangerKey, name: "mallory"}
+		for i := 0; ctx.Err() == nil; i++ {
+			s.mu.Lock()
+			s.rename(stranger, "kali"+string(rune('a'+i%2)))
+			s.mu.Unlock()
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
+	for range 10 {
+		if err := r.Post(context.Background(), "an answer"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := heard(t, s, r); got != nil {
+		t.Errorf("heard %q", got)
 	}
 }
 
