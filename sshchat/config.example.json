@@ -1,0 +1,11 @@
+{
+  "server": "chat.example.org:2022",
+  "host_key_fingerprint": "SHA256:...",
+  "key_file": "/Users/you/.config/kali-sshchat/key",
+  "name": "kali",
+  "owner_fingerprints": ["SHA256:..."],
+  "bot_id": "00000000-0000-0000-0000-000000000000",
+  "chat_id": "new",
+  "mailbox_workspace": "/Users/you/a-folder-that-orca-has",
+  "state_file": "/Users/you/.config/kali-sshchat/state.json"
+}
