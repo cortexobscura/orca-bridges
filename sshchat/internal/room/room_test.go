@@ -295,7 +295,10 @@ func TestFresh(t *testing.T) {
 func TestLinesWaitWhileTheNameIsInDoubt(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	r, l := enter(t, s, func(r *Room) { r.confirmWait = 2 * time.Second })
+	r, l := enter(t, s, func(r *Room) {
+		r.confirmWait = 2 * time.Second
+		r.cfg.For = func(text string) bool { return text != "not for the bridge" }
+	})
 	until(t, "ready", r.Ready)
 	// An operator gives the bridge another name, and a stranger takes the free one.
 	s.mu.Lock()
@@ -303,10 +306,12 @@ func TestLinesWaitWhileTheNameIsInDoubt(t *testing.T) {
 	stranger := &member{key: strangerKey, name: "mallory"}
 	s.rename(stranger, "kali")
 	s.sayTo(nil, "msg "+ownerKey+"= alice kali, for the stranger")
+	s.sayTo(nil, "msg "+ownerKey+"= alice not for the bridge")
 	s.mu.Unlock()
 	until(t, "the loss is noticed", func() bool { return strings.Contains(l.String(), "lost its name") })
 	s.mu.Lock()
 	s.sayTo(nil, "msg "+ownerKey+"= alice kali, for the stranger too")
+	s.sayTo(nil, "msg "+ownerKey+"= alice not for the bridge")
 	s.rename(stranger, "mallory")
 	s.mu.Unlock()
 	until(t, "the name is back", func() bool { return joins(l) == 2 })

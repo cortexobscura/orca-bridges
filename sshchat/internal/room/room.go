@@ -24,6 +24,8 @@ type Config struct {
 	Name string
 	// Owners are the only keys whose lines the bridge passes on.
 	Owners []Fingerprint
+	// For reports whether the text of an owner is for the bridge. Without it all is.
+	For func(text string) bool
 }
 
 var nameForm = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,16}$`)
@@ -362,6 +364,10 @@ func (v *visit) handle(l line) {
 	switch l.kind {
 	case kindPublic:
 		if !v.owner(l.from) {
+			return
+		}
+		if v.cfg.For != nil && !v.cfg.For(l.text) {
+			v.log.Debug("a line of an owner is not for the bridge")
 			return
 		}
 		if !v.named && v.joined {

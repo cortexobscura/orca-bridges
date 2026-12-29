@@ -118,7 +118,8 @@ type Bridge struct {
 
 // New prepares a bridge from a checked configuration.
 func New(c Config, key room.Key, log *slog.Logger) *Bridge {
-	r := room.New(room.Config{Server: c.Server, HostKey: c.hostKey, Key: key, Name: c.Name, Owners: c.owners}, log)
+	r := room.New(room.Config{Server: c.Server, HostKey: c.hostKey, Key: key, Name: c.Name, Owners: c.owners,
+		For: func(text string) bool { return addressed(text, c.Name) }}, log)
 	return newBridge(c, r, orca.New(c.OrcaBin), log)
 }
 
