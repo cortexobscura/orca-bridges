@@ -324,7 +324,7 @@ by hand, another image than the pinned one: `go run ./cmd/matrix-probe live -ima
 
 ## dependencies
 
-only `internal/matrix` and its test package `internal/matrix/matrixtest` import code of others. a test checks this for each go file of the repository.
+in this bridge, only `internal/matrix` and its test package `internal/matrix/matrixtest` import code of others. a test checks this for each go file of the repository.
 
 - [mautrix-go](https://github.com/mautrix/go) and [go-util](https://github.com/mautrix/go-util), under the MPL-2.0. their source is at these links, in the versions of `go.mod`. no file of them is copied or changed here.
 - [modernc.org/sqlite](https://gitlab.com/cznic/sqlite), under BSD-3-Clause.
