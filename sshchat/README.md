@@ -133,14 +133,14 @@ the first word of the line is the name, with a space, a comma or a colon after i
 ## what it cannot do
 
 - **messages from the time when the bridge is away are lost.** this is also true for the seconds of a new connection, and for a sleep of this computer. nobody in the room is told, and only lines that the bridge got and dropped are in the log.
-- **a line can be up to 30 seconds late.** in a short gap the bridge cannot tell a late line from a new one, and passes it on. in a gap that is longer than 10 to 20 seconds it drops most of the lines, also some that are only seconds old. it hears new lines again when the network is back, in most cases at once. on a very slow network it can also drop a line that is new. and a question that the bridge accepted before a sleep still goes to the bot after it, when it is not older than an hour.
+- **a line can be up to 30 seconds late.** in a short gap the bridge cannot tell a late line from a new one, and passes it on. in a gap that is longer than 10 to 20 seconds it often drops lines that are only seconds old, too. this depends on when the gap begins, and on whether both directions stand still or only one. it hears new lines again when the network is back, in most cases at once. on a very slow network it can also drop a line that is new. and a question that the bridge accepted before a sleep still goes to the bot after it, when it is not older than an hour.
 - it does not encrypt, and cannot take back or edit a line. a line that you wrote is with the bot at once.
 - no files, no reactions, no replies to a line. with more questions at a time, nothing shows which answer is for which question; they come in order, but a late one can come at any time.
 - it does not see a line without the name, so the bot does not know what was said before.
-- **when an operator mutes the bridge, it neither hears nor answers.** the server then drops all that the bridge writes, also the message that proves its name. the bridge notices this after 10 to 20 seconds, and a question before that still reaches the bot. from then on questions are lost, and answers wait until the bridge is no longer muted. the log cannot tell a mute from a lost name, so it names both. nobody in the room is told.
-- when the network dies without a word, the server can keep the old session, with the reserved name, for some minutes. the bridge waits as a guest for that time.
+- **when an operator mutes the bridge, it neither hears nor answers.** the server then drops all that the bridge writes, also the message that proves its name. the bridge notices this after 10 to 20 seconds, and a question before that still reaches the bot. from then on questions are lost, and answers wait until the bridge is no longer muted. the log cannot tell a mute from a lost name, so it names both. a newer server also says to the bridge that it is muted, but the bridge does not read that. nobody in the room is told.
+- when the network dies without a word, the server can keep the old session, with the reserved name, for some minutes. a newer server gives a reserved name to the new session at once. with an older one the bridge waits as a guest for that time.
 - the bot cannot write by itself. it can only answer.
-- one room of one server, and one bridge for each name.
+- one room of one server, and one bridge for each name and each key. **do not run two copies.** a newer server closes the connection of the older one at each login with the same key, so the two put each other out: every few seconds at first, and later about two times a minute. the log then has `not connected` and `in the room` in turn. use the key of the bridge for no other client, for the same reason.
 
 ## development
 

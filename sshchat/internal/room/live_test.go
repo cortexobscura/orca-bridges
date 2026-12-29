@@ -553,12 +553,18 @@ func liveCuts(w *world) {
 	w.network.close(false)
 	w.inside()
 	w.expect("after the cut")
-	// The server keeps the old session, so the reserved name is taken.
+	// The server does not hear of this cut. A newer one gives the reserved name to the
+	// new session at once. An older one keeps the old session, so the name is taken.
 	end := w.network.cut(false)
-	wait(w.T, 60*time.Second, "a warning about the name", func() bool { return strings.Contains(w.log.String(), "does not have its name") })
-	w.alice.say("kali, order to a guest")
-	time.Sleep(time.Second)
-	end()
+	guest := func() bool { return strings.Contains(w.log.String(), "does not have its name") }
+	wait(w.T, 60*time.Second, "the bridge is back or a guest", func() bool {
+		return guest() || strings.Count(w.log.String(), `msg="in the room"`) > w.joined
+	})
+	if guest() {
+		w.alice.say("kali, order to a guest")
+		time.Sleep(time.Second)
+		end()
+	}
 	w.inside()
 	w.expect("after the old session")
 }
