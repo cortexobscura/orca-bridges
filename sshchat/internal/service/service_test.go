@@ -7,16 +7,21 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/cortexobscura/orca-bridges/core/statefile"
+	"github.com/cortexobscura/orca-bridges/sshchat/internal/bridge"
 )
 
 // The stand-in for launchctl keeps one service, and starts this test binary as its
-// bridge. The real one is never called.
+// bridge. As in the real one, the service is gone only when its process is. The real
+// one is never called.
 const launchctl = `#!/bin/sh
 cd "${0%/*}" || exit 9
 echo "$1" >> calls
@@ -25,18 +30,27 @@ print) test -f on || exit 113; test -f pid && kill -0 "$(cat pid)" 2>/dev/null &
 bootstrap) : > on
 	KALI_SSHCHAT_TEST_LOCK="$PWD/state.json.lock" "$(cat self)" >/dev/null 2>&1 </dev/null &
 	echo $! > pid ;;
-bootout) kill "$(cat pid)"; rm on ;;
+bootout) kill "$(cat pid)"; rm on
+	while test -f pid && kill -0 "$(cat pid)" 2>/dev/null; do sleep 0.01; done ;;
 esac
 `
 
-// TestMain lets the test binary be a bridge that has the lock of a state file.
+// TestMain lets the test binary be a bridge that has the lock of a state file until
+// SIGTERM.
 func TestMain(m *testing.M) {
 	if path := os.Getenv("KALI_SSHCHAT_TEST_LOCK"); path != "" {
+		end := make(chan os.Signal, 1)
+		signal.Notify(end, syscall.SIGTERM)
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 G703 -- a file of a test
-		if err != nil || statefile.Lock(f, statefile.IsHeld) != nil {
+		if err != nil || statefile.Lock(f, statefile.IsHeld) != nil || statefile.Sign(f, strconv.Itoa(os.Getpid())) != nil {
 			os.Exit(1)
 		}
-		time.Sleep(time.Minute)
+		select {
+		case <-end:
+		case <-time.After(time.Minute):
+		}
+		statefile.Release(f)
+		_ = os.Remove(filepath.Join(filepath.Dir(path), "pid")) // #nosec G703 -- a file of a test
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
@@ -130,6 +144,32 @@ func TestLifeOfTheAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	status(false, "automatic start: not installed")
+}
+
+// launchd does not know this bridge, so its process comes from the lock.
+func TestStopEndsABridgeOfAPerson(t *testing.T) {
+	var out bytes.Buffer
+	a, dir := newAgent(t, &out)
+	state := filepath.Join(dir, "state.json")
+	cmd := exec.Command(os.Args[0]) // #nosec G204 -- this test binary.
+	cmd.Env = append(os.Environ(), "KALI_SSHCHAT_TEST_LOCK="+state+".lock")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	err := a.Until(a.StartWait, "the bridge does not run", func() (bool, error) {
+		pid, _, err := bridge.Running(state)
+		return pid == cmd.Process.Pid, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if _, running, err := bridge.Running(state); running || err != nil {
+		t.Errorf("running %v, %v", running, err)
+	}
 }
 
 func TestInstallChangesNothingWhenItCannotRun(t *testing.T) {
