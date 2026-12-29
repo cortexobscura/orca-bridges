@@ -137,7 +137,7 @@ func inTerminal(t *testing.T, cmd *exec.Cmd) (person *os.File, s *screen) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() })
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 	return person, s
 }
 

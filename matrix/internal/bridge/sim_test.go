@@ -585,7 +585,11 @@ func (o *simOrca) Wait(_ context.Context, box string, wait time.Duration) ([]orc
 	o.held = append(o.held, h)
 	(*sim)(o).release()
 	o.lock.Unlock()
-	<-h.ready
+	select {
+	case <-h.ready:
+	case <-o.t.Context().Done(): // the test is over, and nobody releases it
+		return nil, errKilled
+	}
 	return o.letters("Wait", box, false)
 }
 
