@@ -7,6 +7,7 @@ check:
 	$(MAKE) -C deltachat check
 	$(MAKE) -C matrix check
 	$(MAKE) -C peer check
+	$(MAKE) -C sshchat check
 
 # copies the page to dist/site.
 site:

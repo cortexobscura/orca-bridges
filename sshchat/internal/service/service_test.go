@@ -1,0 +1,151 @@
+package service
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cortexobscura/orca-bridges/core/statefile"
+)
+
+// The stand-in for launchctl keeps one service, and starts this test binary as its
+// bridge. The real one is never called.
+const launchctl = `#!/bin/sh
+cd "${0%/*}" || exit 9
+echo "$1" >> calls
+case "$1" in
+print) test -f on || exit 113; test -f pid && kill -0 "$(cat pid)" 2>/dev/null && echo "	pid = $(cat pid)"; exit 0 ;;
+bootstrap) : > on
+	KALI_SSHCHAT_TEST_LOCK="$PWD/state.json.lock" "$(cat self)" >/dev/null 2>&1 </dev/null &
+	echo $! > pid ;;
+bootout) kill "$(cat pid)"; rm on ;;
+esac
+`
+
+// TestMain lets the test binary be a bridge that has the lock of a state file.
+func TestMain(m *testing.M) {
+	if path := os.Getenv("KALI_SSHCHAT_TEST_LOCK"); path != "" {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 G703 -- a file of a test
+		if err != nil || statefile.Lock(f, statefile.IsHeld) != nil {
+			os.Exit(1)
+		}
+		time.Sleep(time.Minute)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func write(t *testing.T, path, text string, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newAgent returns an agent whose files are all in a folder of the test.
+func newAgent(t *testing.T, out *bytes.Buffer) (*Agent, string) {
+	t.Helper()
+	dir := t.TempDir()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "launchctl"), launchctl, 0o700)
+	write(t, filepath.Join(dir, "self"), self, 0o600)
+	write(t, filepath.Join(dir, "orca"), "#!/bin/sh\n", 0o700)
+	// #nosec G204 -- a fixed program with a path of the test.
+	if text, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", filepath.Join(dir, "key")).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, text)
+	}
+	print := func() string {
+		b := make([]byte, 32)
+		_, _ = rand.Read(b)
+		return "SHA256:" + base64.RawStdEncoding.EncodeToString(b)
+	}
+	b, err := json.Marshal(map[string]any{
+		"server": "127.0.0.1:1", "host_key_fingerprint": print(), "key_file": filepath.Join(dir, "key"), "name": "kali", "owner_fingerprints": []string{print()},
+		"bot_id": "00000000-0000-4000-8000-000000000001", "mailbox_workspace": "/w", "state_file": filepath.Join(dir, "state.json"), "orca_bin": filepath.Join(dir, "orca"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, "config.json")
+	write(t, config, string(b), 0o600)
+	a, err := New(config, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Label, a.Bin = "test.kali-sshchat", filepath.Join(dir, "kali-sshchat")
+	a.File, a.Log = filepath.Join(dir, "test.plist"), filepath.Join(dir, "log")
+	a.Control, a.Systemd = filepath.Join(dir, "launchctl"), false
+	a.Patience, a.StartWait, a.Poll = 20*time.Second, 20*time.Second, 10*time.Millisecond
+	t.Cleanup(func() { _ = a.Unload() })
+	return a, dir
+}
+
+func TestLifeOfTheAgent(t *testing.T) {
+	var out bytes.Buffer
+	a, _ := newAgent(t, &out)
+	status := func(want bool, texts ...string) {
+		t.Helper()
+		out.Reset()
+		running, err := a.Status()
+		if err != nil || running != want {
+			t.Errorf("running %v, %v", running, err)
+		}
+		for _, text := range texts {
+			if !strings.Contains(out.String(), text) {
+				t.Errorf("no %q in\n%s", text, out.String())
+			}
+		}
+	}
+	status(false, "bridge: not running", "automatic start: not installed", "questions: 0 waiting")
+	if err := a.Start(); err == nil {
+		t.Error("it starts with no installation")
+	}
+	if err := a.Install(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(a.File)
+	if err != nil || !strings.Contains(string(b), "<string>"+a.Config+"</string>") || !strings.Contains(string(b), "<string>service</string>") {
+		t.Errorf("%v\n%s", err, b)
+	}
+	status(true, "bridge: running", "automatic start: on")
+	if err = a.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	status(false, "automatic start: installed, stopped")
+	if err = a.Start(); err != nil {
+		t.Fatal(err)
+	}
+	status(true)
+	if err = a.Uninstall(); err != nil {
+		t.Fatal(err)
+	}
+	status(false, "automatic start: not installed")
+}
+
+func TestInstallChangesNothingWhenItCannotRun(t *testing.T) {
+	for name, spoil := range map[string]func(dir string){
+		"an open key": func(dir string) { _ = os.Chmod(filepath.Join(dir, "key"), 0o644) }, // #nosec G302 -- the fault of this test
+		"no orca":     func(dir string) { _ = os.Remove(filepath.Join(dir, "orca")) },
+		"no config":   func(dir string) { _ = os.Remove(filepath.Join(dir, "config.json")) },
+	} {
+		var out bytes.Buffer
+		a, dir := newAgent(t, &out)
+		spoil(dir)
+		if err := a.Install(); err == nil {
+			t.Errorf("%s: installed", name)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "calls")); err == nil {
+			t.Errorf("%s: launchctl was called", name)
+		}
+	}
+}
