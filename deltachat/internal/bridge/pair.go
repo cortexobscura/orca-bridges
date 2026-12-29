@@ -57,7 +57,9 @@ type Core interface {
 	Stop()
 }
 
-// Listen passes the events of an account on, until core or ctx ends.
+// Listen passes the events of an account on, until core or ctx ends. After the end
+// of core, it keeps what fits in the channel and waits for no reader, because the
+// reader can be gone.
 func Listen(ctx context.Context, c Core, account uint32) <-chan deltachat.Event {
 	events := make(chan deltachat.Event, 1000)
 	go func() {
@@ -70,6 +72,13 @@ func Listen(ctx context.Context, c Core, account uint32) <-chan deltachat.Event 
 			for _, e := range batch {
 				select {
 				case events <- e:
+					continue // also when core has ended
+				default:
+				}
+				select {
+				case events <- e:
+				case <-c.Done():
+					return
 				case <-ctx.Done():
 					return
 				}
