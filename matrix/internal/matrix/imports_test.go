@@ -14,12 +14,17 @@ import (
 
 // TestOnlyThisPackageHasTheLibrary keeps the dependencies of this bridge, and the
 // ssh client of sshchat, out of the rest of the repository, which has the standard
-// library alone. It reads
-// each go file, so no build tag and no name of a system hides an import, and a
-// saved result of the test does not count after a change of any of them.
+// library alone. A folder of the list can import only what stands there, and what is
+// below that. The test reads each go file, so no build tag and no name of a system
+// hides an import, and a saved result of the test does not count after a change of any
+// of them.
 func TestOnlyThisPackageHasTheLibrary(t *testing.T) {
 	const module = "github.com/cortexobscura/orca-bridges/"
-	allowed := []string{"matrix/internal/matrix", "matrix/internal/matrix/matrixtest", "sshchat/internal/room"}
+	allowed := map[string][]string{
+		"matrix/internal/matrix":            {"go.mau.fi/util", "maunium.net/go/mautrix", "modernc.org/sqlite"},
+		"matrix/internal/matrix/matrixtest": {"maunium.net/go/mautrix"},
+		"sshchat/internal/room":             {"golang.org/x/crypto/ssh"},
+	}
 	root := filepath.Join("..", "..", "..")
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
 		t.Fatal("this is not the top of the repository:", err)
@@ -55,7 +60,7 @@ func TestOnlyThisPackageHasTheLibrary(t *testing.T) {
 				continue
 			}
 			seen[folder] = true
-			if !slices.Contains(allowed, folder) {
+			if !slices.ContainsFunc(allowed[folder], func(l string) bool { return one == l || strings.HasPrefix(one, l+"/") }) {
 				t.Errorf("%s imports %s", name, one)
 			}
 		}
@@ -64,7 +69,7 @@ func TestOnlyThisPackageHasTheLibrary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, folder := range allowed {
+	for folder := range allowed {
 		if !seen[folder] {
 			t.Errorf("the test does not see the imports of %s", folder)
 		}
