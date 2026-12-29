@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	go.mau.fi/util v0.12.1-0.20261216160501-f1666fa6a536
+	golang.org/x/crypto v0.62.0
 	maunium.net/go/mautrix v0.34.1-0.20261221173727-b434381db85b
 	modernc.org/sqlite v1.64.0
 )
@@ -22,7 +23,6 @@ require (
 	github.com/tidwall/match v1.2.0 // indirect
 	github.com/tidwall/pretty v1.3.1 // indirect
 	github.com/tidwall/sjson v1.2.12 // indirect
-	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/exp v0.0.0-20261214193729-c46b427933ef // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
