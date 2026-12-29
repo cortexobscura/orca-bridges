@@ -306,7 +306,7 @@ func TestTheStreamIsAlwaysRead(t *testing.T) {
 
 func TestTheReaderWaitsForNobody(t *testing.T) {
 	out, in := io.Pipe()
-	k := &conn{lines: make(chan line, maxWaiting)}
+	k := &conn{lines: make(chan line, maxWaiting), done: make(chan struct{})}
 	go k.read(out, slog.New(slog.DiscardHandler), func(line) bool { return true })
 	done := make(chan struct{})
 	go func() {
@@ -325,6 +325,7 @@ func TestTheReaderWaitsForNobody(t *testing.T) {
 	for range k.lines {
 		n++
 	}
+	k.keepAlive() // It ends with the connection.
 	if n < maxWaiting || n > maxWaiting+1 || !errors.Is(k.err, io.EOF) {
 		t.Errorf("%d lines, %v", n, k.err)
 	}

@@ -73,6 +73,7 @@ type conn struct {
 	// lines ends when the connection does. err is why, and can be read then.
 	lines chan line
 	err   error
+	done  chan struct{} // It is closed then too.
 }
 
 // dial connects and starts the stream. Only lines that matter are kept.
@@ -135,7 +136,7 @@ func open(raw net.Conn, c Config, log *slog.Logger, matters func(line) bool) (*c
 	if err = s.Shell(); err != nil {
 		return nil, err
 	}
-	k := &conn{client: client, in: in, lines: make(chan line, maxWaiting)}
+	k := &conn{client: client, in: in, lines: make(chan line, maxWaiting), done: make(chan struct{})}
 	go k.read(out, log, matters)
 	go k.keepAlive()
 	return k, nil
@@ -144,6 +145,7 @@ func open(raw net.Conn, c Config, log *slog.Logger, matters func(line) bool) (*c
 // read passes the lines on until the stream ends.
 func (k *conn) read(out io.Reader, log *slog.Logger, matters func(line) bool) {
 	defer close(k.lines)
+	defer close(k.done)
 	r := bufio.NewReaderSize(out, maxRaw)
 	warned, long := false, false
 	for {
@@ -178,8 +180,14 @@ func (k *conn) read(out io.Reader, log *slog.Logger, matters func(line) bool) {
 
 // keepAlive ends a connection whose other side does not answer.
 func (k *conn) keepAlive() {
+	t := time.NewTicker(aliveEvery)
+	defer t.Stop()
 	for {
-		time.Sleep(aliveEvery)
+		select {
+		case <-k.done:
+			return
+		case <-t.C:
+		}
 		dead := time.AfterFunc(aliveWait, func() { _ = k.client.Close() })
 		_, _, err := k.client.SendRequest("keepalive@openssh.com", true, nil)
 		dead.Stop()
