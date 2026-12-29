@@ -168,4 +168,23 @@ func TestPace(t *testing.T) {
 	if p.wait(now, 1, 1, false) != paceWindow {
 		t.Error("no wait after a refusal")
 	}
+	// Lines with no answer can come to the server all at once, when a stall ends.
+	p = pace{window: paceWindow}
+	for range paceLines {
+		if p.wait(now, 1, 1, false) != 0 {
+			t.Error("a line waits with no reason")
+		}
+		p.add(now, 1)
+		now = now.Add(10 * time.Second)
+	}
+	if p.wait(now, 1, 1, false) == 0 {
+		t.Error("a line more than the limit is on the way")
+	}
+	if p.wait(now.Add(openWait), 1, 1, false) != 0 {
+		t.Error("a line with no answer counts for ever")
+	}
+	p.answered(now)
+	if p.wait(now, 1, 1, false) != paceWindow {
+		t.Error("the server got the lines only now")
+	}
 }

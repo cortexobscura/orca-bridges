@@ -125,6 +125,7 @@ type proxy struct {
 	mu       sync.Mutex
 	shut     bool
 	pairs    [][2]net.Conn
+	still    sync.RWMutex // Locked, it holds all back, and nothing is lost.
 }
 
 func newProxy(t *testing.T, server string) *proxy {
@@ -152,9 +153,9 @@ func newProxy(t *testing.T, server string) *proxy {
 			}
 			p.pairs = append(p.pairs, [2]net.Conn{a, b})
 			p.mu.Unlock()
-			go func() { _, _ = io.Copy(a, b); _ = a.Close() }()
+			go func() { p.copy(a, b); _ = a.Close() }()
 			go func() {
-				_, _ = io.Copy(b, a)
+				p.copy(b, a)
 				p.mu.Lock()
 				defer p.mu.Unlock()
 				if slices.Contains(p.pairs, [2]net.Conn{a, b}) {
@@ -164,6 +165,19 @@ func newProxy(t *testing.T, server string) *proxy {
 		}
 	}()
 	return p
+}
+
+func (p *proxy) copy(to, from net.Conn) {
+	b := make([]byte, 32<<10)
+	for {
+		n, err := from.Read(b)
+		p.still.RLock()
+		_, bad := to.Write(b[:n])
+		p.still.RUnlock()
+		if err != nil || bad != nil {
+			return
+		}
+	}
 }
 
 // cut ends the connections of the bridge. Without all, the server does not hear of
@@ -451,7 +465,7 @@ func TestLive(t *testing.T) {
 	for name, part := range map[string]func(*world){
 		"who is heard": liveOwner, "burst and long answers": liveBurst, "long session": liveSession,
 		"cuts and a taken name": liveCuts, "server restart": liveRestart, "bridge restart and host key": liveStop,
-		"freeze": liveFreeze, "rename and mute": liveOperator,
+		"freeze": liveFreeze, "stall": liveStall, "rename and mute": liveOperator,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -586,6 +600,30 @@ func liveFreeze(w *world) {
 	}
 	time.Sleep(5 * time.Second)
 	w.expect("after the freeze")
+	if strings.Contains(w.log.String(), "not connected") {
+		w.Error("the connection did not hold, so this proves nothing")
+	}
+}
+
+// The network stands still in both ways, and loses nothing. The cleanup of the world
+// checks that the server then refuses no line.
+func liveStall(w *world) {
+	w.serve(w.host, true)
+	w.alice = enter(w.T, w.address, "alice", "bot", w.owner)
+	w.run()
+	w.inside()
+	w.expect("one")
+	// So the second try of the bridge has ended when the stall does.
+	time.Sleep(6 * time.Second)
+	w.network.still.Lock()
+	w.alice.say("kali, order of the stall")
+	time.Sleep(26 * time.Second)
+	w.network.still.Unlock()
+	time.Sleep(time.Second)
+	w.expect("two seconds after the stall")
+	if n := strings.Count(w.log.String(), "a line of an owner is lost"); n != 1 {
+		w.Errorf("%d warnings for 1 lost line", n)
+	}
 	if strings.Contains(w.log.String(), "not connected") {
 		w.Error("the connection did not hold, so this proves nothing")
 	}

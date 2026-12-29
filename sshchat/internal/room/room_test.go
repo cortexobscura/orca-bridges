@@ -142,6 +142,9 @@ func TestOldLinesAreNotHeardAfterAReconnect(t *testing.T) {
 	if got := heard(t, s, r); !slices.Equal(got, []string{"kali, two"}) {
 		t.Errorf("heard %q", got)
 	}
+	if strings.Contains(l.String(), lostLine) {
+		t.Errorf("the log has a warning for old lines:\n%s", l)
+	}
 }
 
 func TestNameIsTakenBack(t *testing.T) {
@@ -181,6 +184,9 @@ func TestNameIsTakenBack(t *testing.T) {
 			until(t, "the name is back", r.Ready)
 			if got := heard(t, s, r); got != nil {
 				t.Errorf("heard %q", got)
+			}
+			if text := l.String(); strings.Count(text, lostLine) != 1 || strings.Contains(text, "for the guest") {
+				t.Errorf("the log does not name the one lost line, or has its text:\n%s", text)
 			}
 			// Somebody with the rights renames it.
 			s.mu.Lock()
@@ -245,6 +251,29 @@ func TestLateLinesAreNotHeard(t *testing.T) {
 	}
 }
 
+// A stall that is longer than the wait for a check must not make the bridge deaf when
+// it is over. The next try would come only after a minute here.
+func TestNewLinesAreHeardRightAfterAStall(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	r, l := enter(t, s, func(r *Room) { r.checkEvery, r.claimWait = 50*time.Millisecond, time.Minute })
+	until(t, "ready", r.Ready)
+	s.stall.Lock()
+	s.say(ownerKey, "alice", "kali, first order of the stall")
+	until(t, "the tries end", func() bool { return strings.Contains(l.String(), "does not have its name") })
+	s.stall.Unlock()
+	until(t, "the bridge is back", func() bool { return joins(l) == 2 })
+	s.say(ownerKey, "alice", "kali, new")
+	if got := heard(t, s, r); len(got) == 0 || got[len(got)-1] != "kali, new" {
+		t.Errorf("heard %q", got)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n := strings.Count(strings.Join(s.got, "\n"), "/nick"); n != 1 {
+		t.Errorf("%d times /nick, and only the join needs it", n)
+	}
+}
+
 func TestFresh(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -283,6 +312,9 @@ func TestLinesWaitWhileTheNameIsInDoubt(t *testing.T) {
 	until(t, "the name is back", func() bool { return joins(l) == 2 })
 	if got := heard(t, s, r); got != nil {
 		t.Errorf("heard %q", got)
+	}
+	if n := strings.Count(l.String(), lostLine); n != 2 { // One was held, and one came later.
+		t.Errorf("%d warnings for 2 lost lines:\n%s", n, l)
 	}
 	// With another name that only looks like it, the line comes when the name is proven.
 	const text = "kali, for the bridge"

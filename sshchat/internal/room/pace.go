@@ -12,11 +12,15 @@ const (
 	byteWindow = 61 * time.Second
 	maxBytes   = 22000
 	overhead   = 100 // of SSH, for each line
+	// While the network stands still the lines wait on the way, and the server gets all of
+	// them at once. After this time the connection has ended, or the server got them.
+	openWait = aliveEvery + aliveWait
 )
 
 type sentLine struct {
 	at    time.Time
 	bytes int
+	open  bool // The server said nothing since then.
 }
 
 // pace knows when the next line can go.
@@ -33,6 +37,15 @@ func (p *pace) wait(now time.Time, lines, bytes int, answer bool) time.Duration 
 		p.sent = p.sent[1:]
 	}
 	wait := p.held.Sub(now)
+	open := lines
+	for _, s := range p.sent {
+		if s.open && now.Sub(s.at) < openWait {
+			open++
+		}
+	}
+	if open > paceLines {
+		wait = max(wait, time.Second)
+	}
 	if n := len(p.sent) + lines - 1; n >= paceLines {
 		wait = max(wait, p.sent[n-paceLines].at.Add(p.window).Sub(now))
 	}
@@ -51,7 +64,17 @@ func (p *pace) wait(now time.Time, lines, bytes int, answer bool) time.Duration 
 }
 
 func (p *pace) add(now time.Time, bytes int) {
-	p.sent = append(p.sent, sentLine{now, bytes + overhead})
+	p.sent = append(p.sent, sentLine{now, bytes + overhead, true})
+}
+
+// answered is after an answer of the server. The lines that waited for one can have
+// come to it only now.
+func (p *pace) answered(now time.Time) {
+	for i := range p.sent {
+		if s := &p.sent[i]; s.open {
+			s.at, s.open = now, false
+		}
+	}
 }
 
 // hold is after a refusal of the server: a whole window with no line.

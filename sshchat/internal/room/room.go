@@ -214,9 +214,21 @@ type visit struct {
 	// private message comes back. held has the lines of owners from that time.
 	doubt bool
 	held  []Said
-	// sent is when the last private message went out, and proven is the same for the
-	// last one that came back.
-	sent, proven time.Time
+	// asked has the last private messages that did not come back. Each can still come
+	// after a stall, and proves the same then. proven is when the last one that came
+	// back went out.
+	asked  []asked
+	proven time.Time
+	// told is after a word of the server that can be an answer to the last private
+	// message. Without one the bridge has no reason to think that its name is gone.
+	told bool
+	// joined is after the first answer of the server, and so after the old lines.
+	joined bool
+}
+
+type asked struct {
+	word string
+	sent time.Time
 }
 
 func (r *Room) visit(ctx context.Context) error {
@@ -225,7 +237,7 @@ func (r *Room) visit(ctx context.Context) error {
 		return err
 	}
 	defer c.close()
-	v := &visit{Room: r, conn: c, pace: pace{window: r.window}}
+	v := &visit{Room: r, conn: c, pace: pace{window: r.window}, told: true}
 	return v.run(ctx)
 }
 
@@ -291,25 +303,22 @@ func (v *visit) check(ctx context.Context) error {
 }
 
 // claim takes the name, which the bridge does not have after a login as Guest<N> or
-// after a rename. When it has it already, the server only says so.
+// after a rename. When it has it already, the server only says so. When the server said
+// nothing at all, the private message is enough: the network can stand still, and each
+// more line counts for the limit of the server when it goes on.
 func (v *visit) claim(ctx context.Context, tries int) error {
 	if tries > 0 {
-		if err := v.pause(ctx, v.claimWait); err != nil {
+		if err := v.await(ctx, v.claimWait, &v.named); err != nil || v.named {
 			return err
 		}
 	}
-	if _, err := v.write(ctx, "/nick "+v.cfg.Name, false); err != nil {
-		return err
+	if v.told {
+		if _, err := v.write(ctx, "/nick "+v.cfg.Name, false); err != nil {
+			return err
+		}
 	}
-	ok, err := v.confirm(ctx)
-	if err != nil {
+	if _, err := v.confirm(ctx); err != nil || v.named {
 		return err
-	}
-	if ok {
-		v.named = true
-		v.ready.Store(true)
-		v.log.Info("in the room", "name", v.cfg.Name)
-		return nil
 	}
 	if tries%30 == 0 {
 		v.log.Warn("the bridge does not have its name, so it neither hears nor answers; it tries again. somebody else can have the name, or an operator muted the bridge", "name", v.cfg.Name, "retry_in", v.claimWait)
@@ -320,8 +329,32 @@ func (v *visit) claim(ctx context.Context, tries int) error {
 func (v *visit) lose() {
 	v.named = false
 	v.ready.Store(false)
+	if len(v.held) > 0 {
+		v.log.Warn(lostLine, "lines", len(v.held))
+	}
 	v.held = nil
 	v.log.Warn("the bridge's own message did not come back, so it neither hears nor answers for now. it lost its name, an operator muted it, or the network is slow", "name", v.cfg.Name)
+}
+
+const lostLine = "a line of an owner is lost, because the bridge could not prove its name at that time"
+
+// prove takes a private message of the bridge that came back, also a late one. The
+// server handled it after all that came before it, so the name is right.
+func (v *visit) prove(i int) {
+	a := v.asked[i]
+	v.asked = v.asked[i+1:]
+	v.back = v.back || a.word == v.word
+	v.proven, v.doubt, v.joined = a.sent, false, true
+	v.pace.answered(time.Now())
+	for _, said := range v.held {
+		v.pass(said)
+	}
+	v.held = nil
+	if !v.named {
+		v.named = true
+		v.ready.Store(true)
+		v.log.Info("in the room", "name", v.cfg.Name)
+	}
 }
 
 // handle takes one line.
@@ -329,6 +362,10 @@ func (v *visit) handle(l line) {
 	switch l.kind {
 	case kindPublic:
 		if !v.owner(l.from) {
+			return
+		}
+		if !v.named && v.joined {
+			v.log.Warn(lostLine, "lines", 1)
 			return
 		}
 		if !v.named {
@@ -344,23 +381,23 @@ func (v *visit) handle(l line) {
 			v.log.Error("too many lines of owners wait, and one is dropped")
 		}
 	case kindPrivate:
-		if v.word != "" && l.from == v.cfg.Key.Fingerprint() && l.text == v.word && strings.EqualFold(l.name, v.cfg.Name) {
-			v.back, v.proven, v.doubt = true, v.sent, false
-			for _, said := range v.held {
-				v.pass(said)
-			}
-			v.held = nil
+		i := slices.IndexFunc(v.asked, func(a asked) bool { return a.word == l.text })
+		if i >= 0 && l.from == v.cfg.Key.Fingerprint() && strings.EqualFold(l.name, v.cfg.Name) {
+			v.prove(i)
 		} else if v.owner(l.from) {
 			v.log.Info("a private message of an owner is ignored; the bridge answers only in the room")
 		}
 	case kindSystem:
+		// It is for the bridge alone, so it is never one of the old lines.
+		v.told, v.joined = true, true
+		v.pace.answered(time.Now())
 		if strings.HasPrefix(l.text, "Message rejected:") {
 			v.rejected++
 			v.pace.hold(time.Now())
 			v.log.Warn("the server rejected a line", "reason", l.text)
 		}
 	case kindAnnounce:
-		v.doubt = true
+		v.doubt, v.told = true, true
 	}
 }
 
@@ -379,9 +416,14 @@ func (v *visit) pass(said Said) {
 
 // pause waits, and handles what comes.
 func (v *visit) pause(ctx context.Context, d time.Duration) error {
+	return v.await(ctx, d, new(bool))
+}
+
+// await is a pause that ends early when done is true.
+func (v *visit) await(ctx context.Context, d time.Duration, done *bool) error {
 	t := time.NewTimer(d)
 	defer t.Stop()
-	for {
+	for !*done {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -394,58 +436,58 @@ func (v *visit) pause(ctx context.Context, d time.Duration) error {
 			v.handle(l)
 		}
 	}
+	return nil
+}
+
+// turn waits until a line of this size can go.
+func (v *visit) turn(ctx context.Context, bytes int, answer bool) error {
+	for {
+		d := v.pace.wait(time.Now(), 1, bytes, answer)
+		if d == 0 {
+			return ctx.Err()
+		}
+		if err := v.pause(ctx, d); err != nil {
+			return err
+		}
+	}
+}
+
+func (v *visit) send(text string) error {
+	v.pace.add(time.Now(), len(text))
+	_, err := v.conn.in.Write([]byte(text + "\n"))
+	return err
 }
 
 // write sends one line when its time comes. began is false when nothing of it went
 // out. An answer does not go out when the name came in doubt in the meantime.
 func (v *visit) write(ctx context.Context, text string, answer bool) (began bool, err error) {
-	for {
-		d := v.pace.wait(time.Now(), 1, len(text), answer)
-		if d == 0 {
-			break
-		}
-		if err = v.pause(ctx, d); err != nil {
-			return false, err
-		}
-	}
-	if err = ctx.Err(); err != nil {
+	if err = v.turn(ctx, len(text), answer); err != nil {
 		return false, err
 	}
 	if answer && v.doubt {
 		return false, errors.New("the name is in doubt")
 	}
-	v.pace.add(time.Now(), len(text))
-	if !answer {
-		v.sent = v.clock() // Before the write, so that it is never too late.
-	}
-	_, err = v.conn.in.Write([]byte(text + "\n"))
-	return true, err
+	return true, v.send(text)
 }
 
 // confirm writes the private message to the bridge's own name, and reports whether
 // it came back.
 func (v *visit) confirm(ctx context.Context) (bool, error) {
-	v.word, v.back = rand.Text(), false
+	v.word, v.back, v.told = rand.Text(), false, false
 	defer func() { v.word = "" }()
-	if _, err := v.write(ctx, "/msg "+v.cfg.Name+" "+v.word, false); err != nil {
+	text := "/msg " + v.cfg.Name + " " + v.word
+	if err := v.turn(ctx, len(text), false); err != nil {
 		return false, err
 	}
-	t := time.NewTimer(v.confirmWait)
-	defer t.Stop()
-	for !v.back {
-		select {
-		case <-ctx.Done():
-			return false, ctx.Err()
-		case <-t.C:
-			return false, nil
-		case l, open := <-v.conn.lines:
-			if !open {
-				return false, v.conn.err
-			}
-			v.handle(l)
-		}
+	// The time is from before the write, so that it is never too late. No more messages
+	// than the pace allows can be on the way.
+	v.asked = append(v.asked, asked{v.word, v.clock()})
+	v.asked = v.asked[max(0, len(v.asked)-paceLines):]
+	if err := v.send(text); err != nil {
+		return false, err
 	}
-	return true, nil
+	err := v.await(ctx, v.confirmWait, &v.back)
+	return v.back, err
 }
 
 // post writes a line between two confirms. The first proves the name, and the
