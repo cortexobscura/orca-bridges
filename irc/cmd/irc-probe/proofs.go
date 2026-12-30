@@ -71,6 +71,12 @@ func expect(ok bool, format string, args ...any) error {
 	return fmt.Errorf(format, args...)
 }
 
+// allowed is the gate of the bridge.
+func allowed(m mail.Mail, bot string, owners []string) bool {
+	owner, _ := mail.Gate(m, bot, owners)
+	return owner != ""
+}
+
 // first gives the first error.
 func first(errs ...error) error {
 	for _, err := range errs {
@@ -136,7 +142,7 @@ func tags(ctx context.Context, l *lab.Lab, settings ...string) error {
 		if err = expect(m.Account == one.account && m.ID != "" && !m.Time.IsZero(), "the bot got %v", m); err != nil {
 			return err
 		}
-		if err = expect(mail.Allowed(m, "bot", []string{"owner"}) == one.may, "the gate is wrong for %v", m); err != nil {
+		if err = expect(allowed(m, "bot", []string{"owner"}) == one.may, "the gate is wrong for %v", m); err != nil {
 			return err
 		}
 	}
@@ -222,7 +228,7 @@ func nicks(ctx context.Context, l *lab.Lab, guarded, fixed bool, settings ...str
 				if err != nil {
 					return err
 				}
-				if err = expect(m.Nick == nick && m.Account == account && !mail.Allowed(m, "bot", []string{"alice"}), "the bot got %v", m); err != nil {
+				if err = expect(m.Nick == nick && m.Account == account && !allowed(m, "bot", []string{"alice"}), "the bot got %v", m); err != nil {
 					return err
 				}
 				if nick == "alice" {
@@ -252,7 +258,7 @@ func nicks(ctx context.Context, l *lab.Lab, guarded, fixed bool, settings ...str
 	}
 	m, err := bot.Wait(ctx, "by the twin")
 	l.Note("%v", m)
-	return first(err, expect(m.Account == "a1ice" && !mail.Allowed(m, "bot", []string{"alice"}), "the bot got %v", m))
+	return first(err, expect(m.Account == "a1ice" && !allowed(m, "bot", []string{"alice"}), "the bot got %v", m))
 }
 
 func forge(ctx context.Context, l *lab.Lab) error {
@@ -481,7 +487,7 @@ func noTag(ctx context.Context, l *lab.Lab) error {
 	}
 	m, err := bot.Wait(ctx, "by the owner")
 	l.Note("without it, the bot gets %v", m)
-	return first(err, expect(m.Account == "" && !mail.Allowed(m, "bot", []string{"alice"}), "the bot got %v", m))
+	return first(err, expect(m.Account == "" && !allowed(m, "bot", []string{"alice"}), "the bot got %v", m))
 }
 
 // withLogin adds sasl for a client that made its account in this connection.
@@ -659,7 +665,7 @@ func away(ctx context.Context, l *lab.Lab) error {
 	}
 	for _, m := range old {
 		l.Note("history: %v at %s", m, m.Time.Format(mail.TimeForm))
-		if err = expect(mail.Allowed(m, "bot", []string{"alice"}) && !m.Time.IsZero(), "the history has %v", m); err != nil {
+		if err = expect(allowed(m, "bot", []string{"alice"}) && !m.Time.IsZero(), "the history has %v", m); err != nil {
 			return err
 		}
 	}
@@ -1072,7 +1078,7 @@ func ownerAway(ctx context.Context, l *lab.Lab) error {
 	// the bot finds its own message too, and it is no order.
 	own, err := bot.History("LATEST", "alice", "*", "10")
 	l.Note("the bot finds %v", own)
-	return first(err, expect(len(own) == 1 && own[0].ID == old[0].ID && own[0].Account == "bot" && !mail.Allowed(own[0], "bot", []string{"alice", "bot"}), "the history is %v", own))
+	return first(err, expect(len(own) == 1 && own[0].ID == old[0].ID && own[0].Account == "bot" && !allowed(own[0], "bot", []string{"alice", "bot"}), "the history is %v", own))
 }
 
 func limitsOf(ctx context.Context, l *lab.Lab) error {

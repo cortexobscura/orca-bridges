@@ -41,7 +41,13 @@ type Mail struct {
 	Nick, To, Text string
 	ID             string
 	Time           time.Time
+	// Ref is what the bridge put on its own message, to find it again.
+	Ref string
 }
+
+// RefTag is a tag of a client, so ergo gives it out as it came: in the echo, to the
+// other side and in the history.
+const RefTag = "+kali-irc/ref"
 
 func (m Mail) String() string {
 	return fmt.Sprintf("%q from nick %q, account %q, id %q", m.Text, m.Nick, m.Account, m.ID)
@@ -54,6 +60,7 @@ func from(msg ircmsg.Message, text string) Mail {
 	}
 	_, m.Account = msg.GetTag("account")
 	_, m.ID = msg.GetTag("msgid")
+	_, m.Ref = msg.GetTag(RefTag)
 	_, at := msg.GetTag("time")
 	m.Time, _ = time.Parse(TimeForm, at)
 	return m
@@ -88,12 +95,27 @@ func All(b *ircevent.Batch) (all []Mail) {
 	return all
 }
 
-// Allowed says if this message may give an order to the bot. Ergo reads account
-// names without a difference of ASCII case, and so does this.
-func Allowed(m Mail, bot string, owners []string) bool {
-	return m.Account != "" && m.ID != "" && Same(m.To, bot) && slices.ContainsFunc(owners, func(o string) bool { return Same(o, m.Account) })
+// Gate returns the owner who wrote a message to the bot, or why it does not count.
+// Only the account that the server names says who wrote it. The nick must be the same,
+// because an answer goes to the nick with the name of the account.
+func Gate(m Mail, bot string, owners []string) (owner, reason string) {
+	i := slices.IndexFunc(owners, func(o string) bool { return o != "" && Same(o, m.Account) })
+	switch {
+	case !Same(m.To, bot):
+		return "", "not to the bot"
+	case m.Account == "":
+		return "", "no account"
+	case i < 0:
+		return "", "an account that is no owner"
+	case m.ID == "":
+		return "", "an owner, with no id"
+	case !Same(m.Nick, m.Account):
+		return "", "an owner whose nick is not the account"
+	}
+	return owners[i], ""
 }
 
+// Same compares two names as ergo does, with no difference of ASCII case.
 func Same(a, b string) bool { return Lower(a) == Lower(b) }
 
 func Lower(s string) string {

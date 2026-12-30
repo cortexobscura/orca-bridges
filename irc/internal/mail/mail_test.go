@@ -43,7 +43,7 @@ func TestMissing(t *testing.T) {
 func TestMails(t *testing.T) {
 	const tags = "account=alice;msgid=one;time=2026-01-02T03:04:05.678Z"
 	at := time.Date(2026, 1, 2, 3, 4, 5, 678e6, time.UTC)
-	batch := parsed(t, "@"+tags+" :nick!u@h BATCH +1 draft/multiline bot")
+	batch := parsed(t, "@"+tags+";+kali-irc/ref=r1 :nick!u@h BATCH +1 draft/multiline bot")
 	for _, line := range []string{
 		"@batch=1 :nick!u@h PRIVMSG bot :first",
 		"@batch=1;draft/multiline-concat :nick!u@h PRIVMSG bot : goes on",
@@ -56,9 +56,9 @@ func TestMails(t *testing.T) {
 	history := parsed(t, ":irc.example.org BATCH +2 chathistory nick")
 	history.Items = []*ircevent.Batch{parsed(t, "@"+tags+" :nick!u@h PRIVMSG bot :single"), batch, parsed(t, "@"+tags+" :nick!u@h NOTICE bot :no"), parsed(t, ":nick!u@h PRIVMSG bot :bare")}
 	want := []Mail{
-		{"alice", "nick", "bot", "single", "one", at},
-		{"alice", "nick", "bot", "first goes on\n\nlast", "one", at},
-		{"", "nick", "bot", "bare", "", time.Time{}},
+		{"alice", "nick", "bot", "single", "one", at, ""},
+		{"alice", "nick", "bot", "first goes on\n\nlast", "one", at, "r1"},
+		{"", "nick", "bot", "bare", "", time.Time{}, ""},
 	}
 	if got := All(history); !slices.Equal(got, want) {
 		t.Errorf("got %v", got)
@@ -72,28 +72,28 @@ func TestMails(t *testing.T) {
 	}
 }
 
-func TestAllowed(t *testing.T) {
-	good := Mail{Account: "Alice", Nick: "x", To: "Bot", ID: "1"}
-	if !Allowed(good, "bot", []string{"zoe", "aLICE"}) {
-		t.Error("the owner is refused")
+func TestGate(t *testing.T) {
+	owners := []string{"zoe", "alice", "kim", ""}
+	good := Mail{Account: "Alice", Nick: "aLICE", To: "Bot", ID: "1"}
+	if owner, reason := Gate(good, "bot", owners); owner != "alice" || reason != "" {
+		t.Errorf("the owner is %q, %s", owner, reason)
 	}
 	for what, change := range map[string]func(*Mail){
-		"no account":        func(m *Mail) { m.Account, m.Nick = "", "alice" },
-		"another account":   func(m *Mail) { m.Account, m.Nick = "mallory", "alice" },
+		"no account":        func(m *Mail) { m.Account = "" },
+		"another account":   func(m *Mail) { m.Account = "mallory" },
 		"a longer name":     func(m *Mail) { m.Account = "alice_" },
-		"a unicode K":       func(m *Mail) { m.Account = "\u212Aim" }, // folds to k in unicode
+		"a unicode K":       func(m *Mail) { m.Account, m.Nick = "\u212Aim", "kim" }, // folds to k in unicode
 		"no id":             func(m *Mail) { m.ID = "" },
 		"to a room":         func(m *Mail) { m.To = "#room" },
 		"to another person": func(m *Mail) { m.To = "alice" },
+		"another nick":      func(m *Mail) { m.Nick = "phone" },
+		"nobody at all":     func(m *Mail) { m.Account, m.Nick = "", "" },
 	} {
 		m := good
 		change(&m)
-		if Allowed(m, "bot", []string{"alice", "kim"}) {
-			t.Errorf("%s passes", what)
+		if owner, reason := Gate(m, "bot", owners); owner != "" || reason == "" {
+			t.Errorf("%s passes as %q", what, owner)
 		}
-	}
-	if Allowed(Mail{To: "bot", ID: "1"}, "bot", []string{""}) {
-		t.Error("an empty owner lets in a client with no login")
 	}
 }
 
