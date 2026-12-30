@@ -94,20 +94,9 @@ func newBot() bot {
 // work starts the calls to Orca that the state asks for.
 func (b *Bridge) work(ctx context.Context) error {
 	s, now := b.store, time.Now()
-	if !b.bot.asking {
-		n := len(s.Queue)
-		s.Queue = slices.DeleteFunc(s.Queue, func(q question) bool {
-			old := b.room.Now().Sub(q.At) > queueAge
-			if old {
-				b.saved(slog.LevelWarn, "a question waited too long and is not sent", "message", q.N)
-				s.note(q.Owner, q.N, sayOld)
-			}
-			return old
-		})
-		if len(s.Queue) != n {
-			if err := b.save(); err != nil {
-				return err
-			}
+	if !b.bot.asking && b.dropOld() {
+		if err := b.save(); err != nil {
+			return err
 		}
 	}
 	switch {
@@ -128,6 +117,21 @@ func (b *Bridge) work(ctx context.Context) error {
 	return nil
 }
 
+// dropOld takes the questions out of the queue that waited too long, and reports if
+// there was any.
+func (b *Bridge) dropOld() bool {
+	s, n := b.store, len(b.store.Queue)
+	s.Queue = slices.DeleteFunc(s.Queue, func(q question) bool {
+		old := b.room.Now().Sub(q.At) > queueAge
+		if old {
+			b.saved(slog.LevelWarn, "a question waited too long and is not sent", "message", q.N)
+			s.note(q.Owner, q.N, sayOld)
+		}
+		return old
+	})
+	return len(s.Queue) != n
+}
+
 // ask finds the place for a question, and then sends the first one that waits.
 func (b *Bridge) ask(ctx context.Context) {
 	s, c := b.store, b.cfg
@@ -140,6 +144,7 @@ func (b *Bridge) ask(ctx context.Context) {
 		p, err := t.Find(ctx, b.orca)
 		return func() error {
 			b.listen() // An older question can be there.
+			b.dropOld()
 			b.bot.asking = false
 			if p.Mailbox != s.Mailbox {
 				b.saved(slog.LevelInfo, "new mailbox terminal", "old", s.Mailbox, "new", p.Mailbox)
@@ -150,6 +155,8 @@ func (b *Bridge) ask(ctx context.Context) {
 				return b.save()
 			case err != nil:
 				b.unreachable(err)
+				return b.save()
+			case len(s.Queue) == 0:
 				return b.save()
 			case s.Queue[0].Early: // An older one came in between, and others can follow.
 				return b.save()

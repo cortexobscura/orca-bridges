@@ -187,15 +187,22 @@ func (p *Place) Raise(floor time.Time) {
 }
 
 // Trim forgets the oldest half when more than most are known, so that a place cannot
-// grow for ever. It says if it did. The floor goes over them, because a message that
-// nobody remembers would count as new.
-func (p *Place) Trim(most int) bool {
+// grow for ever. It says if it forgot any. The floor goes over them, because a message
+// that nobody remembers would count as new. All messages from before handled were
+// handled, and the floor never goes over one that was not. It stays a millisecond
+// lower, because the next read asks for what comes after the floor.
+func (p *Place) Trim(most int, handled time.Time) bool {
 	if len(p.Known) <= most {
 		return false
 	}
+	n := len(p.Known)
 	times := slices.SortedFunc(maps.Values(p.Known), time.Time.Compare)
-	p.Raise(times[len(times)-most/2-1].Add(time.Millisecond)) // a message has whole milliseconds
-	return true
+	floor := times[n-most/2-1]
+	if handled.Before(floor) {
+		floor = handled
+	}
+	p.Raise(floor.Add(-time.Millisecond))
+	return len(p.Known) < n
 }
 
 // Lines makes the lines of one message.

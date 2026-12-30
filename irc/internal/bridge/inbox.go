@@ -19,7 +19,7 @@ const (
 	sayBusy = "Too many of your messages wait, so I did not take this one. Please send it again later."
 	sayLong = "Your message is too long for me, so I did not take it. Please send it in shorter ones."
 	sayOld  = "I found one or more messages of yours that are more than a day old, so I did not use them. Please send again what you still need."
-	sayHole = "The server lost a part of its history. If you wrote something to me while I was away and got no answer, please send it again."
+	sayHole = "The server lost a part of its history. If you wrote something to me while I was away and got no answer, check first what was done, because I can still find it later. Then send it again."
 )
 
 const (
@@ -73,6 +73,9 @@ type reading struct {
 	before map[string]time.Time
 	seen   map[string]bool
 	asked  map[string]bool // the places where a page began
+	// floor is the one of the start. full is true when messages were forgotten since.
+	floor time.Time
+	full  bool
 }
 
 func (b *Bridge) place(owner string) *place { return b.store.Places[mail.Lower(owner)] }
@@ -96,13 +99,18 @@ func (b *Bridge) listen() {
 		case e.Back != "":
 			b.back(e.Back)
 		case e.Lost:
-			b.in.behind, b.in.lost = true, true
-			b.in.next = b.in.last.Add(b.lostWait)
+			b.missed()
 		case e.Mail != nil:
 			b.back(e.Mail.Account)
 			b.take(*e.Mail, true)
 		}
 	}
+}
+
+// missed is for a live message that the bridge does not have. The history has it.
+func (b *Bridge) missed() {
+	b.in.behind, b.in.lost = true, true
+	b.in.next = b.in.last.Add(b.lostWait)
 }
 
 // connected is the start of a connection.
@@ -187,22 +195,42 @@ func (b *Bridge) take(m mail.Mail, live bool) {
 		b.log.Debug("a question of a program is dropped") // the history does not have it
 		return
 	}
-	if live && m.Time.Before(p.Floor) {
+	_, old := p.Known[m.ID]
+	full := len(p.Known) >= maxKnown
+	switch none := b.store.Link.History == chat.NoHistory; {
+	case old:
+		return
+	case live && m.Time.Before(p.Floor):
 		// The server sends a live message one time, and the history is not asked for
 		// this one. So the clock of the server went back.
-		if _, old := p.Known[m.ID]; old {
-			return
-		}
 		b.log.Warn("a new message has an old time")
 		if p.Known == nil {
 			p.Known = map[string]time.Time{}
 		}
-		p.Known[m.ID] = m.Time
-	} else if !p.Add(m) {
+		if !full {
+			p.Known[m.ID] = m.Time
+		}
+	case live && full && !none:
+		// To forget others now could lose what no read has handled yet. So this one
+		// comes from the history.
+		if !b.in.lost {
+			b.log.Error("too many messages are known, so new ones wait until the history can be read")
+		}
+		b.missed()
 		return
-	}
-	if p.Trim(maxKnown) {
-		b.saved(slog.LevelWarn, "too many messages are known, and the oldest are forgotten. what is missing from their time is not looked for any more")
+	case !p.Add(m):
+		return
+	default:
+		// Only one of the history comes here when it is full, or any when there is no
+		// history. The history is in order, so all from before this one was handled.
+		if p.Trim(maxKnown, m.Time) {
+			if r := b.in.now; r == nil || !r.full {
+				b.saved(slog.LevelWarn, "too many messages are known, and the oldest are forgotten. what is missing from their time is not looked for any more")
+			}
+			if b.in.now != nil {
+				b.in.now.full = true
+			}
+		}
 	}
 	if text == "" {
 		return
@@ -265,7 +293,7 @@ func (b *Bridge) read(ctx context.Context) error {
 	if in.now == nil && len(in.due) > 0 {
 		owner := b.cfg.Owners[slices.IndexFunc(b.cfg.Owners, func(o string) bool { _, due := in.due[o]; return due })]
 		p := b.place(owner)
-		in.now = &reading{owner: owner, from: p.Since(), began: b.room.Now(), fresh: in.due[owner], before: maps.Clone(p.Known), seen: map[string]bool{}, asked: map[string]bool{}}
+		in.now = &reading{owner: owner, from: p.Since(), began: b.room.Now(), fresh: in.due[owner], before: maps.Clone(p.Known), seen: map[string]bool{}, asked: map[string]bool{}, floor: p.Floor}
 	}
 	r := in.now
 	if r == nil || r.busy || now.Before(in.after) {
@@ -340,10 +368,10 @@ func (b *Bridge) finish(r *reading) {
 	missing, told := false, false
 	var lost []string
 	for id, at := range r.before {
-		if r.seen[id] || !at.After(p.Floor) || !at.After(oldest) {
+		if r.seen[id] || !at.After(r.floor) || !at.After(oldest) {
 			continue
 		}
-		missing = true
+		missing = missing || at.After(p.Floor) // else it is forgotten
 		switch {
 		case p.Told[id]:
 			told = true

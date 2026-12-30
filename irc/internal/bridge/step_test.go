@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ type steps struct {
 	*Bridge
 	w   *world
 	ctx context.Context
+	end func()
 }
 
 // byHand opens the state file, and makes a connection.
@@ -28,8 +30,12 @@ func (w *world) byHand() *steps {
 	if b.store, err = openStore(w.cfg); err != nil {
 		w.t.Fatal(err)
 	}
-	w.t.Cleanup(b.store.close)
-	s := &steps{b, w, w.t.Context()}
+	s := &steps{b, w, w.t.Context(), sync.OnceFunc(func() {
+		close(b.dead) // for the calls whose result nobody wants
+		b.calls.Wait()
+		b.store.close()
+	})}
+	w.t.Cleanup(s.end)
 	w.room.connect()
 	s.must(b.hear())
 	return s
@@ -146,6 +152,7 @@ func TestAnOlderOneComesBeforeTheSend(t *testing.T) {
 			if s.store.Open != nil {
 				open = s.store.Open.Text
 				s.must((<-s.results)()) // the send of it
+				s.pending--
 			}
 			if open != c.open {
 				t.Errorf("%q goes to the bot, and not %q", open, c.open)
@@ -274,32 +281,181 @@ func TestBackDuringASend(t *testing.T) {
 	}
 }
 
-// What is known cannot grow for ever, and what is forgotten does not count as new.
-func TestKnownHasALimit(t *testing.T) {
+// fullPlace is an owner with as many known messages as there can be, and a history that
+// was away for some time. The first known message, K, is there again, with some that the
+// bridge never saw. at says when these were, in milliseconds after K.
+func fullPlace(w *world, at ...int) (want string) {
+	start := time.Now().Add(-43 * time.Minute)
+	k := message("alice", "K", start)
+	known := map[string]time.Time{k.ID: k.Time}
+	w.room.history = []mail.Mail{k}
+	var texts []string
+	for i, ms := range at {
+		m := message("alice", "new"+fmt.Sprint(i), start.Add(time.Duration(ms)*time.Millisecond))
+		w.room.history = append(w.room.history, m)
+		texts = append(texts, m.Text)
+	}
+	for i := range maxKnown - 1 {
+		m := message("alice", fmt.Sprint(i), start.Add(20*time.Minute+time.Duration(i)*time.Millisecond))
+		w.room.history = append(w.room.history, m)
+		known[m.ID] = m.Time
+	}
+	w.save(state{Places: map[string]*place{"alice": {Place: mail.Place{Floor: start.Add(-time.Minute), Known: known}, Told: map[string]bool{k.ID: true}}}})
+	return strings.Join(texts, " / ")
+}
+
+// readAll reads the history with both owners to the end.
+func (s *steps) readAll() {
+	s.w.t.Helper()
+	for n := 0; len(s.in.due) > 0; n++ {
+		if s.page(); n > 3*maxKnown {
+			s.w.t.Fatal("no end")
+		}
+		s.wantBound()
+	}
+}
+
+func (s *steps) wantBound() {
+	s.w.t.Helper()
+	if n := len(s.place("alice").Known); n > maxKnown+10 {
+		s.w.t.Fatalf("%d are known", n)
+	}
+}
+
+// When too many messages are known, the place does not go over one that was not handled.
+func TestAFullPlaceLosesNothing(t *testing.T) {
+	for name, at := range map[string][]int{
+		"two":                         {60_000, 120_000},
+		"one time":                    {60_000, 60_000, 60_000, 60_000, 60_000},
+		"one time, and that of K":     {0, 0, 0, 1, 1, 1, 2, 2},
+		"each millisecond after K":    {1, 2, 3, 4, 5, 6, 7},
+		"one time after another time": {5, 6, 6, 6, 6, 6, 7},
+	} {
+		for page := 2; page <= 5; page++ {
+			for _, how := range []string{"alone", "with a live one", "with another start"} {
+				t.Run(fmt.Sprint(name, ", ", page, " in a page, ", how), func(t *testing.T) {
+					t.Parallel()
+					w := newWorld(t)
+					want := fullPlace(w, at...)
+					w.room.page = page
+					s := w.byHand()
+					apply := s.result(s.read)
+					if how == "with a live one" {
+						w.room.set(func() {
+							live := message("alice", "live", time.Now())
+							w.room.history = append(w.room.history, live)
+							w.room.tell(chat.Event{Mail: &live})
+						})
+						want += " / live"
+					}
+					apply()
+					if how == "with another start" {
+						for range 2 { // after the first page, and after the second
+							s.end()
+							s = w.byHand()
+							s.page()
+						}
+					}
+					w.room.set(func() { w.room.page = 500 })
+					s.readAll()
+					s.all(false) // a live one can need another read
+					s.readAll()
+					s.wantQueue(want)
+				})
+			}
+		}
+	}
+}
+
+// While no read comes to its end, the live messages have a limit too. Those over it come
+// from the history, one time and in order.
+func TestAFullPlaceWithNoRead(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.save(state{})
+	fullPlace(w, 60_000)
+	w.room.page = 500
+	w.room.read = func(string) error { return chat.ErrRefused }
 	s := w.byHand()
-	start := time.Now().Add(-time.Minute)
-	one := func(i int) mail.Mail {
-		return message("alice", fmt.Sprint(i), start.Add(time.Duration(i)*time.Millisecond))
+	for i := range 20 {
+		live := message("alice", fmt.Sprint("live", i), time.Now().Add(time.Duration(i)*time.Millisecond))
+		w.room.history = append(w.room.history, live)
+		w.room.event(chat.Event{Mail: &live})
+		s.must(s.hear())
+		if len(s.in.due) > 0 {
+			s.page()
+		}
+		s.wantBound()
 	}
-	for i := range maxKnown + 1 {
-		s.take(one(i), true)
+	s.wantQueue("")
+	if n := strings.Count(w.log.String(), "too many messages are known, so new ones wait"); n == 0 || n > 2 {
+		t.Errorf("%d lines in the log", n)
 	}
-	if n := len(s.place("alice").Known); n != maxKnown/2 {
-		t.Errorf("%d are known", n)
+	w.room.read = nil
+	s.all(false)
+	s.readAll()
+	if got := strings.Split(s.queue(), " / "); len(got) != 21 || got[0] != "new0" || got[1] != "live0" || got[20] != "live19" {
+		t.Errorf("the queue is %q", got)
 	}
-	last := s.store.Last
-	for i := range maxKnown + 1 {
-		s.take(one(i), false)
+	if !strings.Contains(w.log.String(), "the oldest are forgotten") {
+		t.Error("the log does not say what is given up")
 	}
-	if s.store.Last != last {
-		t.Errorf("%d are new again", s.store.Last-last)
+}
+
+// With no history, no read can bring a message later. So each live one is taken.
+func TestAFullPlaceWithNoHistory(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.room.info.History = chat.NoHistory
+	fullPlace(w)
+	s := w.byHand()
+	for i := range 20 {
+		w.room.event(chat.Event{Mail: new(message("alice", fmt.Sprint("live", i), time.Now()))})
+		s.must(s.hear())
+		s.wantBound()
 	}
-	s.must(s.save())
-	if !strings.Contains(w.log.String(), "too many messages are known") {
-		t.Error("the log does not say it")
+	if n := len(s.store.Queue); n != 20 {
+		t.Errorf("%d questions", n)
+	}
+}
+
+// A missing message that is forgotten for its number is a hole too.
+func TestAFullPlaceTellsOfAHole(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	fullPlace(w, 60_000)
+	w.room.history = w.room.history[1:] // K is not there
+	s := w.byHand()
+	w.room.page = 500
+	clear(s.place("alice").Told)
+	s.readAll()
+	if all := s.store.Outbox; len(all) != 1 || all[0].Text != sayHole {
+		t.Errorf("the owner hears %+v", all)
+	}
+}
+
+// A question can get too old while the bridge looks for the bot.
+func TestTooOldBeforeTheSend(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.save(state{Last: 2, Queue: []question{{N: 1, Owner: "alice", Text: "old", At: time.Now()}, {N: 2, Owner: "bob", Text: "new", At: time.Now()}}})
+	s := w.byHand()
+	for _, want := range []string{"new", ""} {
+		apply := s.result(func(ctx context.Context) error { s.ask(ctx); return nil })
+		s.store.Queue[0].At = time.Now().Add(-queueAge - time.Second)
+		apply()
+		open := ""
+		if s.store.Open != nil {
+			open = s.store.Open.Text
+			s.must((<-s.results)())
+			s.pending--
+			s.store.Queue, s.store.Open = append(s.store.Queue, *s.store.Open), nil
+		}
+		if open != want {
+			t.Errorf("%q goes to the bot, and not %q", open, want)
+		}
+	}
+	if n := len(s.store.Outbox); n != 2 || s.store.Outbox[0].Text != sayOld {
+		t.Errorf("the owners hear %+v", s.store.Outbox)
 	}
 }
 

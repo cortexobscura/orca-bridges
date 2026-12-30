@@ -143,24 +143,24 @@ func TestPlace(t *testing.T) {
 
 func TestTrim(t *testing.T) {
 	start := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
-	p := Place{Floor: start.Add(-time.Hour), Known: map[string]time.Time{}}
-	for i := range 11 { // two of each time
-		p.Known[fmt.Sprint(i)] = start.Add(time.Duration(i/2) * time.Millisecond)
-	}
-	if p.Trim(11) || len(p.Known) != 11 {
-		t.Errorf("%d are left", len(p.Known))
-	}
-	if !p.Trim(10) || len(p.Known) != 5 || !p.Floor.Equal(start.Add(3*time.Millisecond)) {
-		t.Errorf("%d are left, and the floor is at %v", len(p.Known), p.Floor)
-	}
-	if p.Raise(start); !p.Floor.Equal(start.Add(3 * time.Millisecond)) {
-		t.Errorf("the floor went back to %v", p.Floor)
-	}
-	for i := range 20 { // all have the same time
-		p.Known[fmt.Sprint("same", i)] = start.Add(time.Second)
-	}
-	if !p.Trim(10) || len(p.Known) > 10 {
-		t.Errorf("%d are left", len(p.Known))
+	ms := func(n int) time.Time { return start.Add(time.Duration(n) * time.Millisecond) }
+	for _, c := range []struct{ known, handled, floor, left int }{
+		{10, 99, -1000, 10}, // not too many
+		{11, 99, 4, 7},      // half of it, and one millisecond
+		{11, 3, 2, 9},       // no more than what was handled
+		{11, 0, -1, 11},     // nothing was
+	} {
+		p := Place{Floor: ms(-1000), Known: map[string]time.Time{}}
+		for i := range c.known {
+			p.Known[fmt.Sprint(i)] = ms(i)
+		}
+		forgot := p.Trim(10, ms(c.handled))
+		if forgot != (c.left < c.known) || len(p.Known) != c.left || !p.Floor.Equal(ms(c.floor)) {
+			t.Errorf("%+v: %v, %d are left, and the floor is at %v", c, forgot, len(p.Known), p.Floor)
+		}
+		if p.Raise(ms(-2000)); !p.Floor.Equal(ms(c.floor)) {
+			t.Errorf("the floor went back to %v", p.Floor)
+		}
 	}
 }
 
