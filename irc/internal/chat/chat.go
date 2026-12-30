@@ -87,6 +87,7 @@ type Client struct {
 	patience, alive     time.Duration
 	retryMin, retryMax  time.Duration
 	steady, tick, slept time.Duration
+	search              time.Duration
 	page                int
 
 	mu     sync.Mutex
@@ -109,6 +110,8 @@ const (
 	steady = time.Minute
 	// slept is the time that a sleep of the computer must have to end the connection.
 	slept = 30 * time.Second
+	// search is the most time to look for one message in the history.
+	search = 2 * time.Minute
 
 	// Ergo takes no more by default. A server that allows more gets no more, so that
 	// the ping can count on this.
@@ -120,7 +123,7 @@ const (
 // New prepares a connection.
 func New(c Config, log *slog.Logger) *Client {
 	return &Client{cfg: c, log: log, news: make(chan struct{}, 1),
-		patience: patience, alive: alive, retryMin: retryMin, retryMax: retryMax, steady: steady, tick: 5 * time.Second, slept: slept, page: maxPage}
+		patience: patience, alive: alive, retryMin: retryMin, retryMax: retryMax, steady: steady, tick: 5 * time.Second, slept: slept, search: search, page: maxPage}
 }
 
 // News gets a value when Take has something.

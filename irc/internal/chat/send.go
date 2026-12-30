@@ -133,15 +133,21 @@ func next(items []*ircevent.Batch) string {
 }
 
 // Find looks in the history for a message of the bot. When the server gives the same
-// pages again and again, that is an error, because nobody knows what the rest has.
+// pages again and again, or the search takes too long, that is an error, because nobody
+// knows what the rest has.
 func (c *Client) Find(ctx context.Context, owner, ref string, since time.Time) (bool, error) {
+	limited, cancel := context.WithTimeout(ctx, c.search)
+	defer cancel()
 	asked := map[string]bool{}
 	for from := mail.Timestamp(since); from != ""; {
 		if asked[from] {
 			return false, fmt.Errorf("%w: it gives the same pages of the history again", ErrRefused)
 		}
 		asked[from] = true
-		p, err := c.After(ctx, owner, from)
+		p, err := c.After(limited, owner, from)
+		if err != nil && limited.Err() != nil && ctx.Err() == nil {
+			return false, fmt.Errorf("%w: the search in the history takes too long", ErrRefused)
+		}
 		if err != nil {
 			return false, err
 		}

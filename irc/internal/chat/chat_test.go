@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -453,7 +454,7 @@ func TestLoggedOut(t *testing.T) {
 	is(t, u.send("no login"), ErrOffline)
 	u.online()
 	is(t, u.send("with a login"), nil)
-	if len(f.sent("PRIVMSG alice :no login")) != 0 || f.logins() != 2 {
+	if len(f.sent("PRIVMSG alice no login")) != 0 || f.logins() != 2 {
 		t.Errorf("%d logins, and the server got %q", f.logins(), f.sent("PRIVMSG"))
 	}
 	if strings.Contains(u.log.String()+e.Offline.Error(), "secret") {
@@ -468,6 +469,38 @@ func TestNoSendAfterTheEnd(t *testing.T) {
 	c.use(s)
 	s.end(errSlept)
 	is(t, c.Send(context.Background(), owner, "r", pieces("x")), ErrOffline)
+}
+
+// A history can have new pages for ever. Then nobody knows if the message is there.
+func TestFindHasALimit(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	t0 := time.Now().Add(-time.Hour)
+	n := 0
+	f.on = func(p *peer, m ircmsg.Message) bool {
+		if m.Command != "CHATHISTORY" {
+			return false
+		}
+		n++
+		time.Sleep(time.Millisecond)
+		p.history(m, from("alice", "alice", fmt.Sprint("m", n), t0.Add(time.Duration(n)*time.Second), "x"), from("alice", "alice", fmt.Sprint("n", n), t0.Add(time.Duration(n+1)*time.Second), "x"))
+		return true
+	}
+	u := f.client(t, func(c *Client) { c.page, c.search = 2, 200*time.Millisecond })
+	u.online()
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	found, err := u.Find(ctx, owner, "ref", t0)
+	is(t, err, ErrRefused)
+	if found || ctx.Err() != nil || len(f.sent("CHATHISTORY")) < 3 {
+		t.Errorf("%v after %d pages", found, len(f.sent("CHATHISTORY")))
+	}
+	// The end of the bridge is no clear no.
+	ended, end := context.WithCancel(context.Background())
+	end()
+	if _, err = u.Find(ended, owner, "ref", t0); err == nil || errors.Is(err, ErrRefused) {
+		t.Error(err)
+	}
 }
 
 // All messages of one millisecond arrive, also when a page ends between them.
