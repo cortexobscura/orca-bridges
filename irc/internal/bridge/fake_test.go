@@ -476,7 +476,7 @@ func (w *world) save(s state) {
 	s.Version, s.Server, s.Account = stateVersion, w.cfg.Server, w.cfg.Account
 	places := map[string]*place{}
 	for _, o := range w.cfg.Owners {
-		places[o] = &place{Place: mail.Place{Floor: time.Now().Add(-time.Hour)}}
+		places[mail.Lower(o)] = &place{Place: mail.Place{Floor: time.Now().Add(-time.Hour)}}
 	}
 	maps.Copy(places, s.Places)
 	s.Places = places
