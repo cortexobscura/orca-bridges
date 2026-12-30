@@ -2,9 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -59,6 +62,39 @@ func TestOnlyListenAt(t *testing.T) {
 	for _, bad := range []string{"", "server:\n    listeners:\n        \":6697\":\n", standard + standard} {
 		if _, err := onlyListenAt(bad, "127.0.0.1:1234"); err == nil {
 			t.Errorf("no error for %q", bad)
+		}
+	}
+}
+
+// TestPanicStopsTheServer has a program that would run for a minute.
+func TestPanicStopsTheServer(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), "sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	s := &server{cmd: cmd}
+	l := &lab{ctx: t.Context()}
+	err := l.prove(proof{"", func(context.Context, *lab) error {
+		l.later(func() { s.stop(syscall.SIGKILL) })
+		l.later(func() { panic("in the cleanup") })
+		panic("in the proof")
+	}})
+	if err == nil || !strings.Contains(err.Error(), "in the proof") {
+		t.Error(err)
+	}
+	if s.cmd != nil || cmd.ProcessState == nil {
+		t.Error("the server still runs")
+	}
+}
+
+func TestStartOf(t *testing.T) {
+	got, err := startOf(":irc.example.org 003 bot :This server was created Tue, 29 Dec 2026 01:02:03 UTC")
+	if got != "Tue, 29 Dec 2026 01:02:03 UTC" || err != nil {
+		t.Errorf("%q %v", got, err)
+	}
+	for _, bad := range []string{"", ":irc.example.org 003 bot", ":irc.example.org 003 bot :hello", "PRIVMSG a :This server was created now"} {
+		if got, err := startOf(bad); err == nil {
+			t.Errorf("%q gives %q", bad, got)
 		}
 	}
 }

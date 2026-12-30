@@ -23,36 +23,61 @@ func room(source, target string) int {
 	return 512 - len(":"+source+" PRIVMSG "+target+" :\r\n")
 }
 
+// A message is what goes out in one batch. before is the text between it and the
+// message before it: nothing when a line was cut there, else one newline or more.
+// It is not sent: the end of a message stands for it.
+type message struct {
+	before string
+	pieces []piece
+}
+
+// clean is the only change that split makes to a text: each kind of line end is a
+// newline, there is no zero byte and no broken character, and no newline at the start
+// or the end.
+func clean(text string) string {
+	text = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\x00", "").Replace(text)
+	return strings.Trim(strings.ToValidUTF8(text, "\uFFFD"), "\n")
+}
+
 // split cuts a text into messages, and these into lines. It cuts at a space when
-// there is one, and never inside of a character.
-func split(text string, l limits) (messages [][]piece) {
+// there is one, and never inside of a character. No message starts with an empty
+// line, because ergo refuses a message that has only such lines. The parts, with what
+// is before each, give clean(text) again.
+func split(text string, l limits) (messages []message) {
 	var (
-		now  []piece
+		now  message
+		gap  string
 		size int
 	)
 	flush := func() {
-		// ergo refuses a message of empty lines.
-		for len(now) > 0 && now[0].text == "" {
-			now = now[1:]
-		}
-		if len(now) > 0 {
+		if len(now.pieces) > 0 {
 			messages = append(messages, now)
 		}
-		now, size = nil, 0
+		now, size = message{}, 0
 	}
-	text = strings.ToValidUTF8(strings.NewReplacer("\r\n", "\n", "\r", "\n", "\x00", "").Replace(text), "\uFFFD")
-	for line := range strings.SplitSeq(text, "\n") {
+	for n, line := range strings.Split(clean(text), "\n") {
 		for joined := false; ; joined = true {
 			head := cut(line, min(l.line, l.bytes))
+			newline := n > 0 && !joined
 			cost := len(head)
-			if !joined && len(now) > 0 {
-				cost++ // the newline counts too
+			if newline {
+				cost++ // it counts too
 			}
-			if size+cost > l.bytes || len(now) == l.lines {
+			if size+cost > l.bytes || len(now.pieces) == l.lines {
 				flush()
-				cost = len(head)
 			}
-			now, size = append(now, piece{head, joined && len(now) > 0}), size+cost
+			if len(now.pieces) == 0 {
+				if newline {
+					gap += "\n"
+				}
+				if head == "" {
+					break
+				}
+				now.before, gap = gap, ""
+				now.pieces, size = []piece{{head, false}}, len(head)
+			} else {
+				now.pieces, size = append(now.pieces, piece{head, joined}), size+cost
+			}
 			if line = line[len(head):]; line == "" {
 				break
 			}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -41,8 +42,25 @@ func (l *lab) later(f func()) {
 
 func (l *lab) close() {
 	for i := len(l.end) - 1; i >= 0; i-- {
-		l.end[i]()
+		_ = safely(func() error { l.end[i](); return nil }) // the others must run too
 	}
+}
+
+// safely makes an error out of a panic. Without it, the servers would go on after the
+// end of the probe. Each goroutine of a proof needs its own.
+func safely(f func() error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v\n%s", r, debug.Stack())
+		}
+	}()
+	return f()
+}
+
+// prove runs one proof, and ends its servers and clients.
+func (l *lab) prove(p proof) error {
+	defer l.close()
+	return safely(func() error { return p.run(l.ctx, l) })
 }
 
 func live(ctx context.Context, out io.Writer, ergo, only string) error {
@@ -84,10 +102,9 @@ func live(ctx context.Context, out io.Writer, ergo, only string) error {
 			start := time.Now()
 			err := os.Mkdir(l.dir, 0o700)
 			if err == nil {
-				err = p.run(ctx, l)
+				err = l.prove(p)
 			}
 			took := time.Since(start)
-			l.close()
 			lock.Lock()
 			defer lock.Unlock()
 			number++

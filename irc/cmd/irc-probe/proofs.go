@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ergochat/irc-go/ircevent"
+	"github.com/ergochat/irc-go/ircmsg"
 )
 
 const (
@@ -24,9 +26,11 @@ var onDisk = []string{"DATASTORE__SQLITE__ENABLED=true", "HISTORY__PERSISTENT__E
 var proofs = []proof{
 	{"identity: the tag is the account, with the standard nicks", func(ctx context.Context, l *lab) error { return tags(ctx, l) }},
 	{"identity: the tag is the account, with free nicks", func(ctx context.Context, l *lab) error { return tags(ctx, l, otherNicks) }},
-	{"identity: the nick of the owner, with the standard nicks", func(ctx context.Context, l *lab) error { return nicks(ctx, l, true, noLag) }},
-	{"identity: the nick of the owner, with free nicks", func(ctx context.Context, l *lab) error { return nicks(ctx, l, true, noLag, otherNicks) }},
-	{"identity: the nick of the owner, with no reservation", func(ctx context.Context, l *lab) error { return nicks(ctx, l, false, noLag, otherNicks, noGuard) }},
+	{"identity: the nick of the owner, with the standard nicks", func(ctx context.Context, l *lab) error { return nicks(ctx, l, true, true, noLag) }},
+	{"identity: the nick of the owner, with free nicks", func(ctx context.Context, l *lab) error { return nicks(ctx, l, true, false, noLag, otherNicks) }},
+	{"identity: the nick of the owner, with no reservation", func(ctx context.Context, l *lab) error {
+		return nicks(ctx, l, false, false, noLag, otherNicks, noGuard)
+	}},
 	{"identity: nobody can forge the tag", forge},
 	{"identity: an account that is gone", unregistered},
 	{"identity: an answer to a nick can reach a stranger", leak},
@@ -109,7 +113,7 @@ func tags(ctx context.Context, l *lab, settings ...string) error {
 		text, account string
 		may           bool
 	}{{owner, "by the owner", "Owner", true}, {guest, "by a guest", "", false}, {stranger, "by a stranger", "mallory", false}} {
-		if _, err = one.from.say("bot", one.text); err != nil {
+		if err = one.from.tell("bot", one.text); err != nil {
 			return err
 		}
 		m, err := bot.wait(ctx, one.text)
@@ -117,6 +121,11 @@ func tags(ctx context.Context, l *lab, settings ...string) error {
 			return err
 		}
 		l.note("%v", m)
+		// no account is no tag, and not an empty one.
+		raw, err := bot.line(ctx, ":"+one.text)
+		if err = first(err, expect(strings.Contains(raw, "account=") == (one.account != ""), "on the wire: %s", raw)); err != nil {
+			return err
+		}
 		if err = expect(m.account == one.account && m.id != "" && !m.time.IsZero(), "the bot got %v", m); err != nil {
 			return err
 		}
@@ -128,7 +137,9 @@ func tags(ctx context.Context, l *lab, settings ...string) error {
 }
 
 // nicks lets strangers take the nick of the owner and others that look like it.
-func nicks(ctx context.Context, l *lab, guarded bool, settings ...string) error {
+// guarded is for a server that keeps the nick of an account free, and fixed for one
+// where a login has no other nick than its account.
+func nicks(ctx context.Context, l *lab, guarded, fixed bool, settings ...string) error {
 	s, err := l.start(ctx, settings...)
 	if err != nil {
 		return err
@@ -157,6 +168,16 @@ func nicks(ctx context.Context, l *lab, guarded bool, settings ...string) error 
 		}
 		for _, who := range []*client{guest, stranger} {
 			name := map[*client]string{guest: "guest", stranger: "mallory"}[who]
+			account := map[*client]string{guest: "", stranger: "mallory"}[who]
+			want, why := []string{"alice_", "a1ice"}, "FAIL NICK NICKNAME_RESERVED"
+			switch {
+			case who == stranger && fixed:
+				want, why = nil, "400 "
+			case online:
+				why = "433 "
+			case !guarded:
+				want = []string{"alice", "ALICE", "alice_", "a1ice"}
+			}
 			var took, refused []string
 			for _, nick := range []string{"alice", "ALICE", "alice_", "a1ice", "аlice"} { // the last one has a cyrillic letter
 				answer, err := who.ask("NICK", nick)
@@ -168,19 +189,22 @@ func nicks(ctx context.Context, l *lab, guarded bool, settings ...string) error 
 					refused = append(refused, nick)
 					if nick == "alice" {
 						l.note("%s asks for the nick alice, owner online %v: %s", name, online, answer)
+						if err = expect(strings.HasPrefix(answer, why), "%s is refused for another reason: %s", name, answer); err != nil {
+							return err
+						}
 					}
 					continue
 				}
 				took = append(took, nick)
 				text := fmt.Sprintf("%s as %s, owner online %v", name, nick, online)
-				if _, err = who.say("bot", text); err != nil {
+				if err = who.tell("bot", text); err != nil {
 					return err
 				}
 				m, err := bot.wait(ctx, text)
 				if err != nil {
 					return err
 				}
-				if err = expect(!allowed(m, "bot", []string{"alice"}), "the gate lets in %v", m); err != nil {
+				if err = expect(m.nick == nick && m.account == account && !allowed(m, "bot", []string{"alice"}), "the bot got %v", m); err != nil {
 					return err
 				}
 				if nick == "alice" {
@@ -188,10 +212,14 @@ func nicks(ctx context.Context, l *lab, guarded bool, settings ...string) error 
 				}
 			}
 			l.note("%s, owner online %v: took %q, refused %q", name, online, took, refused)
-			if err = expect(slices.Contains(took, "alice") == (!guarded && !online), "%s took %q", name, took); err != nil {
+			if err = expect(slices.Equal(took, want), "%s took %q and not %q", name, took, want); err != nil {
 				return err
 			}
-			if _, err = who.ask("NICK", name); err != nil {
+			if len(took) == 0 {
+				continue
+			}
+			answer, err := who.ask("NICK", name)
+			if err = first(err, expect(strings.HasPrefix(answer, "NICK "), "%s does not get its nick back: %s", name, answer)); err != nil {
 				return err
 			}
 		}
@@ -201,7 +229,7 @@ func nicks(ctx context.Context, l *lab, guarded bool, settings ...string) error 
 	if err != nil {
 		return err
 	}
-	if _, err = twin.say("bot", "by the twin"); err != nil {
+	if err = twin.tell("bot", "by the twin"); err != nil {
 		return err
 	}
 	m, err := bot.wait(ctx, "by the twin")
@@ -230,7 +258,7 @@ func forge(ctx context.Context, l *lab) error {
 	if err != nil {
 		return err
 	}
-	if _, err = owner.say("bot", "right"); err != nil {
+	if err = owner.tell("bot", "right"); err != nil {
 		return err
 	}
 	right, err := bot.wait(ctx, "right")
@@ -254,7 +282,7 @@ func forge(ctx context.Context, l *lab) error {
 			}
 		}
 		text := "end of " + who.CurrentNick()
-		if _, err = who.say("bot", text); err != nil {
+		if err = who.tell("bot", text); err != nil {
 			return err
 		}
 		if _, err = bot.wait(ctx, text); err != nil {
@@ -271,7 +299,7 @@ func forge(ctx context.Context, l *lab) error {
 			return err
 		}
 		for _, m := range append(live, old...) {
-			if err = expect(m.account == want && m.id != right.id && m.time.Year() > 2020, "the bot got %v at %v", m, m.time); err != nil {
+			if err = expect(m.account == want && m.id != "" && m.id != "x" && m.id != right.id && time.Since(m.time).Abs() < time.Hour, "the bot got %v at %v", m, m.time); err != nil {
 				return err
 			}
 		}
@@ -285,15 +313,26 @@ func forge(ctx context.Context, l *lab) error {
 			return err
 		}
 	}
-	if _, err = owner.say("bot", "right again"); err != nil {
+	if err = owner.tell("bot", "right again"); err != nil {
 		return err
 	}
 	if _, err = bot.wait(ctx, "right again"); err != nil {
 		return err
 	}
 	raw, err := bot.line(ctx, "forged client tag")
-	l.note("a tag with a plus arrives as the client sent it, next to the real one: %.60s…", raw)
+	if err != nil {
+		return err
+	}
+	msg, err := ircmsg.ParseLine(raw)
+	_, plus := msg.GetTag("+account")
+	l.note("a tag with a plus arrives as the client sent it: +account=%s, account there %v", plus, msg.HasTag("account"))
+	if err = first(err, expect(plus == "alice" && !msg.HasTag("account"), "on the wire: %s", raw)); err != nil {
+		return err
+	}
 	for _, m := range bot.inbox() {
+		if strings.Contains(m.text, "forged line") || strings.Contains(m.text, "after a return") {
+			return fmt.Errorf("the bot got %v", m)
+		}
 		if (m.nick == "alice" || m.account == "alice") && !strings.HasPrefix(m.text, "right") {
 			return fmt.Errorf("the bot got %v", m)
 		}
@@ -318,15 +357,23 @@ func unregistered(ctx context.Context, l *lab) error {
 	if !found {
 		return errors.New("no code: " + answer)
 	}
-	code, _, _ = strings.Cut(strings.Trim(code, "\x02"), "\x02")
+	words := strings.Fields(strings.ReplaceAll(code, "\x02", " "))
+	if len(words) == 0 {
+		return errors.New("no code: " + answer)
+	}
 	// the server ends the connection too.
-	if err = owner.Send("NS", "UNREGISTER", "alice", strings.Fields(code)[0]); err != nil {
+	if err = owner.Send("NS", "UNREGISTER", "alice", words[0]); err != nil {
 		return err
 	}
 	for owner.Connected() {
 		if err = pause(ctx, 10*time.Millisecond); err != nil {
 			return err
 		}
+	}
+	err = l.client(s, "alice", options{account: "alice"}).Connect()
+	l.note("the owner logs in again: %v", err)
+	if err = expect(err != nil && strings.Contains(err.Error(), "904: ") && strings.Contains(err.Error(), "does not exist"), "the account is not gone: %v", err); err != nil {
+		return err
 	}
 	guest, err := l.join(s, "guest", options{})
 	if err != nil {
@@ -337,11 +384,7 @@ func unregistered(ctx context.Context, l *lab) error {
 		return err
 	}
 	l.note("a guest asks for the nick: %s", nick)
-	if answer, err = guest.ask("NS", "SAREGISTER", "alice", password); err != nil {
-		return err
-	}
-	l.note("a guest makes the account by SAREGISTER: %s", answer)
-	return expect(!strings.HasPrefix(nick, "NICK "), "a guest has the nick of the old account")
+	return expect(strings.HasPrefix(nick, "FAIL NICK NICKNAME_RESERVED"), "the server says %s", nick)
 }
 
 func leak(ctx context.Context, l *lab) error {
@@ -360,7 +403,7 @@ func leak(ctx context.Context, l *lab) error {
 	if _, err = owner.ask("NICK", "phone"); err != nil {
 		return err
 	}
-	if _, err = owner.say("bot", "a question"); err != nil {
+	if err = owner.tell("bot", "a question"); err != nil {
 		return err
 	}
 	question, err := bot.wait(ctx, "a question")
@@ -377,7 +420,7 @@ func leak(ctx context.Context, l *lab) error {
 	if err != nil {
 		return err
 	}
-	if _, err = bot.say(question.nick, "the secret answer"); err != nil {
+	if err = bot.tell(question.nick, "the secret answer"); err != nil {
 		return err
 	}
 	m, err := guest.wait(ctx, "the secret answer")
@@ -415,7 +458,7 @@ func noTag(ctx context.Context, l *lab) error {
 	if err != nil {
 		return err
 	}
-	if _, err = owner.say("bot", "by the owner"); err != nil {
+	if err = owner.tell("bot", "by the owner"); err != nil {
 		return err
 	}
 	m, err := bot.wait(ctx, "by the owner")
@@ -437,7 +480,15 @@ func noLogin(ctx context.Context, l *lab) error {
 	if err != nil {
 		return err
 	}
-	if _, err = l.bot(s); err != nil {
+	bot, err := l.bot(s)
+	if err != nil {
+		return err
+	}
+	if err = bot.leave(ctx); err != nil {
+		return err
+	}
+	// the same client with the right password does connect.
+	if _, err = l.join(s, "bot", options{account: "bot"}); err != nil {
 		return err
 	}
 	without, err := l.start(ctx, "ACCOUNTS__AUTHENTICATION_ENABLED=false")
@@ -448,15 +499,16 @@ func noLogin(ctx context.Context, l *lab) error {
 		what string
 		s    *server
 		o    options
+		want string
 	}{
-		{"a wrong password", s, options{account: "bot", password: "wrong"}},
-		{"no such account", s, options{account: "nobody"}},
-		{"a server without sasl", without, options{account: "bot"}},
+		{"a wrong password", s, options{account: "bot", password: "wrong"}, "904: "},
+		{"no such account", s, options{account: "nobody"}, "904: "},
+		{"a server without sasl", without, options{account: "bot"}, ircevent.SASLFailed.Error()},
 	} {
 		c := l.client(one.s, "bot", one.o)
 		err := c.Connect()
 		l.note("%s: %v", one.what, err)
-		if err = expect(err != nil && !c.Connected(), "%s: the client connects", one.what); err != nil {
+		if err = expect(err != nil && strings.HasPrefix(err.Error(), one.want) && !c.Connected(), "%s: %v", one.what, err); err != nil {
 			return err
 		}
 	}
@@ -468,6 +520,20 @@ func otherCertificate(ctx context.Context, l *lab) error {
 	if err != nil {
 		return err
 	}
+	bot, err := l.bot(s)
+	if err != nil {
+		return err
+	}
+	if err = bot.leave(ctx); err != nil {
+		return err
+	}
+	// with the right certificate, this login works. so only the pin can refuse it.
+	if bot, err = l.join(s, "bot", options{account: "bot"}); err != nil {
+		return err
+	}
+	if err = bot.leave(ctx); err != nil {
+		return err
+	}
 	other, err := l.start(ctx)
 	if err != nil {
 		return err
@@ -476,7 +542,10 @@ func otherCertificate(ctx context.Context, l *lab) error {
 	c := l.client(s, "bot", options{account: "bot"})
 	err = c.Connect()
 	l.note("%v", err)
-	return expect(err != nil && !c.Connected(), "the client trusts another certificate")
+	_, unknown := errors.AsType[x509.UnknownAuthorityError](err)
+	c.lock.Lock()
+	defer c.lock.Unlock()
+	return expect(unknown && !c.Connected() && len(c.lines) == 0, "the certificate is not what stops the client: %v", err)
 }
 
 func loop(ctx context.Context, l *lab) error {
@@ -544,7 +613,7 @@ func away(ctx context.Context, l *lab) error {
 	if err = bot.alwaysOn(); err != nil {
 		return err
 	}
-	if _, err = owner.say("bot", "live"); err != nil {
+	if err = owner.tell("bot", "live"); err != nil {
 		return err
 	}
 	live, err := bot.wait(ctx, "live")
@@ -554,13 +623,13 @@ func away(ctx context.Context, l *lab) error {
 	if err = bot.leave(ctx); err != nil {
 		return err
 	}
-	if _, err = owner.say("bot", "missed"); err != nil {
+	if err = owner.tell("bot", "missed"); err != nil {
 		return err
 	}
-	if _, err = owner.sayLines("bot", []piece{{"missed line one", false}, {"line two", false}, {" goes on", true}}); err != nil {
+	if err = owner.tellLines("bot", []piece{{"missed line one", false}, {"line two", false}, {" goes on", true}}); err != nil {
 		return err
 	}
-	if _, err = guest.say("bot", "missed, by a guest"); err != nil {
+	if err = guest.tell("bot", "missed, by a guest"); err != nil {
 		return err
 	}
 	if bot, err = l.join(s, "bot", options{account: "bot"}); err != nil {
@@ -576,7 +645,7 @@ func away(ctx context.Context, l *lab) error {
 			return err
 		}
 	}
-	if err = expect(len(old) == 3 && old[0] == live && old[2].text == "missed line one\nline two goes on", "the history is %v", old); err != nil {
+	if err = expect(len(old) == 3 && old[0] == live && old[1].text == "missed" && old[2].text == "missed line one\nline two goes on", "the history is %v", old); err != nil {
 		return err
 	}
 	// a line inside of the batch says nothing of its account.
@@ -593,6 +662,9 @@ func away(ctx context.Context, l *lab) error {
 	}
 	who, err := bot.ask("CHATHISTORY", "TARGETS", "timestamp=2020-01-01T00:00:00.000Z", "timestamp=2100-01-01T00:00:00.000Z", "100")
 	l.note("who wrote: %q", who)
+	if err = first(err, expect(strings.Contains(who, "TARGETS alice ") && strings.Contains(who, "TARGETS guest "), "TARGETS says %q", who)); err != nil {
+		return err
+	}
 	// nothing comes by itself.
 	return first(err, expect(len(bot.inbox()) == 0, "without a question came %v", bot.inbox()))
 }
@@ -614,7 +686,7 @@ func oneTime(ctx context.Context, l *lab) error {
 	var pair []mail
 	for i := 0; ; i++ {
 		text := fmt.Sprintf("pair %d.", i)
-		if _, err = owner.say("bot,bot", text); err != nil {
+		if err = owner.tell("bot,bot", text); err != nil {
 			return err
 		}
 		if err = bot.until(ctx, text, func() bool { return len(bot.box) == 2*i+2 }); err != nil {
@@ -634,6 +706,11 @@ func oneTime(ctx context.Context, l *lab) error {
 	if err = expect(len(after) == 0, "the history is %v", after); err != nil {
 		return err
 	}
+	// they are there: one millisecond earlier gives both.
+	after, err = bot.history("AFTER", "alice", "timestamp="+pair[0].time.Add(-time.Millisecond).Format(timeForm), "100")
+	if err = first(err, expect(len(after) >= 2 && slices.Equal(after[len(after)-2:], pair), "the history is %v and not %v", after, pair)); err != nil {
+		return err
+	}
 
 	// the owner writes all the time. the bot comes and goes, and reads in pages.
 	box, count, done := &inbox{}, map[string]int{}, make(chan error, 1)
@@ -646,16 +723,17 @@ func oneTime(ctx context.Context, l *lab) error {
 	}
 	const number = 200
 	go func() {
-		for i := range number {
-			if _, err := owner.say("bot", fmt.Sprintf("number %d", i)); err != nil {
-				done <- err
-				return
+		done <- safely(func() error {
+			for i := range number {
+				if err := owner.tell("bot", fmt.Sprintf("number %d", i)); err != nil {
+					return err
+				}
+				time.Sleep(5 * time.Millisecond)
 			}
-			time.Sleep(5 * time.Millisecond)
-		}
-		done <- nil
+			return nil
+		})
 	}()
-	twice := 0
+	twice, turns := 0, 0
 	for turn, last := 0, false; !last; turn++ {
 		select {
 		case err = <-done:
@@ -691,7 +769,11 @@ func oneTime(ctx context.Context, l *lab) error {
 		live := bot.inbox()
 		take(live)
 		box.settle()
+		turns++
 		l.notes = append(l.notes[:1], fmt.Sprintf("%d messages, %d connections of the bot, %d messages seen again and dropped", number, turn+1, twice))
+	}
+	if err = expect(turns >= 5, "the bot came back only %d times", turns); err != nil {
+		return err
 	}
 	for i := range number {
 		if n := count[fmt.Sprintf("number %d", i)]; n != 1 {
@@ -728,7 +810,7 @@ func restart(ctx context.Context, l *lab, how syscall.Signal, settings ...string
 	if err != nil {
 		return nil, mail{}, err
 	}
-	if _, err = owner.say("bot", "read"); err != nil {
+	if err = owner.tell("bot", "read"); err != nil {
 		return nil, mail{}, err
 	}
 	if live, err = bot.wait(ctx, "read"); err != nil {
@@ -737,7 +819,7 @@ func restart(ctx context.Context, l *lab, how syscall.Signal, settings ...string
 	if err = bot.leave(ctx); err != nil {
 		return nil, mail{}, err
 	}
-	if _, err = owner.say("bot", "before the restart"); err != nil {
+	if err = owner.tell("bot", "before the restart"); err != nil {
 		return nil, mail{}, err
 	}
 	if err = pause(ctx, time.Second); err != nil { // the time in 003 has only seconds
@@ -757,15 +839,32 @@ func restart(ctx context.Context, l *lab, how syscall.Signal, settings ...string
 		return nil, mail{}, err
 	}
 	again, err := bot.line(ctx, " 003 ")
-	l.note("%v: %q, then %q", how, created[strings.Index(created, " 003 "):], again[strings.Index(again, " 003 "):])
-	return bot, live, first(err, expect(created != again, "the time of the start did not change"))
+	if err != nil {
+		return nil, mail{}, err
+	}
+	before, err := startOf(created)
+	if err != nil {
+		return nil, mail{}, err
+	}
+	after, err := startOf(again)
+	l.note("%v: ergo started at %q, then at %q", how, before, after)
+	return bot, live, first(err, expect(before != after, "the time of the start did not change"))
+}
+
+// startOf reads the time when the server started, from the line 003.
+func startOf(line string) (string, error) {
+	_, when, found := strings.Cut(line, " :This server was created ")
+	if !found || !strings.Contains(line, " 003 ") || when == "" {
+		return "", fmt.Errorf("no time of the start in %q", line)
+	}
+	return when, nil
 }
 
 func textsAfter(bot *client, from string) ([]string, error) {
 	all, err := bot.history("AFTER", "alice", from, "100")
 	texts := []string{}
 	for _, m := range all {
-		if m.account != "alice" || m.id == "" {
+		if m.account != "alice" || m.id == "" || m.time.IsZero() {
 			return nil, fmt.Errorf("the history has %v", m)
 		}
 		texts = append(texts, m.text)
@@ -778,12 +877,13 @@ func inMemory(ctx context.Context, l *lab) error {
 	if err != nil {
 		return err
 	}
-	byTime, err := textsAfter(bot, "timestamp="+live.time.Format(timeForm))
+	// from before the first message, so that each one that is left shows.
+	byTime, err := textsAfter(bot, "timestamp="+live.time.Add(-time.Minute).Format(timeForm))
 	if err != nil {
 		return err
 	}
 	byID, err := textsAfter(bot, "msgid="+live.id)
-	l.note("after the time of the last read message: %q", byTime)
+	l.note("from one minute before the last read message: %q", byTime)
 	l.note("after its id: %q, and no error", byID)
 	return first(err, expect(slices.Equal(byTime, []string{"after the restart"}) && len(byID) == 0, "%q and %q", byTime, byID))
 }
@@ -853,23 +953,36 @@ func flood(ctx context.Context, l *lab, lost bool, settings ...string) error {
 	if err = bot.leave(ctx); err != nil {
 		return err
 	}
-	if _, err = owner.say("bot", "important"); err != nil {
+	if err = owner.tell("bot", "important"); err != nil {
 		return err
 	}
-	for i := range 256 {
-		if _, err = guest.say("bot", fmt.Sprint(i)); err != nil {
+	// 255 and the one of the owner fit. the next one is too many.
+	for _, more := range []int{255, 1} {
+		for i := range more {
+			if err = guest.tell("bot", fmt.Sprint(i)); err != nil {
+				return err
+			}
+		}
+		if bot, err = l.join(s, "bot", options{account: "bot"}); err != nil {
+			return err
+		}
+		old, err := bot.history("LATEST", "alice", "*", "100")
+		if err != nil {
+			return err
+		}
+		l.note("after %d more messages of a guest, the history with the owner has %d message(s)", more, len(old))
+		gone := lost && more == 1
+		if err = expect(gone && len(old) == 0 || !gone && len(old) == 1 && old[0].text == "important", "the history is %v", old); err != nil {
+			return err
+		}
+		if err = bot.leave(ctx); err != nil {
 			return err
 		}
 	}
+	if !lost {
+		return nil
+	}
 	if bot, err = l.join(s, "bot", options{account: "bot"}); err != nil {
-		return err
-	}
-	old, err := bot.history("LATEST", "alice", "*", "100")
-	if err != nil {
-		return err
-	}
-	l.note("after 256 messages of a guest, the history with the owner has %d message(s)", len(old))
-	if err = expect((len(old) == 0) == lost, "the history is %v", old); err != nil || !lost {
 		return err
 	}
 	// a bot with the mode R gets nothing from a client with no login, also when it is away.
@@ -884,6 +997,10 @@ func flood(ctx context.Context, l *lab, lost bool, settings ...string) error {
 	if err = first(err, expect(strings.HasPrefix(answer, "477"), "the server says %s", answer)); err != nil {
 		return err
 	}
+	// an account still can write, so the bot is there.
+	if err = owner.tell("bot", "with a login"); err != nil {
+		return err
+	}
 	if err = s.restart(ctx, syscall.SIGTERM); err != nil {
 		return err
 	}
@@ -892,7 +1009,7 @@ func flood(ctx context.Context, l *lab, lost bool, settings ...string) error {
 	}
 	answer, err = guest.say("bot", "again")
 	l.note("the same after a restart: %s", answer)
-	return err
+	return first(err, expect(strings.HasPrefix(answer, "477"), "the server says %s", answer))
 }
 
 func ownerAway(ctx context.Context, l *lab) error {
@@ -924,7 +1041,7 @@ func ownerAway(ctx context.Context, l *lab) error {
 	}
 	answer, err = bot.say("alice", "an answer")
 	l.note("the owner is away and always-on: %s", answer)
-	if err != nil {
+	if err = taken(answer, err); err != nil {
 		return err
 	}
 	if owner, err = l.join(s, "alice", options{account: "alice"}); err != nil {
@@ -954,7 +1071,10 @@ func limitsOf(ctx context.Context, l *lab) error {
 		return err
 	}
 	l.note("the server offers %s=%s", multiline, bot.AcknowledgedCaps()[multiline])
-	if _, err = bot.say("alice", "first"); err != nil {
+	if err = expect(bot.AcknowledgedCaps()[multiline] == "max-bytes=4096,max-lines=100", "other limits"); err != nil {
+		return err
+	}
+	if err = bot.tell("alice", "first"); err != nil {
 		return err
 	}
 	raw, err := owner.line(ctx, ":first")
@@ -986,6 +1106,16 @@ func limitsOf(ctx context.Context, l *lab) error {
 			return err
 		}
 	}
+	if err = bot.tell("alice", "after the lines"); err != nil {
+		return err
+	}
+	if _, err = owner.wait(ctx, "after the lines"); err != nil {
+		return err
+	}
+	got := owner.inbox()
+	if err = expect(len(got) == 3 && got[1].text == strings.Repeat("x", most), "the owner has %d messages", len(got)); err != nil {
+		return err
+	}
 	for _, one := range []struct {
 		what   string
 		pieces []piece
@@ -1002,16 +1132,15 @@ func limitsOf(ctx context.Context, l *lab) error {
 			whole = append(whole, p.text)
 		}
 		if one.fail == "" {
-			answer, err := bot.sayLines("alice", one.pieces)
-			if err != nil {
-				return err
-			}
-			if !strings.HasPrefix(answer, "PRIVMSG") {
-				return fmt.Errorf("%s: %s", one.what, answer)
+			if err := bot.tellLines("alice", one.pieces); err != nil {
+				return fmt.Errorf("%s: %w", one.what, err)
 			}
 			m, err := owner.wait(ctx, strings.Join(whole, "\n"))
 			if err != nil {
-				return fmt.Errorf("%s: %.99w", one.what, err)
+				return fmt.Errorf("%s: %w", one.what, err)
+			}
+			if err = expect(m.text == strings.Join(whole, "\n"), "%s: %d bytes arrive", one.what, len(m.text)); err != nil {
+				return err
 			}
 			l.note("%s: arrives as one message of %d bytes", one.what, len(m.text))
 			continue
@@ -1025,19 +1154,39 @@ func limitsOf(ctx context.Context, l *lab) error {
 			return err
 		}
 		l.note("%s: %s", one.what, line)
-		if err = expect(!strings.Contains(line, "label="), "the refusal has the label"); err != nil {
-			return err
-		}
 		end := "after " + one.what
-		if _, err = bot.say("alice", end); err != nil {
+		if err = bot.tell("alice", end); err != nil {
 			return err
 		}
 		if _, err = owner.wait(ctx, end); err != nil {
 			return err
 		}
-		l.note("%s: the owner got %d messages of it", one.what, len(owner.inbox())-before-1)
+		if err = expect(len(owner.inbox()) == before+1, "%s: the owner got a part of it", one.what); err != nil {
+			return err
+		}
+		bot.lock.Lock()
+		labeled := slices.ContainsFunc(bot.lines, func(s string) bool { return strings.Contains(s, "label=zz") })
+		bot.lock.Unlock()
+		if err = expect(!labeled, "%s: a line has the label", one.what); err != nil {
+			return err
+		}
+		l.note("%s: nothing arrives, and no line has the label", one.what)
 	}
-	return nil
+	// a client with no multiline, but with account-tag.
+	plain, err := l.join(s, "plain", options{caps: []string{"message-tags", "account-tag"}})
+	if err != nil {
+		return err
+	}
+	if err = bot.tellLines("plain", []piece{{"one", false}, {"", false}, {"two", false}, {" and more", true}}); err != nil {
+		return err
+	}
+	if _, err = plain.wait(ctx, " and more"); err != nil {
+		return err
+	}
+	all := plain.inbox()
+	l.note("without multiline, but with account-tag: %v", all)
+	return expect(len(all) == 3 && all[0].id != "" && all[1].id == "" && all[2].id == "" &&
+		!slices.ContainsFunc(all, func(m mail) bool { return m.account != "bot" }), "the client got %v", all)
 }
 
 // answers are texts as a bot writes them.
@@ -1076,7 +1225,12 @@ func long(n int, what string) func(context.Context, *lab) error {
 		notes, errs := make([]string, 2), make([]error, 2)
 		var group sync.WaitGroup
 		for i, to := range []*client{owner, plain} {
-			group.Go(func() { notes[i], errs[i] = longTo(ctx, l, s, to, to == owner, answers(n)[what]) })
+			group.Go(func() {
+				errs[i] = safely(func() (err error) {
+					notes[i], err = longTo(ctx, l, s, to, to == owner, answers(n)[what])
+					return err
+				})
+			})
 		}
 		group.Wait()
 		l.notes = notes
@@ -1090,7 +1244,7 @@ func longTo(ctx context.Context, l *lab, s *server, to *client, whole bool, text
 	if err != nil {
 		return "", err
 	}
-	if _, err = bot.say(to.CurrentNick(), "start"); err != nil {
+	if err = bot.tell(to.CurrentNick(), "start"); err != nil {
 		return "", err
 	}
 	if _, err = to.wait(ctx, "start"); err != nil {
@@ -1098,45 +1252,73 @@ func longTo(ctx context.Context, l *lab, s *server, to *client, whole bool, text
 	}
 	parts := split(text, limits{bot.MaxMessageLength(to.CurrentNick()), 4096, 100})
 	from, lines, ids, start := len(to.inbox()), 0, 0, time.Now()
-	var want []string
+	arrive := len(parts)
+	if !whole {
+		arrive = 0
+	}
 	for _, part := range parts {
-		lines += len(part)
-		answer, err := bot.sayLines(to.CurrentNick(), part)
-		if err != nil {
+		lines += len(part.pieces)
+		if err := bot.tellLines(to.CurrentNick(), part.pieces); err != nil {
 			return "", err
 		}
-		if !strings.HasPrefix(answer, "PRIVMSG") {
-			return "", errors.New(answer)
-		}
-		if whole {
-			want = append(want, joinPieces(part))
-			continue
-		}
-		for _, p := range part {
-			if p.text != "" { // ergo leaves the empty lines out
-				want = append(want, p.text)
+		if !whole {
+			for _, p := range part.pieces {
+				if p.text != "" { // ergo leaves the empty lines out
+					arrive++
+				}
 			}
 		}
 	}
 	accepted := time.Since(start)
-	if err = to.until(ctx, "the answer", func() bool { return len(to.box) >= from+len(want) }); err != nil {
+	if err = bot.tell(to.CurrentNick(), "end"); err != nil {
 		return "", err
 	}
-	var got []string
-	for _, m := range to.inbox()[from:] {
-		got = append(got, m.text)
+	if _, err = to.wait(ctx, "end"); err != nil {
+		return "", err
+	}
+	got := to.inbox()[from:]
+	got = got[:len(got)-1]
+	if err = expect(len(got) == arrive, "%d messages arrive, and not %d", len(got), arrive); err != nil {
+		return "", err
+	}
+	account, label := "bot", "with multiline"
+	if !whole {
+		account, label = "", "without multiline, and account-tag not asked for"
+	}
+	for _, m := range got {
 		if m.id != "" {
 			ids++
 		}
+		if err = expect(m.account == account, "the client got %v", m); err != nil {
+			return "", err
+		}
 	}
-	bare := strings.NewReplacer("\n", "", " ", "")
-	if err = first(expect(slices.Equal(got, want), "the text is not the same"),
-		expect(bare.Replace(strings.Join(got, "")) == bare.Replace(text), "a part is lost"),
+	// the exact text again, from what arrived and from what split says of each cut.
+	var rebuilt strings.Builder
+	next := 0
+	for _, part := range parts {
+		rebuilt.WriteString(part.before)
+		if whole {
+			rebuilt.WriteString(got[next].text)
+			next++
+			continue
+		}
+		for i, p := range part.pieces {
+			if i > 0 && !p.joined {
+				rebuilt.WriteByte('\n')
+			}
+			if p.text != "" {
+				rebuilt.WriteString(got[next].text)
+				next++
+			}
+		}
+	}
+	if err = first(expect(rebuilt.String() == clean(text), "the text is not the same"),
 		expect(ids == len(parts), "%d messages have an id", ids)); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("multiline %v: %d bytes in %d batches and %d lines, arrives as %d messages, %d with an id, all taken after %.1fs",
-		whole, len(text), len(parts), lines, len(got), ids, accepted.Seconds()), nil
+	return fmt.Sprintf("%s: %d bytes in %d batches and %d lines, arrives as %d messages, %d with an id, all taken after %.1fs",
+		label, len(text), len(parts), lines, len(got), ids, accepted.Seconds()), nil
 }
 
 func single(ctx context.Context, l *lab) error {
@@ -1152,17 +1334,18 @@ func single(ctx context.Context, l *lab) error {
 	if err != nil {
 		return err
 	}
-	if _, err = bot.say("alice", "start"); err != nil {
+	if err = bot.tell("alice", "start"); err != nil {
 		return err
 	}
 	if err = pause(ctx, 3*time.Second); err != nil { // until the speed limit is as new
 		return err
 	}
 	// all at once, with no wait for an answer.
-	parts := split(answers(12000)["ascii"], limits{bot.MaxMessageLength("alice"), 4096, 1})
+	text := answers(12000)["ascii"]
+	parts := split(text, limits{bot.MaxMessageLength("alice"), 4096, 1})
 	start := time.Now()
 	for _, p := range parts {
-		if err = bot.Privmsg("alice", p[0].text); err != nil {
+		if err = bot.Privmsg("alice", p.pieces[0].text); err != nil {
 			return err
 		}
 	}
@@ -1171,13 +1354,25 @@ func single(ctx context.Context, l *lab) error {
 		return err
 	}
 	l.note("12000 characters in %d single lines: written in %.1fs, all there after %.1fs", len(parts), wrote.Seconds(), time.Since(start).Seconds())
+	var rebuilt strings.Builder
+	for i, m := range owner.inbox()[1:] {
+		rebuilt.WriteString(parts[i].before + m.text)
+	}
+	if err = first(expect(rebuilt.String() == clean(text), "the text is not the same"),
+		expect(time.Since(start) > 8*time.Second, "ergo does not slow the bot down")); err != nil {
+		return err
+	}
 	// a line that is not utf-8.
 	if err = bot.SendRaw("PRIVMSG alice :caf\xc3"); err != nil {
 		return err
 	}
 	line, err := bot.line(ctx, "INVALID_UTF8")
 	l.note("a line that ends inside of a character: %s", line)
-	return first(err, expect(len(owner.inbox()) == 1+len(parts), "the owner got the bad line"))
+	if err = first(err, bot.tell("alice", "end")); err != nil {
+		return err
+	}
+	_, err = owner.wait(ctx, "end")
+	return first(err, expect(len(owner.inbox()) == 2+len(parts), "the owner got the bad line"))
 }
 
 func pingWaits(ctx context.Context, l *lab) error {
@@ -1211,11 +1406,14 @@ func pingWaits(ctx context.Context, l *lab) error {
 		}
 	}
 	after, still := time.Since(start), bot.Connected()
-	if err = pause(ctx, 25*time.Second-after); err != nil {
+	if err = expect(!still, "the connection holds"); err != nil {
 		return err
 	}
-	l.note("40 lines at once, with a ping each 3s and 3s for its answer: connected %v after %.1fs, the owner has %d lines", still, after.Seconds(), len(owner.inbox()))
-	return expect(!still, "the connection holds")
+	if err = owner.until(ctx, "all 40 lines", func() bool { return len(owner.box) == 40 }); err != nil {
+		return err
+	}
+	l.note("40 lines at once, with a ping each 3s and 3s for its answer: irc-go ended the connection after %.1fs, and the owner has %d lines", after.Seconds(), len(owner.inbox()))
+	return nil
 }
 
 func dead(ctx context.Context, l *lab) error {
@@ -1241,7 +1439,10 @@ func dead(ctx context.Context, l *lab) error {
 	start := time.Now()
 	err = old.Privmsg("alice", "an answer into nothing")
 	l.note("a send into the dead connection says: %v", err)
-	if _, err = owner.say("bot", "a question into nothing"); err != nil {
+	if err != nil {
+		return fmt.Errorf("a send into the dead connection gives an error: %w", err)
+	}
+	if err = owner.tell("bot", "a question into nothing"); err != nil {
 		return err
 	}
 	for old.Connected() {
@@ -1261,8 +1462,8 @@ func dead(ctx context.Context, l *lab) error {
 	sessions := func() (string, error) {
 		answer, err := bot.ask("NS", "SESSIONS")
 		i := strings.Index(answer, "Nickname")
-		if err != nil || i < 0 {
-			return "", fmt.Errorf("%w: %s", err, answer)
+		if err = first(err, expect(i >= 0, "NS SESSIONS says %s", answer)); err != nil {
+			return "", err
 		}
 		answer, _, _ = strings.Cut(answer[i:], "\n")
 		return answer, nil
@@ -1272,10 +1473,10 @@ func dead(ctx context.Context, l *lab) error {
 		return err
 	}
 	l.note("nick after the new connection: %s. %s", bot.CurrentNick(), now)
-	if err = expect(strings.Contains(now, "has 2 "), "%s", now); err != nil {
+	if err = expect(strings.Contains(now, "has 2 ") && bot.CurrentNick() == "bot", "nick %s. %s", bot.CurrentNick(), now); err != nil {
 		return err
 	}
-	if _, err = owner.say("bot", "after it"); err != nil {
+	if err = owner.tell("bot", "after it"); err != nil {
 		return err
 	}
 	if _, err = bot.wait(ctx, "after it"); err != nil {
@@ -1319,6 +1520,9 @@ func serverEnds(ctx context.Context, l *lab) error {
 			}
 		}
 		l.note("%v: the client saw it after %d ms", how, time.Since(start).Milliseconds())
+		if err = expect(time.Since(start) < time.Second, "the client saw it late"); err != nil {
+			return err
+		}
 		if err = expect(errors.Is(bot.Privmsg("alice", "x"), ircevent.ClientDisconnected), "a send still works"); err != nil {
 			return err
 		}

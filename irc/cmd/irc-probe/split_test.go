@@ -9,12 +9,44 @@ import (
 	"github.com/ergochat/irc-go/ircmsg"
 )
 
-func whole(messages [][]piece) string {
+// whole shows where the messages end. again gives the text that they came from.
+func whole(messages []message) string {
 	var all []string
 	for _, m := range messages {
-		all = append(all, joinPieces(m))
+		all = append(all, joinPieces(m.pieces))
 	}
 	return strings.Join(all, "|")
+}
+
+func again(messages []message) string {
+	var all strings.Builder
+	for _, m := range messages {
+		all.WriteString(m.before + joinPieces(m.pieces))
+	}
+	return all.String()
+}
+
+// TestSplitKeepsTheNewlineAtACut has two texts that differ only in an empty line at
+// the place where a message is full.
+func TestSplitKeepsTheNewlineAtACut(t *testing.T) {
+	l := limits{line: 469, bytes: 4096, lines: 100}
+	full := strings.Repeat("a\n", 100)
+	for _, one := range []struct{ text, before string }{{full + "b", "\n"}, {full + "\nb", "\n\n"}, {full + strings.Repeat("\n", 250) + "b", strings.Repeat("\n", 251)}} {
+		got := split(one.text, l)
+		if len(got) != 2 || got[1].before != one.before || len(got[1].pieces) != 1 || again(got) != one.text {
+			t.Errorf("%d messages, before the last one is %q", len(got), got[len(got)-1].before)
+		}
+	}
+	// a cut inside of a line is no newline.
+	if got := split("abcdefghijklmnop", limits{5, 12, 3}); len(got) != 2 || got[1].before != "" {
+		t.Errorf("got %v", got)
+	}
+}
+
+func TestClean(t *testing.T) {
+	if got := clean("\n\r\na\r\n\rb \x00\xff\n\n c\n\r"); got != "a\n\nb \uFFFD\n\n c" {
+		t.Errorf("got %q", got)
+	}
 }
 
 func TestSplit(t *testing.T) {
@@ -26,6 +58,7 @@ func TestSplit(t *testing.T) {
 		{"a\nb", "a\nb"},
 		{"a\r\nb\rc\x00", "a\nb\nc"},
 		{"a\n\n\nb", "a\n\n|b"},
+		{"\n\na\n\n", "a"},
 		{"ab cd ef", "ab cd ef"},
 		{"abcdefgh", "abcdefgh"},
 		{"abcdefghijklmnop", "abcdefghij|klmnop"},
@@ -38,7 +71,7 @@ func TestSplit(t *testing.T) {
 		}
 	}
 	// a word is not cut when there is a space before it.
-	if got := split("ab cdef", small)[0]; len(got) != 2 || got[0].text != "ab " || got[1].text != "cdef" || !got[1].joined {
+	if got := split("ab cdef", small)[0].pieces; len(got) != 2 || got[0].text != "ab " || got[1].text != "cdef" || !got[1].joined {
 		t.Errorf("got %v", got)
 	}
 	// a limit that is too small for one character still ends.
@@ -51,7 +84,6 @@ func TestSplit(t *testing.T) {
 func TestSplitLosesNothing(t *testing.T) {
 	random := rand.New(rand.NewPCG(1, 2)) // #nosec G404 -- a test with the same texts each time
 	parts := []string{"a", "word", " ", "\n", "é", "漢", "🙂", "  ", "\n\n", strings.Repeat("x", 40)}
-	bare := strings.NewReplacer("\n", "", "|", "")
 	for range 3000 {
 		var b strings.Builder
 		for range random.IntN(120) {
@@ -59,11 +91,12 @@ func TestSplitLosesNothing(t *testing.T) {
 		}
 		text, l := b.String(), limits{line: 4 + random.IntN(30), bytes: 40 + random.IntN(100), lines: 1 + random.IntN(10)}
 		messages := split(text, l)
-		if bare.Replace(whole(messages)) != bare.Replace(text) {
-			t.Fatalf("%+v: %q became %q", l, text, whole(messages))
+		if again(messages) != clean(text) {
+			t.Fatalf("%+v: %q became %q", l, clean(text), again(messages))
 		}
-		for _, m := range messages {
-			if len(m) == 0 || len(m) > l.lines || len(joinPieces(m)) > l.bytes || m[0].joined || strings.Trim(joinPieces(m), "\n") == "" {
+		for _, one := range messages {
+			m := one.pieces
+			if len(m) == 0 || len(m) > l.lines || len(joinPieces(m)) > l.bytes || m[0].joined || m[0].text == "" || strings.Trim(one.before, "\n") != "" {
 				t.Fatalf("%+v: a bad message %v", l, m)
 			}
 			for _, p := range m {

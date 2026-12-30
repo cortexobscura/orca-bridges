@@ -176,6 +176,17 @@ func flat(b *ircevent.Batch) string {
 // message, this is the message itself.
 func (c *client) say(target, text string) (string, error) { return c.ask("PRIVMSG", target, text) }
 
+// tell is say for a message that the server must take.
+func (c *client) tell(target, text string) error { return taken(c.say(target, text)) }
+
+func (c *client) tellLines(target string, pieces []piece) error {
+	return taken(c.sayLines(target, pieces))
+}
+
+func taken(answer string, err error) error {
+	return first(err, expect(strings.HasPrefix(answer, "PRIVMSG "), "the server does not take the message: %s", answer))
+}
+
 // sayLines sends one message of many lines.
 func (c *client) sayLines(target string, pieces []piece) (string, error) {
 	b, err := c.labeled(func(got func(*ircevent.Batch)) error {
