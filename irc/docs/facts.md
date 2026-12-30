@@ -5,6 +5,7 @@ Date: 2026-12-29. This is step 1 of a bridge between IRC and an Orca bot: find o
 | Part | Version |
 |---|---|
 | Server | ergo 2.19.3, the release for macOS arm64, sha256 `da260ce9…9835` |
+| Server, second run | ergo 2.19.1, the release for macOS arm64, sha256 `1bd97a09…d787`. All proofs gave the same results |
 | Library | irc-go v0.7.0, package `ircevent` |
 | Computer | macOS arm64, all on 127.0.0.1 with TLS |
 
@@ -12,7 +13,9 @@ Date: 2026-12-29. This is step 1 of a bridge between IRC and an Orca bot: find o
 - **Source** means that I read it in the code at the version above, but did not run that case.
 - **Not tested** means neither.
 - "The plan" is the plan of the bridge, which is not in this repository.
-- The settings are the defaults of ergo, except where a line names another one.
+- The settings are the defaults of ergo, except where a line names another one. Proofs that send many messages turn the speed limit off, except those about speed. The proof of the forged tags has free nicks and SQLite.
+
+The two versions act the same here, but 2.19.1 is not as safe: by the changelog of ergo, 2.19.2 closed ways to stop or slow down the server, one with multiline messages and one with the SQLite history. So use the newest release.
 
 ## The short answers
 
@@ -31,7 +34,7 @@ Date: 2026-12-29. This is step 1 of a bridge between IRC and an Orca bot: find o
 | A client sends `account=`, `+account=`, `msgid=` or `time=` as a tag, a false sender before the command, or the tag on a multiline batch and its lines. The bot gets the real account or none, a new id and the time of the server, live and in the history. | Checked, for a client with no login and for one with another account |
 | `+account=alice` does arrive, as the tag `+account`. That is another name than `account`. A program must not remove the plus. | Checked |
 | A carriage return inside of a line: ergo ends the connection, and the line does not arrive. | Checked |
-| An account whose owner ended it: a stranger cannot take its nick. | Checked. That only an operator can free the name is from the source |
+| An account whose owner ended it: a login to it fails, and a client with no login cannot take its nick. | Checked. That only an operator can free the name is from the source |
 
 **Who can have the nick of the owner, `alice`:**
 
@@ -103,7 +106,7 @@ Checked. The release has SQLite in it. A loss of power is not tested.
 
 Checked.
 
-**With and without multiline.** A client with it gets one message for each batch. A client without it gets each line alone, with the account tag, and only the first one has an id. Empty lines are left out, and it cannot see that a long line goes on. So cut at a space. Checked.
+**With and without multiline.** A client with it gets one message for each batch. A client without it gets each line alone, and only the first one has an id. With `account-tag`, each of these lines has the account. Empty lines are left out, and it cannot see that a long line goes on. So cut at a space. Checked.
 
 **Speed.** After 5 fast commands, ergo takes 2 each second. It does this by reading slower, so nothing is lost and the bot needs no clock of its own. A multiline message counts as 1 command for each 512 bytes, or as 60 bytes for each line when that is more. The time until ergo took all of it, on a fresh connection:
 
@@ -118,7 +121,7 @@ Checked.
 | 12000 characters of 4 bytes, no space | 47997 | 13 | 103 | 53.7 s |
 | 12000 characters, ASCII, as 26 single lines | 12000 | 26 | 26 | 10.5 s |
 
-Checked: nothing was lost, and no character was cut. `split` of the probe does it: it counts bytes, cuts at a space or else between two characters, and marks a line that goes on with `draft/multiline-concat`. It does not know characters that are made of more than one code point, such as some emoji. A client without multiline can see such a one in two parts.
+Checked: the exact text can be put together again from what arrived and from the places of the cuts, for a client with multiline and for one without. `split` of the probe makes the cuts. Before that, it makes each kind of line end a newline, and takes away newlines at the start and the end, zero bytes and broken characters. A newline at a cut between two messages, and empty lines right after it, are not sent: the end of the message stands for them. `split` says for each cut what was there. It counts bytes, cuts at a space or else between two characters, and marks a line that goes on with `draft/multiline-concat`. It does not know characters that are made of more than one code point, such as some emoji. A client without multiline can see such a one in two parts.
 
 **The ping waits behind the text.** Ergo reads one command after the other, so the ping of the client is answered only when all lines before it are done. With 40 lines at once and 3 seconds for the answer to a ping, irc-go ended a good connection after 6 seconds, while all 40 lines still arrived. Checked. A program that sends them again would send them two times. Wait for the answer to one batch before the next one, and give a ping more time than one batch needs: the largest is 4096 bytes in 100 lines, about 6 seconds.
 
@@ -136,6 +139,8 @@ Checked: nothing was lost, and no character was cut. `split` of the probe does i
 | A message of the owner in this time is in the history, and new ones reach the new session. The owner sees no error. | Checked |
 
 ## irc-go
+
+I saw the first two while I wrote the probe. They have no proof of their own.
 
 - `GetLabeledResponse` has no limit of its own. Without `Loop`, it waits for ever when the connection ends. The probe hung on this. Use `SendWithLabel` with an own limit.
 - An answer with a label does not reach the normal handlers. After a `NICK` with a label, `CurrentNick` was still the old one.
@@ -158,5 +163,6 @@ Checked: nothing was lost, and no character was cut. `split` of the probe does i
 - A real sleep of a Mac, and a real network that goes away. The dead connection is made in the program.
 - Real clients of people, and what they show of a multiline message.
 - MySQL and PostgreSQL, a loss of power, a full disk, and the end of the history after 1 week.
-- Ergo on Linux, other releases of it, and other servers.
+- Ergo on Linux, releases other than 2.19.1 and 2.19.3, and other servers.
+- The table of times is from 2.19.3. A proof checks only that the text is complete, and that ergo slows down single lines.
 - Rooms, files, bots with more than one owner, and an owner with operator rights. An operator of the server can do more than a stranger, and the person who runs it can write as any account.
