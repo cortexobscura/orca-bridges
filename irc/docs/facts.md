@@ -155,6 +155,26 @@ Found on 2026-12-30 with ergo 2.19.3. These have no proof in the probe. Where it
 - A tag of a client, with a plus, comes back in the answer to a message, and is in the history, for one line and for a multiline message. With SQLite it is still there after a `kill -9` of ergo. Checked. So a program can mark a message with a random word and look for it later.
 - `MONITOR` says at once when the owner is back. Checked.
 
+## Channels
+
+Found on 2026-12-30 with ergo 2.19.3, when the bridge learned to join channels. These have no proof in the probe. **Checked** means that `make live` runs the built bridge on it, in the parts "a channel" and "a channel says no". **Source** and **not tested** are as above.
+
+| What | Result |
+|---|---|
+| A message in a channel has the tag `account` of the sender, or none for a client with no login, as a direct message has. | Checked |
+| A client sends `account=` or a false sender before `PRIVMSG #channel`: the others get the real account or none. | Checked, for a client with another account |
+| With `nick-reservation.enabled: false`, another account and a guest can have the nick of an owner who is away, and write in the channel with it. The tag is theirs, or missing. | Checked |
+| The answer to `JOIN` with a label has the line `JOIN` of the bot itself, with the time of the server. A join that fails gives one line with a number: 474 for a ban, 473 for a channel with `+i`. | Checked |
+| A client with `draft/chathistory` gets no old messages of the channel after `JOIN`, and none at a new login of an always-on account. | Source: this capability turns the replay off. Checked only this far: a message from before the join, and one from the time when the bridge was away, were no questions |
+| An always-on account stays in its channels when its last client leaves. At the next login the server sends a `JOIN` line of the bot for each one, before the bridge asks for anything. | Checked |
+| After `KICK` the always-on bot is out, and a later `JOIN` brings it back. | Checked |
+| A message to a channel with a label and `echo-message` comes back with an id, as a direct message does. A client tag on it comes back too. | Checked |
+| A client that is not in a channel does not see an invisible member in `NAMES`. The bot is invisible by default. | Checked |
+
+**What the bridge does with it.** It takes a message of a channel only when it is in that channel by its own count, when the time of the message is not before the time of its `JOIN` line, and when the account is an owner whose nick is the account. So a replay of a server that does send one, with or without a batch, is no question. It leaves a channel that the configuration does not have, because the server would keep it there.
+
+**Not tested for channels:** the history of a channel as a way to find missed questions (the bridge does not use it), `CHATHISTORY` for an answer whose echo was lost in a channel with no history, a channel with a key, a full channel, a channel that forwards to another one, registered channels with `ChanServ`, a server operator who moves the bot (`SAJOIN`, `SAPART`), and the default speed limit of ergo with a long answer in a channel.
+
 ## What the plan must change
 
 1. **The bridge connects by itself.** Not with `Loop`, which hides a failed login. It stops at a failed login or a missing capability, and tries again only when the network fails.

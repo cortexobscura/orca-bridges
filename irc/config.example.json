@@ -3,6 +3,7 @@
   "account": "kali",
   "password_file": "/Users/you/.config/kali-irc/password",
   "owner_accounts": ["your-account"],
+  "channels": [],
   "bot_id": "00000000-0000-0000-0000-000000000000",
   "chat_id": "new",
   "mailbox_workspace": "/Users/you/a-folder-that-orca-has",

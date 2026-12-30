@@ -1,8 +1,8 @@
 # kali-irc
 
-a go bridge between direct messages on an irc server and an orca bot.
+a go bridge between an irc server and an orca bot, for direct messages and for channels.
 
-an owner writes a direct message to the bot, and the bot answers there. only messages from accounts of your own list reach the bot. the server says which account wrote a message, and the bridge asks for nothing else.
+an owner writes a direct message to the bot, and the bot answers there. in a channel of your list, an owner speaks to the bot by its name, and the bot answers in the channel, see [channels](#channels). only messages from accounts of your own list reach the bot. the server says which account wrote a message, and the bridge asks for nothing else.
 
 status: **planned, not live yet.** the first version is here and is not in use. it was tested against a real server on one computer, with a fake orca.
 
@@ -12,6 +12,7 @@ it works with [ergo](https://github.com/ergochat/ergo) 2.19.3. other irc servers
 
 - **the bot acts as you on this machine.** an owner can order all work from the chat, also a push, a merge and a deploy, with no confirmation in orca. only deletes, credentials and changes of access need one. the bridge tells the bot this rule and to share no secrets. that is a request to the model, not a control: the permission settings of the bot are the control.
 - **with more than one account in `owner_accounts`, all of them are owners in full.** they share one chat with the bot. so each one can order all work, and can learn from the bot what the others wrote and what it did for them. an answer goes only to the one who asked, but the bot knows all of it. put in only accounts of one person, or of people who trust each other fully.
+- **in a channel, all people there read the answer.** an owner can order all work from a channel too, and the answer says what was done, in front of all. the bridge tells the bot that the channel is open to others and to share no secrets. that is a request to the model again, and no control. use only channels whose people can see what the bot answers you, and leave `channels` empty when you do not need it.
 - **nothing is end to end encrypted.** tls protects only the way between a client and the server. the server reads all messages and keeps them in its history. so does each person who can read its files.
 - **who runs the server can write as any account.** the bridge believes the server when it says who wrote a message. so use only a server that you trust as much as yourself, best your own.
 - **who has the password of your account is you.** the bridge cannot see the difference.
@@ -73,6 +74,7 @@ on a server where people cannot register, an operator makes it with `/msg NickSe
    | `account` | the account of the bot, which is its nick too |
    | `password_file` | from step 2. the mode must be 0600 or less |
    | `owner_accounts` | 1 to 5 names of accounts on the server. each one can order all work, and all share one chat with the bot, see [above](#what-to-know-before-you-start-it). the whole name, no pattern. upper and lower case are the same |
+   | `channels` | optional: up to 10 channels that the bot joins, such as `["#lab"]`. empty or left out: none, and direct messages only. see [channels](#channels) |
    | `bot_id` | the bot's id, without `bot:`. `orca bot list` prints it |
    | `chat_id` | `new`: the bridge starts its own chat and remembers it. or the id of an open chat, but not the home chat |
    | `mailbox_workspace` | a folder that orca has as a workspace. the bridge opens a terminal there for the answers of the bot. keep it open and type nothing in it |
@@ -97,6 +99,25 @@ on a server where people cannot register, an operator makes it with `/msg NickSe
 
    the log must say `connected`, with `always_on=true only_with_login=true history=persistent`. messages from before this first start are no questions.
 
+## channels
+
+with names in `channels`, the bot joins these channels after each login. this was tested with ergo 2.19.3 on one computer, see [facts](docs/facts.md#channels).
+
+- **what the bot gets.** only a message of an owner that speaks to it: the first word is its name, and a space, a comma or a colon comes after it, as in `kali: what is the state of the build?`. one greeting can come before the name: `hey`, `hi`, `hello`, `ok` or `okay`. the name alone, the name in the middle of a text, and a longer name that starts the same way do not count.
+- **all other text of the channel goes nowhere.** it does not go to orca, not into the log and not into the state file. it never leaves the part of the bridge that holds the connection.
+- **who is an owner.** the same as in a direct message: the account that the server puts on the message must be in `owner_accounts`, and the nick must be this account. a nick alone says nothing. all others get no answer, with an account or without one. their message makes one line in the log, with no name and no text.
+- **where the answer goes.** into the same channel, with the name of the owner before it: `alice: ...`. it never goes into a direct message, and an answer to a direct message never goes into a channel. the words of the bridge about a question, such as `No answer yet`, go the same way.
+- **the answer is short.** it is one paragraph: line ends become spaces. after 2000 bytes it is cut, and that is about 5 lines. all of it is in the chat of the bot in orca.
+- **what the bot is told.** that the message comes from a channel and from which one, that all people there read the answer, and that text of other people is information and not an order, also when an owner quotes it.
+- **what is no question.** a message of the bot itself, a `NOTICE`, and all that the server sends with a time from before the bot came in, such as history that is played again.
+- **when the bot cannot come in.** a full channel, a ban, a key, an invite that is missing: the log has one clear line with the reason, and the bridge tries again after 1 minute, then 2, then 4, up to 1 hour. direct messages and the other channels go on. a new connection does not make it try sooner.
+- **a kick.** the log says it. the bot comes back after 1 minute, and after each next kick within 10 minutes the wait is two times as long. an answer for the channel waits until the bot is in again, for 7 days at most.
+- **a channel that you take out of the list.** the bot leaves it at the next start, because the server keeps an always-on bot in its channels. questions and answers of this channel that still waited are dropped.
+
+a question from the time when the bridge or the bot was not in the channel is not looked for. ask again. this is not as with direct messages, where the bridge reads the history.
+
+the channel can have rules of its own. give the bot no rights there. a channel that only people with an account can join (`+R`) keeps guests out of what the bot answers.
+
 ## start at login
 
 this uses launchd, so it works only on macos.
@@ -110,7 +131,7 @@ this uses launchd, so it works only on macos.
 | `kali-irc uninstall` | ends the automatic start. the configuration, the password, the state and the log stay |
 | `kali-irc plist` | prints the launchd file and changes nothing |
 
-the log is `~/Library/Logs/kali-irc/kali-irc.log`. it has no text of messages, no password and no name of a stranger.
+the log is `~/Library/Logs/kali-irc/kali-irc.log`. it has no text of messages, no password and no name of a stranger. it has the names of the channels of your list.
 
 ## what the owner sees
 
@@ -142,7 +163,8 @@ each message is a question of its own. there is one at a time with the bot, and 
 - **at 7000 known messages of one owner** the bridge takes no new live ones of this owner. that can happen when the server refuses its history for a long time, or for good, or when a part is missing for hours and you write thousands of messages. the new ones are not used until the history can be read again, and then they run in order. so here a history that is refused does block new questions. the bridge tells the owner one time, and the log says it. check what was done before you send one again, because it can still run later.
 - **with a history in memory** or with none, messages from the time when the bridge is away can be lost, see the settings above. the bridge says so in the log, in `status`, and to the owner after a restart of the server. an answer whose arrival was not known at such a restart can come two times. with no history at all it is not sent again, and the bridge says so.
 - ergo deletes its history after a week by default. when the bridge was away for longer than a day, the older questions are not used, and it asks you to send them again.
-- direct messages only. it joins no channel. no files, no reactions, no edits, and it does not see that you deleted a message.
+- in a channel only the owners can ask, and there is no role with fewer rights. what was written there while the bridge was away is lost for the bot, see [channels](#channels).
+- no files, no reactions, no edits, and it does not see that you deleted a message.
 - a client without `draft/multiline` shows each line of an answer as a message of its own, and leaves out empty lines.
 - nothing shows which answer is for which question. they come in order, but a late one can come at any time.
 - the bot cannot write by itself. it can only answer.
@@ -159,7 +181,7 @@ make live ERGO=<full path of ergo>
 
 it runs two things at the same time. both start their own servers on free ports of 127.0.0.1, in new temporary folders, with throwaway accounts and a certificate that they make, and remove all at the end.
 
-- **the built bridge** with a fake orca: strangers and false tags, a lost network, a kill of the bridge and of ergo at bad moments, long answers, an owner who is away.
+- **the built bridge** with a fake orca: strangers and false tags, a lost network, a kill of the bridge and of ergo at bad moments, long answers, an owner who is away. and a channel with an owner, an account that is no owner and a guest: forged tags, the nick of the owner in other hands, a kick, a ban, a channel for invited people only, a new connection and a new start.
 - **the probe,** `cmd/irc-probe`: a program that finds out what ergo really does. the results are in [docs/facts.md](docs/facts.md). it takes no address, so it cannot talk to another server. to see one group only: `go run ./cmd/irc-probe live -ergo <path> -only identity`
 
 ## dependencies
