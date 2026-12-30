@@ -3,6 +3,7 @@ module github.com/cortexobscura/orca-bridges
 go 1.27.5
 
 require (
+	github.com/ergochat/irc-go v0.7.0
 	go.mau.fi/util v0.12.1-0.20261216160501-f1666fa6a536
 	golang.org/x/crypto v0.62.0
 	maunium.net/go/mautrix v0.34.1-0.20261221173727-b434381db85b

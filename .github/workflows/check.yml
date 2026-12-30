@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        folder: [core, kallisti, deltachat, matrix, peer, sshchat]
+        folder: [core, kallisti, deltachat, matrix, peer, sshchat, irc]
         target: [build, test, lint, gosec, vuln]
         include:
           - folder: deltachat

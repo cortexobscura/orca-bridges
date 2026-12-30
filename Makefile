@@ -8,6 +8,7 @@ check:
 	$(MAKE) -C matrix check
 	$(MAKE) -C peer check
 	$(MAKE) -C sshchat check
+	$(MAKE) -C irc check
 
 # copies the page to dist/site.
 site:

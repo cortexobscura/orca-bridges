@@ -12,8 +12,8 @@ import (
 	"testing"
 )
 
-// TestOnlyThisPackageHasTheLibrary keeps the dependencies of this bridge, and the
-// ssh client of sshchat, out of the rest of the repository, which has the standard
+// TestOnlyThisPackageHasTheLibrary keeps the dependencies of this bridge, the ssh
+// client of sshchat and the irc library of the irc probe out of the rest of the repository, which has the standard
 // library alone. A folder of the list can import only what stands there, and what is
 // below that. The test reads each go file, so no build tag and no name of a system
 // hides an import, and a saved result of the test does not count after a change of any
@@ -21,6 +21,7 @@ import (
 func TestOnlyThisPackageHasTheLibrary(t *testing.T) {
 	const module = "github.com/cortexobscura/orca-bridges/"
 	allowed := map[string][]string{
+		"irc/cmd/irc-probe":                 {"github.com/ergochat/irc-go"},
 		"matrix/internal/matrix":            {"go.mau.fi/util", "maunium.net/go/mautrix", "modernc.org/sqlite"},
 		"matrix/internal/matrix/matrixtest": {"maunium.net/go/mautrix"},
 		"sshchat/internal/room":             {"golang.org/x/crypto/ssh"},
