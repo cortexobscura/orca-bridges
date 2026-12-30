@@ -1,24 +1,163 @@
-# irc
+# kali-irc
 
-**there is no irc bridge yet.** this folder has a probe: a program that finds out what the irc server [ergo](https://github.com/ergochat/ergo) really does for a bot that takes orders in direct messages. the results are in [docs/facts.md](docs/facts.md).
+a go bridge between direct messages on an irc server and an orca bot.
 
-## run the probe
+an owner writes a direct message to the bot, and the bot answers there. only messages from accounts of your own list reach the bot. the server says which account wrote a message, and the bridge asks for nothing else.
 
-1. download a release of ergo into a new folder, and compare it with the checksums of the release.
-2. run all proofs, with the full path of the program:
+status: **planned, not live yet.** the first version is here and is not in use. it was tested against a real server on one computer, with a fake orca.
+
+it works with [ergo](https://github.com/ergochat/ergo) 2.19.3. other irc servers do not have all that it needs. what ergo really does is in [docs/facts.md](docs/facts.md), and the probe that found it out is in this folder too, see [development](#development).
+
+## what to know before you start it
+
+- **the bot acts as you on this machine.** an owner can order all work from the chat, also a push, a merge and a deploy, with no confirmation in orca. only deletes, credentials and changes of access need one. the bridge tells the bot this rule and to share no secrets. that is a request to the model, not a control: the permission settings of the bot are the control.
+- **nothing is end to end encrypted.** tls protects only the way between a client and the server. the server reads all messages and keeps them in its history. so does each person who can read its files.
+- **who runs the server can write as any account.** the bridge believes the server when it says who wrote a message. so use only a server that you trust as much as yourself, best your own.
+- **who has the password of your account is you.** the bridge cannot see the difference.
+- questions and answers stay in orca's own history too.
+
+## setup
+
+you need go 1.27.5, a running orca on this computer with a bot and with a folder as a workspace, and an ergo server whose settings you can change.
+
+### the server
+
+these are names in `ircd.yaml` of ergo. the first two are the defaults of ergo. check that they are still so:
+
+| setting | value | why |
+|---|---|---|
+| `accounts.nick-reservation.enabled` and `method` | `true` and `strict` | nobody else can have the nick of your account |
+| `accounts.nick-reservation.force-nick-equals-account` | `true` | the nick is always the account. **an answer goes to a nick,** so with other settings a stranger could get it, see [facts](docs/facts.md#1-identity) |
+| `accounts.multiclient.always-on` | `opt-in` or more, not `disabled` | the bot stays on the server while the bridge is away. without it, ergo refuses messages to it in that time |
+| `datastore.sqlite.enabled` and `history.persistent.enabled` | `true` | the history is on disk. in memory, a restart of ergo loses it, and 256 messages of other people push yours out |
+| `history.persistent.direct-messages` | `opt-out` or `mandatory` | the same, for direct messages |
+| `server.listeners` | a port with tls | the bridge never connects without tls |
+
+the bridge cannot see the settings for nicks from outside. it can see always-on and the history, and `kali-irc status` says when they are not good.
+
+### the account of the bot
+
+make an account of its own for the bot, with a long random password that you use nowhere else. with a client that is connected as the nick `kali`:
+
+```
+/msg NickServ REGISTER <password>
+```
+
+on a server where people cannot register, an operator makes it with `/msg NickServ SAREGISTER kali <password>`. the bridge itself turns on always-on and the mode `+R`, with which only people with a login can write to the bot. your own account is a normal one. turn on always-on for it too when answers should be in your history while you are away.
+
+### the bridge
+
+1. build it at a path that stays:
 
    ```
-   make live ERGO=<path of ergo>
+   git clone https://github.com/cortexobscura/orca-bridges
+   cd orca-bridges/irc
+   mkdir -p ~/.local/bin
+   go build -trimpath -o ~/.local/bin/kali-irc ./cmd/kali-irc
    ```
 
-   to see one group only: `go run ./cmd/irc-probe live -ergo <path> -only identity`
+2. put the password in a file that only you can read. type it after the last command, and end with enter and ctrl-d, so that it is not in the history of your shell:
 
-the probe starts its own servers on free ports of 127.0.0.1, in a new temporary folder, with the default settings of ergo except those that a proof names. it makes a certificate and trusts only this one. it makes throwaway accounts, and removes everything at the end. it takes no address, so it cannot talk to another server.
+   ```
+   mkdir -p ~/.config/kali-irc && chmod 700 ~/.config/kali-irc
+   (umask 077 && cat > ~/.config/kali-irc/password)
+   ```
+
+3. copy [config.example.json](config.example.json) to `~/.config/kali-irc/config.json` and fill it in:
+
+   | field | value |
+   |---|---|
+   | `server` | host and port, for tls |
+   | `certificate_file` | optional, see below |
+   | `account` | the account of the bot, which is its nick too |
+   | `password_file` | from step 2. the mode must be 0600 or less |
+   | `owner_accounts` | 1 to 5 names of accounts on the server. the whole name, no pattern. upper and lower case are the same |
+   | `bot_id` | the bot's id, without `bot:`. `orca bot list` prints it |
+   | `chat_id` | `new`: the bridge starts its own chat and remembers it. or the id of an open chat, but not the home chat |
+   | `mailbox_workspace` | a folder that orca has as a workspace. the bridge opens a terminal there for the answers of the bot. keep it open and type nothing in it |
+   | `state_file` | where the bridge keeps its state |
+   | `orca_bin` | optional: the path of the orca cli |
+
+   all paths are absolute.
+
+   **`certificate_file`** is a pem file with the only certificates that the bridge trusts, in place of those of the system. it can have the certificate of a private ca, or the one of the server itself, which is then pinned. the name of the server and the dates are checked in each case, and there is no switch that turns a check off. a pinned certificate must be replaced here when the server gets a new one.
+
+4. check it. this calls neither orca nor the server:
+
+   ```
+   ~/.local/bin/kali-irc -config ~/.config/kali-irc/config.json -check-config
+   ```
+
+5. start it, and stop it with ctrl-c. `-v` logs more, with no text of messages:
+
+   ```
+   ~/.local/bin/kali-irc -config ~/.config/kali-irc/config.json -v
+   ```
+
+   the log must say `connected`, with `always_on=true only_with_login=true history=persistent`. messages from before this first start are no questions.
+
+## start at login
+
+this uses launchd, so it works only on macos.
+
+| command | what it does |
+|---|---|
+| `kali-irc install` | starts the bridge now and at each login |
+| `kali-irc status` | says what runs, if the server is connected, what is not good in its settings and what waits, and shows the last log lines. the exit code is 1 when no bridge runs |
+| `kali-irc stop` | stops the bridge until the next login |
+| `kali-irc start` | starts it again |
+| `kali-irc uninstall` | ends the automatic start. the configuration, the password, the state and the log stay |
+| `kali-irc plist` | prints the launchd file and changes nothing |
+
+the log is `~/Library/Logs/kali-irc/kali-irc.log`. it has no text of messages, no password and no name of a stranger.
+
+## what the owner sees
+
+- the answer, as plain text. a long one comes in more than one message, and is cut after 64 KiB. the server slows long answers down: 12,000 characters need about 12 seconds, or 50 when the lines are very short.
+- `No answer yet`: the bot needs longer than 10 minutes. the answer still comes within a day.
+- `The bot is offline right now`: orca is closed. your messages wait, and the bot gets them when it is back.
+- `I do not know if the bot got your question`: something ended in the middle of the send. it is not sent again, because the bot can have it. ask again when no answer comes.
+- `The server lost a part of its history`: the server started again and has no history of before, or a message is gone that was there. it is said one time.
+- a short word when a message is more than a day old, is too long, or when more than 100 wait. those are not used.
+
+each message is a question of its own. there is one at a time with the bot, and the others wait in the order of the server.
+
+## what it does to be safe
+
+- **who wrote a message.** only the account counts that the server puts on the message, or on the first line of one with many lines. no account, an empty one or another one gives no answer, and one line in the log with no name and no text. after 10 of them in a minute the log is quiet.
+- **to whom it answers.** to the name of the account. it takes a question only when the nick of the sender is the same, so that the answer goes back to who asked.
+- **what is missing stops it.** with a failed login, or when the server lacks `account-tag`, `message-tags`, `batch`, `labeled-response`, `echo-message`, `server-time`, `draft/multiline` or `draft/chathistory`, the bridge ends with a clear message and does not start again by itself. for a network that fails, a certificate that is not trusted or a nick that somebody else has, it tries again, with a wait that grows to 2 minutes.
+- **no question is lost, and none is handled two times.** the bridge asks for the history at each new connection, and each 5 minutes. it asks by time, with one minute of overlap, and knows the ids of that minute. a question and its id go into the state file in one write, and the place in the history moves only after that. new questions wait until the older ones are read. after a sleep of the computer it makes a new connection at once.
+- **an answer counts as sent** when the server gave it back with an id. when that did not come, the bridge waits 15 seconds, looks for the message in the history, and sends it again only when it is not there. each message has a random word in a tag for this, `+kali-irc/ref`, which other clients ignore.
+- **when you are away** and not always-on, the server refuses the answer. the bridge keeps it for 7 days, and the server tells it when you are back (`MONITOR`), so the answer comes at once. for the case that this word gets lost, it also tries each 10 minutes. an owner who is away does not hold up the others.
+- **text is data.** color and format codes, control characters and questions of programs (ctcp) are taken out before the bot gets a message. `/me` counts as its text. in an answer each line end only makes a new line of text, so it can never be a command.
+- **secrets.** the bridge takes known forms of tokens and keys, and its own password when that has 8 characters or more, out of an answer. this is against accidents only.
+- **one copy.** a second bridge with the same state file does not start. do not run two with the same account.
+
+## what it cannot do
+
+- **with a history in memory** or with none, messages from the time when the bridge is away can be lost, see the settings above. the bridge says so in the log, in `status`, and to the owner after a restart of the server. an answer whose arrival was not known at such a restart can come two times. with no history at all it is not sent again, and the bridge says so.
+- ergo deletes its history after a week by default. when the bridge was away for longer than a day, the older questions are not used, and it asks you to send them again.
+- direct messages only. it joins no channel. no files, no reactions, no edits, and it does not see that you deleted a message.
+- a client without `draft/multiline` shows each line of an answer as a message of its own, and leaves out empty lines.
+- nothing shows which answer is for which question. they come in order, but a late one can come at any time.
+- the bot cannot write by itself. it can only answer.
 
 ## development
 
-`make check` runs what ci runs. it needs no ergo: the test of the proofs is skipped without `IRC_PROBE_ERGO`, which `make live` sets.
+`make check` runs what ci runs. the tests use a small irc server with the faults that ergo does not make, and a fake orca. it needs no ergo.
+
+`make live` needs a release of ergo. download it into a new folder, and compare it with the checksums of the release. it takes about a minute, and is not in ci:
+
+```
+make live ERGO=<full path of ergo>
+```
+
+it runs two things at the same time. both start their own servers on free ports of 127.0.0.1, in new temporary folders, with throwaway accounts and a certificate that they make, and remove all at the end.
+
+- **the built bridge** with a fake orca: strangers and false tags, a lost network, a kill of the bridge and of ergo at bad moments, long answers, an owner who is away.
+- **the probe,** `cmd/irc-probe`: a program that finds out what ergo really does. the results are in [docs/facts.md](docs/facts.md). it takes no address, so it cannot talk to another server. to see one group only: `go run ./cmd/irc-probe live -ergo <path> -only identity`
 
 ## dependencies
 
-only `cmd/irc-probe` imports code of others: [irc-go](https://github.com/ergochat/irc-go) v0.7.0, of the ergo project, under the ISC license. its package `ircevent` comes from go-ircevent and is under BSD-3-Clause. it brings no other module. a test checks the imports of each go file of the repository.
+[irc-go](https://github.com/ergochat/irc-go) v0.7.0, of the ergo project, under the ISC license. its package `ircevent` comes from go-ircevent and is under BSD-3-Clause. it brings no other module. only the probe, `internal/chat`, `internal/mail` and `internal/lab` import it. a test checks the imports of each go file of the repository.

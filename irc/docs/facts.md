@@ -1,6 +1,6 @@
 # IRC facts for a bot on ergo
 
-Date: 2026-12-29. This is step 1 of a bridge between IRC and an Orca bot: find out what a real server does, before a bridge is built on it. There is no bridge yet.
+Date: 2026-12-29. This was step 1 of the bridge between IRC and an Orca bot: find out what a real server does, before a bridge is built on it. The bridge came after it, see [the README](../README.md). It is not live yet.
 
 | Part | Version |
 |---|---|
@@ -145,6 +145,15 @@ I saw the first two while I wrote the probe. They have no proof of their own.
 - `GetLabeledResponse` has no limit of its own. Without `Loop`, it waits for ever when the connection ends. The probe hung on this. Use `SendWithLabel` with an own limit.
 - An answer with a label does not reach the normal handlers. After a `NICK` with a label, `CurrentNick` was still the old one.
 - The race detector saw nothing in it, in all proofs.
+
+## Added with the bridge
+
+Found on 2026-12-30 with ergo 2.19.3. These have no proof in the probe. Where it says **checked**, `make live` runs the bridge on it.
+
+- `PERSISTENCE SET ON` turns always-on on, and the last word of the answer to `PERSISTENCE GET` is the setting that counts. Checked.
+- The last line that NickServ answers to `GET dm-history` ends with `persistent` or `ephemeral`. So a client can see if the history of direct messages is on disk. Checked for both.
+- A tag of a client, with a plus, comes back in the answer to a message, and is in the history, for one line and for a multiline message. With SQLite it is still there after a `kill -9` of ergo. Checked. So a program can mark a message with a random word and look for it later.
+- `MONITOR` says at once when the owner is back. Checked.
 
 ## What the plan must change
 
