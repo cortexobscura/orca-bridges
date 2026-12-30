@@ -132,9 +132,15 @@ func next(items []*ircevent.Batch) string {
 	return "msgid=" + id
 }
 
-// Find looks in the history for a message of the bot.
+// Find looks in the history for a message of the bot. When the server gives the same
+// pages again and again, that is an error, because nobody knows what the rest has.
 func (c *Client) Find(ctx context.Context, owner, ref string, since time.Time) (bool, error) {
+	asked := map[string]bool{}
 	for from := mail.Timestamp(since); from != ""; {
+		if asked[from] {
+			return false, fmt.Errorf("%w: it gives the same pages of the history again", ErrRefused)
+		}
+		asked[from] = true
 		p, err := c.After(ctx, owner, from)
 		if err != nil {
 			return false, err

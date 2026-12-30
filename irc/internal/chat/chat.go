@@ -155,10 +155,15 @@ func (c *Client) Now() time.Time {
 	return time.Now().Round(0).Add(c.skew)
 }
 
+// session is the present connection, or nil. After its end nothing may go out on it.
 func (c *Client) session() *session {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
+	s := c.now
+	c.mu.Unlock()
+	if s == nil || s.why() != nil {
+		return nil // Run hears of the end a moment later.
+	}
+	return s
 }
 
 func (c *Client) use(s *session) {

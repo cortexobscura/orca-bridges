@@ -156,6 +156,8 @@ func (s *session) listen() {
 			s.end(fmt.Errorf("%w of the account %s: %s (code %s)", ErrLogin, c.cfg.Account, why, code))
 		})
 	}
+	// without the login the bot is nobody. the next login decides if there is one.
+	s.conn.AddCallback("901", func(ircmsg.Message) { s.end(errors.New("the server logged the bot out")) })
 	s.conn.AddCallback("CAP", s.capability)
 	s.conn.AddCallback("003", func(m ircmsg.Message) {
 		s.mu.Lock()

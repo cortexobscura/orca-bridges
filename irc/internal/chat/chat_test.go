@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -409,5 +410,126 @@ func TestNothingComesAfterTheEnd(t *testing.T) {
 	s.got(Event{Lost: true})
 	if all := u.Take(); len(all) != 0 {
 		t.Errorf("%+v", all)
+	}
+}
+
+// A server that logs the bot out must get no answer before the next login. What it
+// writes about it is not for the log.
+func TestLoggedOut(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	u := f.client(t, func(c *Client) { c.retryMin, c.retryMax = 200*time.Millisecond, 200*time.Millisecond })
+	u.online()
+	old := f.last()
+	old.say(":irc.test 901 kali kali!b@h :" + password + " secret-of-the-server")
+	e := u.next("the end", func(e Event) bool { return e.Offline != nil })
+	is(t, u.send("no login"), ErrOffline)
+	u.online()
+	is(t, u.send("with a login"), nil)
+	if len(f.sent("PRIVMSG alice :no login")) != 0 || f.logins() != 2 {
+		t.Errorf("%d logins, and the server got %q", f.logins(), f.sent("PRIVMSG"))
+	}
+	if strings.Contains(u.log.String()+e.Offline.Error(), "secret") {
+		t.Errorf("%v\n%s", e.Offline, u.log)
+	}
+}
+
+// With an end that nobody handled yet, there is no connection any more.
+func TestNoSendAfterTheEnd(t *testing.T) {
+	c := New(Config{}, nil)
+	s := &session{client: c, gone: make(chan struct{})}
+	c.use(s)
+	s.end(errSlept)
+	is(t, c.Send(context.Background(), owner, "r", pieces("x")), ErrOffline)
+}
+
+// All messages of one millisecond arrive, also when a page ends between them.
+func TestPagesInOneMillisecond(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	t0 := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
+	var all []string
+	for i, ms := range []int{0, 1, 1, 1, 1, 1, 1, 1, 2, 2} {
+		all = append(all, from("alice", "alice", fmt.Sprint("m", i), t0.Add(time.Duration(ms)*time.Millisecond), fmt.Sprint(i)))
+	}
+	f.on = func(p *peer, m ircmsg.Message) bool {
+		if m.Command != "CHATHISTORY" {
+			return false
+		}
+		p.history(m, pageOf(all, m.Params[2], 3)...)
+		return true
+	}
+	u := f.client(t, func(c *Client) { c.page = 3 })
+	u.online()
+	var ids []string
+	n := 0
+	for at := mail.Timestamp(t0.Add(-time.Second)); at != ""; n++ {
+		p, err := u.After(context.Background(), owner, at)
+		if err != nil || n > 20 {
+			t.Fatal(n, err)
+		}
+		for _, m := range p.Mails {
+			if !slices.Contains(ids, m.ID) {
+				ids = append(ids, m.ID)
+			}
+		}
+		at = p.Next
+	}
+	if got := strings.Join(ids, " "); got != "m0 m1 m2 m3 m4 m5 m6 m7 m8 m9" {
+		t.Error(got)
+	}
+}
+
+// pageOf is what a server gives after a time or an id.
+func pageOf(all []string, from string, most int) (page []string) {
+	id, byID := strings.CutPrefix(from, "msgid=")
+	at, _ := time.Parse("timestamp="+mail.TimeForm, from)
+	passed := false
+	for _, l := range all {
+		m, _ := ircmsg.ParseLine(l)
+		_, own := m.GetTag("msgid")
+		_, text := m.GetTag("time")
+		when, _ := time.Parse(mail.TimeForm, text)
+		if (byID && passed || !byID && when.After(at)) && len(page) < most {
+			page = append(page, l)
+		}
+		passed = passed || own == id
+	}
+	return page
+}
+
+// A server can give the same pages again and again. That is not "not found", because
+// then the answer would go out again.
+func TestFindEnds(t *testing.T) {
+	t0 := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
+	page := func(first int) (lines []string) {
+		for i := range 2 {
+			lines = append(lines, from("alice", "alice", fmt.Sprint("m", first+i), t0.Add(time.Duration(first+i)*time.Second), "x"))
+		}
+		return lines
+	}
+	for name, pages := range map[string][][]string{"one page": {page(0)}, "two pages in turn": {page(0), page(5)}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFake(t)
+			n := 0
+			f.on = func(p *peer, m ircmsg.Message) bool {
+				if m.Command != "CHATHISTORY" {
+					return false
+				}
+				p.history(m, pages[n%len(pages)]...)
+				n++
+				return true
+			}
+			u := f.client(t, func(c *Client) { c.page = 2 })
+			u.online()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			found, err := u.Find(ctx, owner, "ref", t0)
+			is(t, err, ErrRefused)
+			if found || ctx.Err() != nil {
+				t.Error("it did not end by itself")
+			}
+		})
 	}
 }
