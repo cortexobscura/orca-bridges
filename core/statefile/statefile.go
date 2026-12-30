@@ -39,11 +39,15 @@ type Writer struct {
 }
 
 // Save writes a new file and gives it the name of the old one, so that a crash
-// leaves one of the two and never a part.
+// leaves one of the two and never a part. It keeps the old one when the new one would be
+// too large for Read.
 func (w Writer) Save(path string, state any) error {
 	b, err := json.Marshal(state)
 	if err != nil {
 		return err
+	}
+	if len(b) > maxSize {
+		return errors.New("save state: it is too large")
 	}
 	if err = w.replace(path, b); err != nil {
 		return fmt.Errorf("save state: %w", err)

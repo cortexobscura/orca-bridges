@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -37,6 +38,21 @@ func TestSaveAndRead(t *testing.T) {
 	}
 	if _, found, err := Read(path, "the state"); found || err == nil || err.Error() != "the state is too large" {
 		t.Errorf("a large file: got %v, %v", found, err)
+	}
+}
+
+// A state that nobody could read again must not replace the good one.
+func TestSaveTooLarge(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	most := strings.Repeat("a", maxSize-2) // and two quotes
+	if err := writer.Save(path, most); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Save(path, most+"b"); err == nil || err.Error() != "save state: it is too large" {
+		t.Error(err)
+	}
+	if b, found, err := Read(path, "x"); len(b) != maxSize || !found || err != nil {
+		t.Errorf("%d bytes, %v, %v", len(b), found, err)
 	}
 }
 
