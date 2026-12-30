@@ -208,7 +208,7 @@ func TestTheStateFileCanAlwaysBeRead(t *testing.T) {
 		s.say("alice", int64(i), strings.Repeat("&", maxAnswer))
 		s.Outbox[len(s.Outbox)-1].Going = nil
 	}
-	s.Outbox[0].Going = &going{Ref: "r", Rest: s.Outbox[0].Text}
+	s.Outbox[0].Going = &going{Ref: "r", Left: maxAnswer - 1}
 	s.Open = &question{Text: strings.Repeat(">", maxQuestion)}
 	if err := b.save(); err != nil {
 		t.Fatal(err)

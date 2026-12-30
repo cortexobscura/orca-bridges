@@ -97,18 +97,18 @@ func answerText(secrets secret.Filter, text string) string {
 	return text[:n] + cutNote
 }
 
-// first cuts the first message from a text, and gives what is left for the next ones.
-func first(text string, l split.Limits) (pieces []split.Piece, rest string) {
+// first cuts the first message from a clean text, and says how many bytes at its end are
+// left for the next ones.
+func first(text string, l split.Limits) (pieces []split.Piece, left int) {
 	all := split.Text(text, l)
 	if len(all) == 0 {
-		return nil, ""
+		return nil, 0
 	}
-	var b strings.Builder
 	for i, m := range all[1:] {
 		if i > 0 { // the end of a message stands for the newlines after it
-			b.WriteString(m.Before)
+			left += len(m.Before)
 		}
-		b.WriteString(split.Join(m.Pieces))
+		left += len(split.Join(m.Pieces))
 	}
-	return all[0].Pieces, b.String()
+	return all[0].Pieces, left
 }

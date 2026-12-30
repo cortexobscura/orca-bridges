@@ -74,7 +74,7 @@ func newBridge(c Config, password string, r Room, o Orca, log *slog.Logger) *Bri
 		mailWait: mailWait, tick: time.Second, retryMin: time.Second, answerWait: mailbox.AnswerWait, faultWait: faultWait,
 		awayWait: awayWait, lookWait: lookWait, readWait: readWait, lostWait: lostGap,
 		results: make(chan func() error), dead: make(chan struct{}),
-		in: inbox{due: map[string]bool{}}, out: outbox{away: map[string]time.Time{}}, bot: newBot()}
+		in: inbox{due: map[string]bool{}}, out: outbox{away: map[string]time.Time{}, back: map[string]bool{}}, bot: newBot()}
 }
 
 // start makes one outside call in a goroutine. Run applies what it returns.

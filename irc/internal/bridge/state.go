@@ -16,6 +16,7 @@ import (
 	"github.com/cortexobscura/orca-bridges/core/strict"
 	"github.com/cortexobscura/orca-bridges/irc/internal/chat"
 	"github.com/cortexobscura/orca-bridges/irc/internal/mail"
+	"github.com/cortexobscura/orca-bridges/irc/internal/split"
 )
 
 // question is one message of an owner. It is in exactly one place: the queue, open, or
@@ -48,10 +49,11 @@ type answer struct {
 	Note bool `json:"note,omitempty"`
 }
 
-// going is one message on its way. Rest is what comes after it.
+// going is one message on its way. Left is how many bytes of the text come after it. The
+// text itself is not here a second time, so a send does not make the outbox larger.
 type going struct {
 	Ref  string    `json:"ref"`
-	Rest string    `json:"rest,omitempty"`
+	Left int       `json:"left,omitempty"`
 	At   time.Time `json:"at"`
 	// Since is a time of the server from before the send.
 	Since time.Time `json:"since"`
@@ -61,7 +63,7 @@ type going struct {
 type place struct {
 	mail.Place
 	// Told has the known messages that were missing in the history, when the owner knows
-	// that. They stay known, because they can be there again.
+	// that. It does not say if they are still missing: finish finds that out at each read.
 	Told map[string]bool `json:"told,omitempty"`
 	// Restarted is true from a restart of the server until the history was read again.
 	Restarted bool `json:"restarted,omitempty"`
@@ -268,9 +270,10 @@ func (s *state) asked() []question        { return mailbox.Sent(s.Open, s.Late) 
 func (s *state) find(id string) *question { return mailbox.Find(id, s.Open, s.Late) }
 func (s *state) settle(id string)         { mailbox.Settle(id, &s.Open, &s.Late) }
 
-// say puts a text in the outbox.
+// say puts a text in the outbox. It is clean there, so that what is left after a part is
+// always the end of it. See first.
 func (s *state) say(owner string, n int64, text string) {
-	s.Outbox = append(s.Outbox, answer{N: n, Owner: owner, Text: text, At: wall(time.Now())})
+	s.Outbox = append(s.Outbox, answer{N: n, Owner: owner, Text: split.Clean(text), At: wall(time.Now())})
 }
 
 // note is say for a word of the bridge that is enough one time while it waits.

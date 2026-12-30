@@ -83,12 +83,12 @@ func (b *Bridge) hear() error {
 		case e.Offline != nil:
 			b.gone(e.Offline)
 		case e.Back != "":
-			delete(b.out.away, mail.Lower(e.Back))
+			b.back(e.Back)
 		case e.Lost:
 			b.in.behind, b.in.lost = true, true
 			b.in.next = b.in.last.Add(b.lostWait)
 		case e.Mail != nil:
-			delete(b.out.away, mail.Lower(e.Mail.Account))
+			b.back(e.Mail.Account)
 			b.take(*e.Mail, true)
 		}
 	}

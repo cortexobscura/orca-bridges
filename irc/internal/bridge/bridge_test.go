@@ -120,7 +120,7 @@ func TestHistoryRefused(t *testing.T) {
 func TestHole(t *testing.T) {
 	now := time.Now()
 	known := func(at time.Time) map[string]*place {
-		return map[string]*place{"alice": {Place: mail.Place{Floor: now.Add(-time.Hour), Known: map[string]time.Time{"lost": at}}}}
+		return map[string]*place{"alice": {Place: mail.Place{Floor: now.Add(-48 * time.Hour), Known: map[string]time.Time{"lost": at}}}}
 	}
 	for name, c := range map[string]struct {
 		before, after chat.Info
@@ -243,8 +243,8 @@ func TestFirst(t *testing.T) {
 	text := split.Clean(strings.Repeat("some words here\n\n\nand more of them é ", 30))
 	var parts []string
 	for rest, n := text, 0; rest != ""; n++ {
-		var p []split.Piece
-		p, rest = first(rest, l)
+		p, left := first(rest, l)
+		rest = rest[len(rest)-left:]
 		if len(p) == 0 || n > 200 {
 			t.Fatal("no end")
 		}
@@ -257,8 +257,8 @@ func TestFirst(t *testing.T) {
 	if strings.Join(parts, "|") != strings.Join(want, "|") {
 		t.Errorf("%q\n%q", parts, want)
 	}
-	if p, rest := first("\n\n", l); p != nil || rest != "" {
-		t.Error(p, rest)
+	if p, left := first("\n\n", l); p != nil || left != 0 {
+		t.Error(p, left)
 	}
 }
 
@@ -358,12 +358,12 @@ func TestStartWithAMessageOnItsWay(t *testing.T) {
 			if c.history != "" {
 				w.room.info.History = c.history
 			}
-			w.save(state{Outbox: []answer{{N: 1, Owner: "alice", Text: "part 1\npart 2", At: time.Now(), Going: &going{Ref: "r", Rest: "part 2", At: time.Now(), Since: time.Now()}}}})
+			w.save(state{Outbox: []answer{{N: 1, Owner: "alice", Text: "part 1\npart 2", At: time.Now(), Going: &going{Ref: "r", Left: len("part 2"), At: time.Now(), Since: time.Now()}}}})
 			if c.there {
 				w.room.out = []sent{{"alice", "r", "part 1"}}
 			} else { // the cut is the one of this start
 				s := w.state()
-				s.Outbox[0].Text, s.Outbox[0].Going.Rest = "part 1", ""
+				s.Outbox[0].Text, s.Outbox[0].Going.Left = "part 1", 0
 				s.Outbox = append(s.Outbox, answer{N: 2, Owner: "alice", Text: "part 2", At: time.Now()})
 				w.save(s)
 			}

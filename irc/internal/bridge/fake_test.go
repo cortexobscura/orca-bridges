@@ -241,6 +241,7 @@ type fakeOrca struct {
 	news   chan struct{}
 	gone   bool // the mailbox
 	made   int
+	looks  int // for the mailbox
 	turn   orca.Turn
 	// find and send are errors, and hang makes a send wait for the end of the test.
 	find, send error
@@ -258,6 +259,7 @@ func (o *fakeOrca) set(f func()) { o.mu.Lock(); defer o.mu.Unlock(); f() }
 func (o *fakeOrca) CheckTerminal(context.Context, string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	o.looks++
 	if o.find == nil && o.gone {
 		return orca.ErrClosed
 	}
@@ -267,6 +269,7 @@ func (o *fakeOrca) CheckTerminal(context.Context, string) error {
 func (o *fakeOrca) CreateTerminal(context.Context, string, string) (string, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	o.looks++
 	if o.find != nil {
 		return "", o.find
 	}

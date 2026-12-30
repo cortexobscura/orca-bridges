@@ -46,6 +46,15 @@ type outbox struct {
 	// away has the owners who were not there, by the lower case of their account, with
 	// the time of the next try.
 	away map[string]time.Time
+	// back has the owners who came back during the present send, in the same case.
+	back map[string]bool
+}
+
+// back is for an owner who is there again. The server can say so before the bridge
+// handles that a send found them away.
+func (b *Bridge) back(owner string) {
+	b.out.back[mail.Lower(owner)] = true
+	delete(b.out.away, mail.Lower(owner))
 }
 
 // post sends the first answer whose owner is there, or looks if it arrived. An owner
@@ -68,7 +77,7 @@ func (b *Bridge) post(ctx context.Context) error {
 	if err != nil {
 		return nil // The connection has just ended.
 	}
-	pieces, rest := first(a.Text, limits)
+	pieces, left := first(a.Text, limits)
 	if len(pieces) == 0 {
 		b.store.Outbox = slices.Delete(b.store.Outbox, i, i+1)
 		return b.save()
@@ -76,11 +85,12 @@ func (b *Bridge) post(ctx context.Context) error {
 	// The state says first that the message can be on its way. So after a kill the
 	// bridge looks for it.
 	n, owner, ref := a.N, a.Owner, rand.Text()
-	a.Going = &going{Ref: ref, Rest: rest, At: wall(now), Since: b.room.Now()}
+	a.Going = &going{Ref: ref, Left: left, At: wall(now), Since: b.room.Now()}
 	if err := b.save(); err != nil {
 		return err
 	}
 	b.out.busy = true
+	clear(b.out.back)
 	b.start(func() func() error {
 		err := b.room.Send(ctx, owner, ref, pieces)
 		return func() error {
@@ -93,6 +103,9 @@ func (b *Bridge) post(ctx context.Context) error {
 			case err == nil:
 				b.arrived(a)
 			case errors.Is(err, chat.ErrOffline):
+				a.Going = nil
+				b.out.after = time.Now().Add(b.retryMin)
+			case errors.Is(err, chat.ErrAway) && b.out.back[mail.Lower(owner)]:
 				a.Going = nil
 				b.out.after = time.Now().Add(b.retryMin)
 			case errors.Is(err, chat.ErrAway):
@@ -122,7 +135,7 @@ func (b *Bridge) going(ref string) *answer {
 // arrived goes on with the rest of an answer.
 func (b *Bridge) arrived(a *answer) {
 	b.out.rejects = 0
-	a.Text, a.Going = a.Going.Rest, nil
+	a.Text, a.Going = a.Text[max(0, len(a.Text)-a.Going.Left):], nil
 	b.saved(slog.LevelInfo, "sent", "message", a.N, "bytes_left", len(a.Text))
 	if a.Text == "" {
 		b.remove(a)
@@ -210,7 +223,7 @@ func (b *Bridge) trimAnswers() {
 	s := b.store
 	size := 0
 	for _, a := range s.Outbox {
-		size += a.size()
+		size += len(a.Text)
 	}
 	n := len(s.Outbox)
 	for i := 0; i < len(s.Outbox) && (len(s.Outbox) > maxOutbox || size > maxOutboxBytes); {
@@ -218,18 +231,10 @@ func (b *Bridge) trimAnswers() {
 			i++
 			continue
 		}
-		size -= s.Outbox[i].size()
+		size -= len(s.Outbox[i].Text)
 		s.Outbox = slices.Delete(s.Outbox, i, i+1)
 	}
 	if len(s.Outbox) < n {
 		b.saved(slog.LevelError, "too many answers wait, and the oldest are dropped; they are in the chat in orca", "count", n-len(s.Outbox))
 	}
-}
-
-// size is what the texts of an answer need.
-func (a answer) size() int {
-	if a.Going != nil {
-		return len(a.Text) + len(a.Going.Rest)
-	}
-	return len(a.Text)
 }
