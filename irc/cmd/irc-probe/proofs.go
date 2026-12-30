@@ -121,9 +121,12 @@ func tags(ctx context.Context, l *lab, settings ...string) error {
 			return err
 		}
 		l.note("%v", m)
-		// no account is no tag, and not an empty one.
+		// no account is no tag at all, and not one with no value.
 		raw, err := bot.line(ctx, ":"+one.text)
-		if err = first(err, expect(strings.Contains(raw, "account=") == (one.account != ""), "on the wire: %s", raw)); err != nil {
+		if err != nil {
+			return err
+		}
+		if err = tagged(raw, one.account); err != nil {
 			return err
 		}
 		if err = expect(m.account == one.account && m.id != "" && !m.time.IsZero(), "the bot got %v", m); err != nil {
@@ -134,6 +137,17 @@ func tags(ctx context.Context, l *lab, settings ...string) error {
 		}
 	}
 	return nil
+}
+
+// tagged checks the account tag of a line. Without an account, the tag must not be
+// there, also not with an empty value.
+func tagged(raw, account string) error {
+	msg, err := ircmsg.ParseLine(raw)
+	if err != nil {
+		return err
+	}
+	_, got := msg.GetTag("account")
+	return expect(msg.HasTag("account") == (account != "") && got == account, "on the wire: %s", raw)
 }
 
 // nicks lets strangers take the nick of the owner and others that look like it.
@@ -1039,9 +1053,9 @@ func ownerAway(ctx context.Context, l *lab) error {
 	if err = first(owner.alwaysOn(), owner.leave(ctx)); err != nil {
 		return err
 	}
-	answer, err = bot.say("alice", "an answer")
-	l.note("the owner is away and always-on: %s", answer)
-	if err = taken(answer, err); err != nil {
+	taking, err := bot.answer("PRIVMSG", "alice", "an answer")
+	l.note("the owner is away and always-on: %s", flat(taking))
+	if err = taken(taking, err); err != nil {
 		return err
 	}
 	if owner, err = l.join(s, "alice", options{account: "alice"}); err != nil {

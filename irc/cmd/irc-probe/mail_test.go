@@ -133,3 +133,40 @@ func TestInbox(t *testing.T) {
 		t.Error("a new inbox refuses the first message: " + fmt.Sprint(fresh))
 	}
 }
+
+func TestTagged(t *testing.T) {
+	for _, one := range []struct {
+		line, account string
+		ok            bool
+	}{
+		{"@account=alice :a!b@c PRIVMSG bot :x", "alice", true},
+		{"@time=x :a!b@c PRIVMSG bot :account=alice", "", true},
+		{"@account= :a!b@c PRIVMSG bot :x", "", false},
+		{"@account :a!b@c PRIVMSG bot :x", "", false},
+		{"@account=mallory :a!b@c PRIVMSG bot :x", "alice", false},
+		{":a!b@c PRIVMSG bot :account=alice", "alice", false},
+	} {
+		if err := tagged(one.line, one.account); (err == nil) != one.ok {
+			t.Errorf("%q: %v", one.line, err)
+		}
+	}
+}
+
+func TestTaken(t *testing.T) {
+	lines := parsed(t, "@label=1;msgid=one :a!b@c BATCH +1 draft/multiline alice")
+	lines.Items = []*ircevent.Batch{parsed(t, "@batch=1 :a!b@c PRIVMSG alice :x")}
+	away := parsed(t, "@label=1 :s BATCH +1 labeled-response")
+	away.Items = []*ircevent.Batch{parsed(t, "@msgid=one :a!b@c PRIVMSG alice :x"), parsed(t, ":s 301 bot alice :away")}
+	for _, b := range []*ircevent.Batch{parsed(t, "@label=1;msgid=one :a!b@c PRIVMSG alice :x"), lines, away} {
+		if err := taken(b, nil); err != nil {
+			t.Error(err)
+		}
+	}
+	bare := parsed(t, "@label=1 :a!b@c BATCH +1 draft/multiline alice")
+	bare.Items = []*ircevent.Batch{parsed(t, "@batch=1;msgid=one :a!b@c PRIVMSG alice :x")}
+	for _, b := range []*ircevent.Batch{nil, bare, parsed(t, "@label=1 :a!b@c PRIVMSG alice :x"), parsed(t, "@msgid= :a!b@c PRIVMSG alice :x"), parsed(t, "@msgid=one :s 401 bot alice :No such nick")} {
+		if err := taken(b, nil); err == nil {
+			t.Errorf("%s is taken", flat(b))
+		}
+	}
+}

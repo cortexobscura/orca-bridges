@@ -177,22 +177,22 @@ func flat(b *ircevent.Batch) string {
 func (c *client) say(target, text string) (string, error) { return c.ask("PRIVMSG", target, text) }
 
 // tell is say for a message that the server must take.
-func (c *client) tell(target, text string) error { return taken(c.say(target, text)) }
+func (c *client) tell(target, text string) error {
+	return taken(c.answer("PRIVMSG", target, text))
+}
 
+// tellLines sends one message of many lines.
 func (c *client) tellLines(target string, pieces []piece) error {
-	return taken(c.sayLines(target, pieces))
-}
-
-func taken(answer string, err error) error {
-	return first(err, expect(strings.HasPrefix(answer, "PRIVMSG "), "the server does not take the message: %s", answer))
-}
-
-// sayLines sends one message of many lines.
-func (c *client) sayLines(target string, pieces []piece) (string, error) {
-	b, err := c.labeled(func(got func(*ircevent.Batch)) error {
+	return taken(c.labeled(func(got func(*ircevent.Batch)) error {
 		return c.SendBatchWithLabel(got, messagesOf(target, pieces), nil, multiline, target)
-	})
-	return flat(b), err
+	}))
+}
+
+// taken says if the answer to a message is the message itself, with an id. Without
+// an id, nobody could find it in the history.
+func taken(b *ircevent.Batch, err error) error {
+	all := mails(b)
+	return first(err, expect(len(all) > 0 && !slices.ContainsFunc(all, func(m mail) bool { return m.id == "" }), "the server does not take the message: %s", flat(b)))
 }
 
 // history gives the messages with this nick.
