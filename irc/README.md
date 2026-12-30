@@ -11,6 +11,7 @@ it works with [ergo](https://github.com/ergochat/ergo) 2.19.3. other irc servers
 ## what to know before you start it
 
 - **the bot acts as you on this machine.** an owner can order all work from the chat, also a push, a merge and a deploy, with no confirmation in orca. only deletes, credentials and changes of access need one. the bridge tells the bot this rule and to share no secrets. that is a request to the model, not a control: the permission settings of the bot are the control.
+- **with more than one account in `owner_accounts`, all of them are owners in full.** they share one chat with the bot. so each one can order all work, and can learn from the bot what the others wrote and what it did for them. an answer goes only to the one who asked, but the bot knows all of it. put in only accounts of one person, or of people who trust each other fully.
 - **nothing is end to end encrypted.** tls protects only the way between a client and the server. the server reads all messages and keeps them in its history. so does each person who can read its files.
 - **who runs the server can write as any account.** the bridge believes the server when it says who wrote a message. so use only a server that you trust as much as yourself, best your own.
 - **who has the password of your account is you.** the bridge cannot see the difference.
@@ -71,7 +72,7 @@ on a server where people cannot register, an operator makes it with `/msg NickSe
    | `certificate_file` | optional, see below |
    | `account` | the account of the bot, which is its nick too |
    | `password_file` | from step 2. the mode must be 0600 or less |
-   | `owner_accounts` | 1 to 5 names of accounts on the server. the whole name, no pattern. upper and lower case are the same |
+   | `owner_accounts` | 1 to 5 names of accounts on the server. each one can order all work, and all share one chat with the bot, see [above](#what-to-know-before-you-start-it). the whole name, no pattern. upper and lower case are the same |
    | `bot_id` | the bot's id, without `bot:`. `orca bot list` prints it |
    | `chat_id` | `new`: the bridge starts its own chat and remembers it. or the id of an open chat, but not the home chat |
    | `mailbox_workspace` | a folder that orca has as a workspace. the bridge opens a terminal there for the answers of the bot. keep it open and type nothing in it |
@@ -118,7 +119,7 @@ the log is `~/Library/Logs/kali-irc/kali-irc.log`. it has no text of messages, n
 - `The bot is offline right now`: orca is closed. your messages wait, and the bot gets them when it is back.
 - `I do not know if the bot got your question`: something ended in the middle of the send. it is not sent again, because the bot can have it. ask again when no answer comes.
 - `The server lost a part of its history`: the server started again and has no history of before, or a message is gone that was there. it is said one time.
-- a short word when a message is more than a day old, is too long, or when more than 100 wait. those are not used.
+- a short word when a message is more than a day old, is too long, or when more than 100 or more than 1 MiB of them wait. those are not used.
 
 each message is a question of its own. there is one at a time with the bot, and the others wait in the order of the server.
 
@@ -127,15 +128,16 @@ each message is a question of its own. there is one at a time with the bot, and 
 - **who wrote a message.** only the account counts that the server puts on the message, or on the first line of one with many lines. no account, an empty one or another one gives no answer, and one line in the log with no name and no text. after 10 of them in a minute the log is quiet.
 - **to whom it answers.** to the name of the account. it takes a question only when the nick of the sender is the same, so that the answer goes back to who asked.
 - **what is missing stops it.** with a failed login, or when the server lacks `account-tag`, `message-tags`, `batch`, `labeled-response`, `echo-message`, `server-time`, `draft/multiline` or `draft/chathistory`, the bridge ends with a clear message and does not start again by itself. for a network that fails, a certificate that is not trusted or a nick that somebody else has, it tries again, with a wait that grows to 2 minutes.
-- **no question is lost, and none is handled two times.** the bridge asks for the history at each new connection, and each 5 minutes. it asks by time, with one minute of overlap, and knows the ids of that minute. a question and its id go into the state file in one write, and the place in the history moves only after that. new questions wait until the older ones are read. after a sleep of the computer it makes a new connection at once.
+- **no question is lost, and none is handled two times.** the bridge asks for the history at each new connection, and each 5 minutes. it asks by time, with one minute of overlap, and knows the ids of that minute. a question and its id go into the state file in one write, and the place in the history moves only after that. new questions wait until the older ones are read, also when the connection or the bridge ends before that. a question that came when nothing older was missing goes to the bot also without the server. after a sleep of the computer it makes a new connection at once.
 - **an answer counts as sent** when the server gave it back with an id. when that did not come, the bridge waits 15 seconds, looks for the message in the history, and sends it again only when it is not there. each message has a random word in a tag for this, `+kali-irc/ref`, which other clients ignore.
-- **when you are away** and not always-on, the server refuses the answer. the bridge keeps it for 7 days, and the server tells it when you are back (`MONITOR`), so the answer comes at once. for the case that this word gets lost, it also tries each 10 minutes. an owner who is away does not hold up the others.
+- **when you are away** and not always-on, the server refuses the answer. the bridge keeps it for 7 days (at most 50 answers, or 1 MiB, then the oldest go), and the server tells it when you are back (`MONITOR`), so the answer comes at once. for the case that this word gets lost, it also tries each 10 minutes. an owner who is away does not hold up the others.
 - **text is data.** color and format codes, control characters and questions of programs (ctcp) are taken out before the bot gets a message. `/me` counts as its text. in an answer each line end only makes a new line of text, so it can never be a command.
 - **secrets.** the bridge takes known forms of tokens and keys, and its own password when that has 8 characters or more, out of an answer. this is against accidents only.
 - **one copy.** a second bridge with the same state file does not start. do not run two with the same account.
 
 ## what it cannot do
 
+- **when the server refuses to give the history** three times in a row, new questions go to the bot without it, and an older one can come later or be missing. the log says so. when the connection ends each time before the history was read, new questions wait, and after a day the bridge asks you to send them again.
 - **with a history in memory** or with none, messages from the time when the bridge is away can be lost, see the settings above. the bridge says so in the log, in `status`, and to the owner after a restart of the server. an answer whose arrival was not known at such a restart can come two times. with no history at all it is not sent again, and the bridge says so.
 - ergo deletes its history after a week by default. when the bridge was away for longer than a day, the older questions are not used, and it asks you to send them again.
 - direct messages only. it joins no channel. no files, no reactions, no edits, and it does not see that you deleted a message.
