@@ -4,7 +4,7 @@ check: build test lint gosec vuln
 
 # the output is thrown away.
 build:
-	CGO_ENABLED=0 go build ./...
+	CGO_ENABLED=0 go build -o /dev/null ./...
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/irc-probe
 	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/irc-probe
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/irc-probe
