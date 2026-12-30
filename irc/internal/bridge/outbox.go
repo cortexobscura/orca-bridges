@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/cortexobscura/orca-bridges/irc/internal/chat"
+	"github.com/cortexobscura/orca-bridges/irc/internal/mail"
 )
 
 // The way back to the owners. A message counts as sent when the server answered with
@@ -23,6 +25,8 @@ const (
 	// An answer waits so long for an owner who is away.
 	answerAge = 7 * 24 * time.Hour
 	maxOutbox = 50
+	// See maxQueueBytes.
+	maxOutboxBytes = 1 << 20
 	// The server says at once when an owner is back, see MONITOR. In case that this
 	// line gets lost, there is also a slow try.
 	awayWait = 10 * time.Minute
@@ -39,7 +43,8 @@ type outbox struct {
 	busy    bool
 	after   time.Time
 	rejects int
-	// away has the owners who were not there, with the time of the next try.
+	// away has the owners who were not there, by the lower case of their account, with
+	// the time of the next try.
 	away map[string]time.Time
 }
 
@@ -50,7 +55,7 @@ func (b *Bridge) post(ctx context.Context) error {
 	if b.out.busy || !b.in.online || now.Before(b.out.after) {
 		return nil
 	}
-	i := slices.IndexFunc(b.store.Outbox, func(a answer) bool { return !now.Before(b.out.away[a.Owner]) })
+	i := slices.IndexFunc(b.store.Outbox, func(a answer) bool { return !now.Before(b.out.away[mail.Lower(a.Owner)]) })
 	if i < 0 {
 		return nil
 	}
@@ -66,15 +71,15 @@ func (b *Bridge) post(ctx context.Context) error {
 	pieces, rest := first(a.Text, limits)
 	if len(pieces) == 0 {
 		b.store.Outbox = slices.Delete(b.store.Outbox, i, i+1)
-		return b.store.save()
+		return b.save()
 	}
 	// The state says first that the message can be on its way. So after a kill the
 	// bridge looks for it.
-	a.Going = &going{Ref: rand.Text(), Rest: rest, At: wall(now), Since: b.room.Now()}
-	if err := b.store.save(); err != nil {
+	n, owner, ref := a.N, a.Owner, rand.Text()
+	a.Going = &going{Ref: ref, Rest: rest, At: wall(now), Since: b.room.Now()}
+	if err := b.save(); err != nil {
 		return err
 	}
-	n, owner, ref := a.N, a.Owner, a.Going.Ref
 	b.out.busy = true
 	b.start(func() func() error {
 		err := b.room.Send(ctx, owner, ref, pieces)
@@ -91,16 +96,16 @@ func (b *Bridge) post(ctx context.Context) error {
 				a.Going = nil
 				b.out.after = time.Now().Add(b.retryMin)
 			case errors.Is(err, chat.ErrAway):
-				b.log.Info("the owner is away, and the answer waits", "message", n)
+				b.saved(slog.LevelInfo, "the owner is away, and the answer waits", "message", n)
 				a.Going = nil
-				b.out.away[owner] = time.Now().Add(b.awayWait)
+				b.out.away[mail.Lower(owner)] = time.Now().Add(b.awayWait)
 			case errors.Is(err, chat.ErrRefused):
 				a.Going = nil
 				b.rejected(a, err, sayNoPost)
 			default:
 				b.log.Warn("the server did not say if it got a message", "message", n, "error", err)
 			}
-			return b.store.save()
+			return b.save()
 		}
 	})
 	return nil
@@ -118,7 +123,7 @@ func (b *Bridge) going(ref string) *answer {
 func (b *Bridge) arrived(a *answer) {
 	b.out.rejects = 0
 	a.Text, a.Going = a.Going.Rest, nil
-	b.log.Info("sent", "message", a.N, "bytes_left", len(a.Text))
+	b.saved(slog.LevelInfo, "sent", "message", a.N, "bytes_left", len(a.Text))
 	if a.Text == "" {
 		b.remove(a)
 	}
@@ -138,7 +143,7 @@ func (b *Bridge) rejected(a *answer, err error, say string) {
 		return
 	}
 	b.out.rejects = 0
-	b.log.Error("an answer is dropped, and not sent again; it is in the chat in orca", "message", a.N, "bytes_left", len(a.Text), "note", a.Note)
+	b.saved(slog.LevelError, "an answer is dropped, and not sent again; it is in the chat in orca", "message", a.N, "bytes_left", len(a.Text), "note", a.Note)
 	if a.Note {
 		b.remove(a)
 		return
@@ -169,17 +174,17 @@ func (b *Bridge) look(ctx context.Context, a answer) {
 			}
 			switch {
 			case err == nil && found:
-				b.log.Info("the history has the message, so it is not sent again", "message", a.N)
+				b.saved(slog.LevelInfo, "the history has the message, so it is not sent again", "message", a.N)
 				b.arrived(a)
 			case err == nil:
-				b.log.Info("the history does not have the message, so it is sent again", "message", a.N)
+				b.saved(slog.LevelInfo, "the history does not have the message, so it is sent again", "message", a.N)
 				a.Going = nil
 			case errors.Is(err, chat.ErrRefused):
 				b.rejected(a, err, sayPart)
 			default:
 				b.out.after = time.Now().Add(b.backoff(1))
 			}
-			return b.store.save()
+			return b.save()
 		}
 	})
 }
@@ -192,10 +197,39 @@ func (b *Bridge) expireAnswers(now time.Time) bool {
 		return false
 	}
 	s.Outbox = slices.DeleteFunc(s.Outbox, func(a answer) bool { return now.Round(0).Sub(a.At) > answerAge })
-	s.Outbox = slices.Delete(s.Outbox, 0, max(0, len(s.Outbox)-maxOutbox))
 	if len(s.Outbox) == n {
 		return false
 	}
-	b.log.Error("answers waited too long for an owner, or too many did, and the oldest are dropped; they are in the chat in orca", "count", n-len(s.Outbox))
+	b.saved(slog.LevelError, "answers waited too long for an owner and are dropped; they are in the chat in orca", "count", n-len(s.Outbox))
 	return true
+}
+
+// trimAnswers drops the oldest answers when too many wait for the state file. The ones
+// on their way stay, because the bridge must know what became of them.
+func (b *Bridge) trimAnswers() {
+	s := b.store
+	size := 0
+	for _, a := range s.Outbox {
+		size += a.size()
+	}
+	n := len(s.Outbox)
+	for i := 0; i < len(s.Outbox) && (len(s.Outbox) > maxOutbox || size > maxOutboxBytes); {
+		if s.Outbox[i].Going != nil {
+			i++
+			continue
+		}
+		size -= s.Outbox[i].size()
+		s.Outbox = slices.Delete(s.Outbox, i, i+1)
+	}
+	if len(s.Outbox) < n {
+		b.saved(slog.LevelError, "too many answers wait, and the oldest are dropped; they are in the chat in orca", "count", n-len(s.Outbox))
+	}
+}
+
+// size is what the texts of an answer need.
+func (a answer) size() int {
+	if a.Going != nil {
+		return len(a.Text) + len(a.Going.Rest)
+	}
+	return len(a.Text)
 }

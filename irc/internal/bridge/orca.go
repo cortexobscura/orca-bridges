@@ -76,13 +76,19 @@ type bot struct {
 	deadBox string
 	// noticed has the questions whose chat the bridge looks at after a notice of Orca,
 	// by their Orca id. unread has those with a lost mailbox whose chat shows no answer.
-	noticed  map[string]*mailbox.Look
+	noticed  map[string]*notice
 	unread   mailbox.Unread
 	answered mailbox.Answered[int64]
 }
 
+// notice is a word of Orca that a turn has ended.
+type notice struct {
+	mailbox.Look
+	since time.Time
+}
+
 func newBot() bot {
-	return bot{recheck: true, oldWaits: time.Now().Add(oldWait), noticed: map[string]*mailbox.Look{}, unread: mailbox.Unread{}}
+	return bot{recheck: true, oldWaits: time.Now().Add(oldWait), noticed: map[string]*notice{}, unread: mailbox.Unread{}}
 }
 
 // work starts the calls to Orca that the state asks for.
@@ -93,13 +99,13 @@ func (b *Bridge) work(ctx context.Context) error {
 		s.Queue = slices.DeleteFunc(s.Queue, func(q question) bool {
 			old := b.room.Now().Sub(q.At) > queueAge
 			if old {
-				b.log.Warn("a question waited too long and is not sent", "message", q.N)
+				b.saved(slog.LevelWarn, "a question waited too long and is not sent", "message", q.N)
 				s.note(q.Owner, q.N, sayOld)
 			}
 			return old
 		})
 		if len(s.Queue) != n {
-			if err := s.save(); err != nil {
+			if err := b.save(); err != nil {
 				return err
 			}
 		}
@@ -110,7 +116,7 @@ func (b *Bridge) work(ctx context.Context) error {
 			s.Outage = nil // Nothing waits, so nobody hears of its end.
 		}
 	case s.Open != nil || b.bot.asking || now.Before(b.bot.askAfter):
-	case b.in.online && len(b.in.due) > 0:
+	case s.Queue[0].Early:
 		// The history can have an older question, and that one goes first.
 	default:
 		b.ask(ctx)
@@ -135,23 +141,23 @@ func (b *Bridge) ask(ctx context.Context) {
 		return func() error {
 			b.bot.asking = false
 			if p.Mailbox != s.Mailbox {
-				b.log.Info("new mailbox terminal", "old", s.Mailbox, "new", p.Mailbox)
+				b.saved(slog.LevelInfo, "new mailbox terminal", "old", s.Mailbox, "new", p.Mailbox)
 				s.Mailbox = p.Mailbox
 			}
 			switch {
 			case ctx.Err() != nil: // The question waits for the next start.
-				return s.save()
+				return b.save()
 			case err != nil:
 				b.unreachable(err)
-				return s.save()
-			case b.in.online && len(b.in.due) > 0: // A new connection came in between.
-				return s.save()
+				return b.save()
+			case s.Queue[0].Early: // An older one came in between, and others can follow.
+				return b.save()
 			}
 			// From here until the id is saved, the result of the send is unknown.
 			open := s.Queue[0]
 			open.Question = mailbox.Question{Sent: time.Now(), Mailbox: p.Mailbox}
 			s.Queue, s.Open = slices.Clone(s.Queue[1:]), &open
-			if err := s.save(); err != nil {
+			if err := b.save(); err != nil {
 				return err
 			}
 			if b.bot.deadBox == p.Mailbox {
@@ -188,15 +194,15 @@ func (b *Bridge) send(ctx context.Context, q question, p mailbox.Place) {
 				default:
 					s.note(q.Owner, q.N, sayUnknown)
 				}
-				return s.save()
+				return b.save()
 			}
 			b.reached()
-			b.log.Info("question sent", "message", q.N, "question", sent.ID)
+			b.saved(slog.LevelInfo, "question sent", "message", q.N, "question", sent.ID)
 			s.Bot, s.Chat = b.cfg.Bot, sent.Chat
 			// The wait for an answer starts when orca has the question.
 			s.Open.ID, s.Open.Chat, s.Open.Sent, s.Open.Text = sent.ID, sent.Chat, time.Now(), ""
 			b.bot.recheck, b.bot.checkAfter = true, time.Time{}
-			return s.save()
+			return b.save()
 		}
 	})
 }
@@ -205,7 +211,7 @@ func (b *Bridge) send(ctx context.Context, q question, p mailbox.Place) {
 func (b *Bridge) reached() {
 	b.bot.askFails, b.bot.faultSince = 0, time.Time{}
 	if b.store.Outage != nil {
-		b.log.Info("the bot can be reached again")
+		b.saved(slog.LevelInfo, "the bot can be reached again")
 		b.store.Outage = nil
 	}
 }
@@ -315,7 +321,7 @@ func (b *Bridge) readMail(ctx context.Context) {
 				b.answer(m)
 			}
 			b.lostTurns(lost, turns)
-			return b.store.save()
+			return b.save()
 		}
 	})
 }
@@ -371,7 +377,7 @@ func (b *Bridge) answer(m orca.Message) {
 		// closes a question.
 		failed := orca.TurnFailedOrPaused(m)
 		b.log.Info("orca says that a turn ended with no answer", "message", q.N, "question", q.ID, "failed", failed)
-		b.bot.noticed[q.ID] = &mailbox.Look{Failed: failed}
+		b.bot.noticed[q.ID] = &notice{Look: mailbox.Look{Failed: failed}, since: time.Now()}
 	}
 }
 
@@ -413,7 +419,7 @@ func (b *Bridge) readChats(ctx context.Context) {
 				default: // The bot answered in its chat and not by mail.
 					b.deliver(*q, t.Text, "")
 				}
-				return b.store.save()
+				return b.save()
 			}
 		})
 	}
@@ -426,7 +432,7 @@ func (b *Bridge) unanswered(q question, say string) {
 	s.settle(q.ID)
 	q.Ended = true
 	s.Late = append(s.Late, q)
-	b.log.Info("the bot ended with no answer", "message", q.N, "question", q.ID)
+	b.saved(slog.LevelInfo, "the bot ended with no answer", "message", q.N, "question", q.ID)
 	s.note(q.Owner, q.N, say)
 }
 
@@ -440,7 +446,7 @@ func (b *Bridge) deliver(q question, text, mail string) {
 		b.log.Warn("a secret was removed from an answer", "message", q.N, "question", q.ID)
 	}
 	clear := answerText(b.secrets, text)
-	b.log.Info("answer", "message", q.N, "question", q.ID, "chars", utf8.RuneCountInString(text), "seconds", int(time.Since(q.Sent).Seconds()))
+	b.saved(slog.LevelInfo, "answer", "message", q.N, "question", q.ID, "chars", utf8.RuneCountInString(text), "seconds", int(time.Since(q.Sent).Seconds()))
 	switch emoji := bottext.Reaction(text); {
 	case strings.TrimSpace(text) == bottext.Silent:
 	case emoji != "": // A text, because clients show reactions in different ways.
@@ -468,12 +474,19 @@ func (b *Bridge) tooOld(q question, limit time.Duration, now time.Time) bool {
 	return now.Sub(b.bot.overdue) >= b.faultWait
 }
 
+// looksAtChat reports whether the chat of a question can still say soon what became of
+// it. A chat that cannot be read must not keep the question open.
+func (b *Bridge) looksAtChat(id string, now time.Time) bool {
+	n := b.bot.noticed[id]
+	return n != nil && now.Sub(n.since) < b.faultWait
+}
+
 // expireQuestions stops the wait for an answer that takes too long, and reports if
 // there was one. The next question can go then, and a late answer still arrives.
 func (b *Bridge) expireQuestions(now time.Time) (changed bool) {
 	s := b.store
-	if q := s.Open; q != nil && q.InOrca() && b.bot.noticed[q.ID] == nil && b.tooOld(*q, b.answerWait, now) {
-		b.log.Warn("no answer in time", "message", q.N, "question", q.ID)
+	if q := s.Open; q != nil && q.InOrca() && !b.looksAtChat(q.ID, now) && b.tooOld(*q, b.answerWait, now) {
+		b.saved(slog.LevelWarn, "no answer in time", "message", q.N, "question", q.ID)
 		s.Open, changed = nil, true
 		if now.Sub(q.Sent) > mailbox.LateAge { // The bridge or the computer was off.
 			s.note(q.Owner, q.N, sayTooLate)
@@ -484,7 +497,7 @@ func (b *Bridge) expireQuestions(now time.Time) (changed bool) {
 	}
 	end := func(q question, say string) {
 		changed = true
-		b.log.Warn("no answer to this question is accepted any more", "message", q.N, "question", q.ID)
+		b.saved(slog.LevelWarn, "no answer to this question is accepted any more", "message", q.N, "question", q.ID)
 		if !q.Ended {
 			s.note(q.Owner, q.N, say)
 		}

@@ -43,6 +43,7 @@ type fakeRoom struct {
 	events []chat.Event
 	info   chat.Info
 	online bool
+	shut   bool // the server cannot be reached
 	ended  chan error
 
 	history []mail.Mail
@@ -55,6 +56,7 @@ type fakeRoom struct {
 	read func(owner string) error
 	find func() error
 	page int
+	loop bool // each page says that the same one follows
 }
 
 func newRoom() *fakeRoom {
@@ -63,7 +65,12 @@ func newRoom() *fakeRoom {
 }
 
 func (r *fakeRoom) Run(ctx context.Context) error {
-	r.connect()
+	r.mu.Lock()
+	shut := r.shut
+	r.mu.Unlock()
+	if !shut {
+		r.connect()
+	}
 	select {
 	case <-ctx.Done():
 		r.mu.Lock()
@@ -149,20 +156,33 @@ func (r *fakeRoom) After(_ context.Context, owner, from string) (chat.Page, erro
 			return chat.Page{}, err
 		}
 	}
+	// after the message with this id, or after a time
+	id, byID := strings.CutPrefix(from, "msgid=")
 	at, err := time.Parse("timestamp="+mail.TimeForm, from)
-	if err != nil {
+	if err != nil && !byID {
 		return chat.Page{}, err
 	}
 	var p chat.Page
+	passed := false
 	for _, m := range r.history {
-		if m.Account != owner || !m.Time.After(at) {
+		if m.Account != owner {
+			continue
+		}
+		if byID && !passed || !byID && !m.Time.After(at) {
+			passed = passed || m.ID == id
 			continue
 		}
 		if len(p.Mails) == r.page {
-			p.Next = mail.Timestamp(p.Mails[r.page-1].Time.Add(-time.Millisecond))
+			last := p.Mails[r.page-1]
+			if p.Next = mail.Timestamp(last.Time.Add(-time.Millisecond)); last.Time.Equal(p.Mails[0].Time) {
+				p.Next = "msgid=" + last.ID
+			}
 			break
 		}
 		p.Mails = append(p.Mails, m)
+	}
+	if r.loop {
+		p.Next = from
 	}
 	return p, nil
 }
@@ -227,6 +247,8 @@ type fakeOrca struct {
 	hang       chan struct{}
 	reply      func(n int) string
 	notice     string // in place of an answer
+	onSend     func()
+	turnsErr   error
 }
 
 func newOrca() *fakeOrca { return &fakeOrca{news: make(chan struct{}, 1000), gone: true} }
@@ -264,6 +286,9 @@ func (o *fakeOrca) Send(ctx context.Context, _, bot, to, _, body string) (orca.S
 		return orca.Sent{}, errors.New("wrong place")
 	}
 	o.bodies = append(o.bodies, body)
+	if o.onSend != nil {
+		o.onSend()
+	}
 	if o.hang != nil {
 		<-o.hang
 		return orca.Sent{}, ctx.Err()
@@ -276,10 +301,14 @@ func (o *fakeOrca) Send(ctx context.Context, _, bot, to, _, body string) (orca.S
 	if o.reply != nil {
 		o.write(id, o.reply(n))
 	} else if o.notice != "" {
-		p, _ := json.Marshal(map[string]string{"botRequestNotice": id})
-		o.add(orca.Message{ID: "msg_n" + id, From: "orca_session_id:" + chatID, ThreadID: id, Body: o.notice, Payload: string(p)})
+		o.note(id, o.notice)
 	}
 	return orca.Sent{ID: id, Chat: chatID}, nil
+}
+
+func (o *fakeOrca) note(question, body string) {
+	p, _ := json.Marshal(map[string]string{"botRequestNotice": question})
+	o.add(orca.Message{ID: "msg_n" + question, From: "orca_session_id:" + chatID, ThreadID: question, Body: body, Payload: string(p)})
 }
 
 func (o *fakeOrca) write(question, body string) {
@@ -323,6 +352,9 @@ func (o *fakeOrca) All(context.Context, string) ([]orca.Message, error) {
 func (o *fakeOrca) Turns(_ context.Context, _ string, ids ...string) (map[string]orca.Turn, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if o.turnsErr != nil {
+		return nil, o.turnsErr
+	}
 	turns := map[string]orca.Turn{}
 	for _, id := range ids {
 		turns[id] = o.turn
@@ -347,10 +379,18 @@ func (o *fakeOrca) texts() string {
 type logs struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
+	on  func(line string) // at the moment of the line
 }
 
-func (l *logs) Write(p []byte) (int, error) { l.mu.Lock(); defer l.mu.Unlock(); return l.buf.Write(p) }
-func (l *logs) String() string              { l.mu.Lock(); defer l.mu.Unlock(); return l.buf.String() }
+func (l *logs) Write(p []byte) (int, error) {
+	if l.on != nil {
+		l.on(string(p))
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+func (l *logs) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.buf.String() }
 
 // world is what stays when a bridge ends: the server, Orca and the state file.
 type world struct {
@@ -374,10 +414,14 @@ func newWorld(t *testing.T) *world {
 	return w
 }
 
+func (w *world) logger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(w.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+}
+
 // start runs a bridge with short times, until w.stop or the end of the test.
 func (w *world) start(change ...func(*Bridge)) {
 	w.t.Helper()
-	b := newBridge(w.cfg, password, w.room, w.orca, slog.New(slog.NewTextHandler(w.log, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	b := newBridge(w.cfg, password, w.room, w.orca, w.logger())
 	b.tick, b.retryMin, b.mailWait, b.lookWait, b.lostWait = 5*time.Millisecond, 5*time.Millisecond, 50*time.Millisecond, 20*time.Millisecond, 10*time.Millisecond
 	for _, f := range change {
 		f(b)

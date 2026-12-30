@@ -26,8 +26,12 @@ type question struct {
 	Owner string `json:"owner"`
 	// Text is empty when Orca has it.
 	Text string `json:"text,omitempty"`
-	// At is when the server got it.
-	At time.Time `json:"at"`
+	// At is when the server got it, and Msg is its id there.
+	At  time.Time `json:"at"`
+	Msg string    `json:"msg,omitempty"`
+	// Early is true while an older message can be missing, so it must wait. It is in
+	// the file, because the connection or the bridge can end before the older ones come.
+	Early bool `json:"early,omitempty"`
 	mailbox.Question
 }
 
@@ -56,6 +60,9 @@ type going struct {
 // place is how far the messages of one owner were read.
 type place struct {
 	mail.Place
+	// Told has the known messages that were missing in the history, when the owner knows
+	// that. They stay known, because they can be there again.
+	Told map[string]bool `json:"told,omitempty"`
 	// Restarted is true from a restart of the server until the history was read again.
 	Restarted bool `json:"restarted,omitempty"`
 }

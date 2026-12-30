@@ -55,6 +55,8 @@ type Bridge struct {
 	in  inbox
 	out outbox
 	bot bot
+	// lines go into the log after the next save. See saved.
+	lines []func()
 }
 
 // New prepares a bridge from a checked configuration.
@@ -159,12 +161,32 @@ func (b *Bridge) drain() error {
 func (b *Bridge) begin() error {
 	s := b.store
 	s.Link.Online = false
+	b.expireAnswers(time.Now())
 	if q := s.Open; q != nil && !q.InOrca() {
-		b.log.Warn("the result of an earlier send is unknown", "message", q.N)
+		b.saved(slog.LevelWarn, "the result of an earlier send is unknown", "message", q.N)
 		s.Open = nil
 		s.note(q.Owner, q.N, sayUnknown)
 	}
-	return s.save()
+	return b.save()
+}
+
+// saved writes a line into the log when the state that it speaks of is in the file, so
+// that the log is right also after a kill.
+func (b *Bridge) saved(level slog.Level, text string, args ...any) {
+	b.lines = append(b.lines, func() { b.log.Log(context.Background(), level, text, args...) })
+}
+
+// save writes the state file, and then the lines that waited for it.
+func (b *Bridge) save() error {
+	b.trimAnswers()
+	if err := b.store.save(); err != nil {
+		return err
+	}
+	for _, line := range b.lines {
+		line()
+	}
+	b.lines = nil
+	return nil
 }
 
 // launch starts the calls that the state asks for, one of each kind at a time.
@@ -172,7 +194,9 @@ func (b *Bridge) launch(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return nil
 	}
-	b.read(ctx)
+	if err := b.read(ctx); err != nil {
+		return err
+	}
 	if err := b.post(ctx); err != nil {
 		return err
 	}
@@ -183,7 +207,7 @@ func (b *Bridge) launch(ctx context.Context) error {
 func (b *Bridge) expire() error {
 	questions, answers := b.expireQuestions(time.Now()), b.expireAnswers(time.Now())
 	if questions || answers {
-		return b.store.save()
+		return b.save()
 	}
 	return nil
 }

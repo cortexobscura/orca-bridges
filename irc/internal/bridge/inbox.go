@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 	"time"
@@ -22,8 +23,12 @@ const (
 )
 
 const (
-	maxQueue    = 100
-	maxQuestion = 32 << 10
+	// All that waits must fit into the state file, which can have 16 MiB. A byte can
+	// need 6 there. With 1 MiB for the questions and 1 MiB for the answers, that is at
+	// most 12 MiB.
+	maxQueue      = 100
+	maxQueueBytes = 1 << 20
+	maxQuestion   = 32 << 10
 	// An older message can be an order that is no longer right.
 	queueAge = 24 * time.Hour
 
@@ -48,6 +53,12 @@ type inbox struct {
 	fails int
 	// next is when all are due again, and last is when they were.
 	next, last time.Time
+	// behind is true while older messages can be missing: from a new connection, or from
+	// a line that was lost, until the history was read. lost is true when that line came
+	// after the start of the present reads, and then only the questions up to number are
+	// sure to have all older ones.
+	behind, lost bool
+	number       int64
 }
 
 // reading is one read of the history with one owner, page by page.
@@ -58,6 +69,7 @@ type reading struct {
 	// before has the messages that the bridge knew, and seen those of the history.
 	before map[string]time.Time
 	seen   map[string]bool
+	asked  map[string]bool // the places where a page began
 }
 
 func (b *Bridge) place(owner string) *place { return b.store.Places[mail.Lower(owner)] }
@@ -71,15 +83,16 @@ func (b *Bridge) hear() error {
 		case e.Offline != nil:
 			b.gone(e.Offline)
 		case e.Back != "":
-			delete(b.out.away, e.Back)
+			delete(b.out.away, mail.Lower(e.Back))
 		case e.Lost:
+			b.in.behind, b.in.lost = true, true
 			b.in.next = b.in.last.Add(b.lostWait)
 		case e.Mail != nil:
-			delete(b.out.away, e.Mail.Account)
+			delete(b.out.away, mail.Lower(e.Mail.Account))
 			b.take(*e.Mail, true)
 		}
 	}
-	return b.store.save()
+	return b.save()
 }
 
 // connected is the start of a connection.
@@ -98,13 +111,13 @@ func (b *Bridge) connected(i chat.Info) {
 		}
 	}
 	if restarted {
-		b.log.Info("the server started again since the last connection")
+		b.saved(slog.LevelInfo, "the server started again since the last connection")
 	}
 	for _, w := range warnings(i) {
 		b.log.Error(w)
 	}
 	s.Link = link{Info: i, Online: true, Since: wall(time.Now())}
-	b.in.online, b.in.now, b.in.after, b.in.fails = true, nil, time.Time{}, 0
+	b.in.online, b.in.behind, b.in.now, b.in.after, b.in.fails = true, true, nil, time.Time{}, 0
 	b.all(true)
 	clear(b.out.away)
 	b.out.after = time.Time{}
@@ -126,7 +139,7 @@ func (b *Bridge) offline(why error) error {
 		why = errors.New("the bridge was stopped")
 	}
 	b.gone(why)
-	return b.store.save()
+	return b.save()
 }
 
 func (b *Bridge) all(fresh bool) {
@@ -135,6 +148,24 @@ func (b *Bridge) all(fresh bool) {
 	}
 	b.in.last = time.Now()
 	b.in.next = b.in.last.Add(b.readWait)
+	b.in.lost, b.in.number = false, b.store.Last
+}
+
+// done is after the last page of an owner, or after the bridge gave that history up.
+// When it was the last owner, the questions can go.
+func (b *Bridge) done(owner string) {
+	in := &b.in
+	in.now = nil
+	delete(in.due, owner)
+	if len(in.due) > 0 {
+		return
+	}
+	for i := range b.store.Queue {
+		if q := &b.store.Queue[i]; !in.lost || q.N <= in.number {
+			q.Early = false
+		}
+	}
+	in.behind = in.lost
 }
 
 // take makes a question of a message that is new. The caller saves it in the same
@@ -164,33 +195,56 @@ func (b *Bridge) take(m mail.Mail, live bool) {
 		return
 	}
 	s.Last++
-	q := question{N: s.Last, Owner: m.Account, Text: text, At: m.Time}
+	q := question{N: s.Last, Owner: m.Account, Text: text, At: m.Time, Msg: m.ID, Early: b.in.behind || !live}
 	switch {
 	case now.Sub(m.Time) > queueAge:
-		b.log.Warn("a message is too old and is not used", "message", q.N)
+		b.saved(slog.LevelWarn, "a message is too old and is not used", "message", q.N)
 		s.note(q.Owner, q.N, sayOld)
 	case len(text) > maxQuestion:
-		b.log.Warn("a message is too long and is not used", "message", q.N, "bytes", len(text))
+		b.saved(slog.LevelWarn, "a message is too long and is not used", "message", q.N, "bytes", len(text))
 		s.note(q.Owner, q.N, sayLong)
-	case len(s.Queue) >= maxQueue:
-		b.log.Warn("too many questions wait, and one is refused", "message", q.N)
+	case len(s.Queue) >= maxQueue || s.waiting()+len(text) > maxQueueBytes:
+		b.saved(slog.LevelWarn, "too many questions wait, and one is refused", "message", q.N)
 		s.note(q.Owner, q.N, sayBusy)
 	default:
-		// Live messages can come before the older ones of the history.
-		at := len(s.Queue)
-		for at > 0 && s.Queue[at-1].At.After(q.At) {
-			at--
-		}
-		s.Queue = slices.Insert(s.Queue, at, q)
-		b.log.Info("question accepted", "message", q.N, "chars", utf8.RuneCountInString(text), "live", live)
+		s.Queue = slices.Insert(s.Queue, b.position(q, live), q)
+		b.saved(slog.LevelInfo, "question accepted", "message", q.N, "chars", utf8.RuneCountInString(text), "live", live)
 	}
 }
 
+// position is where a question goes in the queue. Live messages can come before the
+// older ones of the history. With the same time, the order is the one of the history: it
+// did not have a live one yet, so that one comes later.
+func (b *Bridge) position(q question, live bool) int {
+	queue := b.store.Queue
+	at := len(queue)
+	for at > 0 && queue[at-1].At.After(q.At) {
+		at--
+	}
+	if live || b.in.now == nil {
+		return at
+	}
+	for i := at; i > 0 && queue[i-1].At.Equal(q.At); i-- {
+		if other := queue[i-1]; mail.Same(other.Owner, q.Owner) && !b.in.now.seen[other.Msg] {
+			at = i - 1
+		}
+	}
+	return at
+}
+
+// waiting is the size of the questions in the queue.
+func (s *state) waiting() (n int) {
+	for _, q := range s.Queue {
+		n += len(q.Text)
+	}
+	return n
+}
+
 // read asks for the next page of the history.
-func (b *Bridge) read(ctx context.Context) {
+func (b *Bridge) read(ctx context.Context) error {
 	in, now := &b.in, time.Now()
 	if !in.online {
-		return
+		return nil
 	}
 	if len(in.due) == 0 && now.After(in.next) {
 		b.all(false)
@@ -198,17 +252,18 @@ func (b *Bridge) read(ctx context.Context) {
 	if in.now == nil && len(in.due) > 0 {
 		owner := b.cfg.Owners[slices.IndexFunc(b.cfg.Owners, func(o string) bool { _, due := in.due[o]; return due })]
 		p := b.place(owner)
-		in.now = &reading{owner: owner, from: p.Since(), began: b.room.Now(), fresh: in.due[owner], before: maps.Clone(p.Known), seen: map[string]bool{}}
+		in.now = &reading{owner: owner, from: p.Since(), began: b.room.Now(), fresh: in.due[owner], before: maps.Clone(p.Known), seen: map[string]bool{}, asked: map[string]bool{}}
 	}
 	r := in.now
 	if r == nil || r.busy || now.Before(in.after) {
-		return
+		return nil
 	}
 	if b.store.Link.History == chat.NoHistory {
 		b.finish(r)
-		return
+		return b.save()
 	}
 	r.busy = true
+	r.asked[r.from] = true
 	b.start(func() func() error {
 		page, err := b.room.After(ctx, r.owner, r.from)
 		return func() error {
@@ -218,21 +273,26 @@ func (b *Bridge) read(ctx context.Context) {
 			}
 			if err != nil {
 				b.unread(r, err)
-				return nil
+				return b.save()
 			}
 			in.fails = 0
 			for _, m := range page.Mails {
 				r.seen[m.ID] = true
 				b.take(m, false)
 			}
-			if page.Next != "" && page.Next != r.from {
-				r.from = page.Next
-			} else {
+			switch {
+			case page.Next == "":
 				b.finish(r)
+			case r.asked[page.Next]:
+				// The rest cannot be read, so the place must not move.
+				b.giveUp(r, errors.New("the server gives the same pages again"))
+			default:
+				r.from = page.Next
 			}
-			return b.store.save()
+			return b.save()
 		}
 	})
+	return nil
 }
 
 // unread is after a page that did not come. The place stays, so the next read has it.
@@ -244,31 +304,43 @@ func (b *Bridge) unread(r *reading, err error) {
 	if in.fails < maxRefusals || errors.Is(err, chat.ErrOffline) {
 		return
 	}
-	b.log.Error("new questions do not wait for the history any more. older ones can be missing until it can be read")
-	in.now, in.fails = nil, 0
-	delete(in.due, r.owner)
+	b.giveUp(r, err)
+}
+
+// giveUp is the way out for a history that cannot be read. Without it, no question
+// would go to the bot any more.
+func (b *Bridge) giveUp(r *reading, err error) {
+	b.saved(slog.LevelError, "new questions do not wait for the history any more. older ones can be missing until it can be read", "error", err)
+	b.in.fails = 0
+	b.done(r.owner)
 }
 
 // finish is after the last page. Only now the place can move.
 func (b *Bridge) finish(r *reading) {
 	p, info := b.place(r.owner), b.store.Link.Info
-	b.in.now = nil
-	delete(b.in.due, r.owner)
+	b.done(r.owner)
+	hole := false
 	if r.fresh {
-		hole := p.Restarted && info.History != chat.OnDisk
+		hole = p.Restarted && info.History != chat.OnDisk
 		for id, at := range r.before {
 			// A server can forget old messages on purpose.
-			if !r.seen[id] && at.After(p.Floor) && r.began.Sub(at) < queueAge && info.History != chat.NoHistory {
+			if !r.seen[id] && !p.Told[id] && at.After(p.Floor) && r.began.Sub(at) < queueAge && info.History != chat.NoHistory {
 				hole = true
-				delete(p.Known, id)
+				if p.Told == nil {
+					p.Told = map[string]bool{}
+				}
+				p.Told[id] = true
 			}
 		}
 		if hole {
-			b.log.Warn("the history of the server has a hole")
+			b.saved(slog.LevelWarn, "the history of the server has a hole")
 			b.store.note(r.owner, 0, sayHole)
 		}
 		p.Restarted = false
 	}
-	p.Settle(r.began)
-	b.log.Debug("the history was read", "messages", len(r.seen))
+	if !hole { // What is missing now can be there at the next read.
+		p.Settle(r.began)
+	}
+	maps.DeleteFunc(p.Told, func(id string, _ bool) bool { _, known := p.Known[id]; return !known })
+	b.saved(slog.LevelDebug, "the history was read", "messages", len(r.seen))
 }
