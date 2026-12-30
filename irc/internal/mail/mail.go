@@ -3,6 +3,7 @@ package mail
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -170,7 +171,12 @@ func (p *Place) Settle(now time.Time) {
 	if newest.After(now) {
 		newest = now
 	}
-	if floor := newest.Add(-Overlap); floor.After(p.Floor) {
+	p.Raise(newest.Add(-Overlap))
+}
+
+// Raise moves the floor up to a time, and forgets what is older. It never goes back.
+func (p *Place) Raise(floor time.Time) {
+	if floor.After(p.Floor) {
 		p.Floor = floor
 	}
 	for id, at := range p.Known {
@@ -178,6 +184,18 @@ func (p *Place) Settle(now time.Time) {
 			delete(p.Known, id)
 		}
 	}
+}
+
+// Trim forgets the oldest half when more than most are known, so that a place cannot
+// grow for ever. It says if it did. The floor goes over them, because a message that
+// nobody remembers would count as new.
+func (p *Place) Trim(most int) bool {
+	if len(p.Known) <= most {
+		return false
+	}
+	times := slices.SortedFunc(maps.Values(p.Known), time.Time.Compare)
+	p.Raise(times[len(times)-most/2-1].Add(time.Millisecond)) // a message has whole milliseconds
+	return true
 }
 
 // Lines makes the lines of one message.

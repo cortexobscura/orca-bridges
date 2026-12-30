@@ -210,6 +210,14 @@ func TestTheStateFileCanAlwaysBeRead(t *testing.T) {
 	}
 	s.Outbox[0].Going = &going{Ref: "r", Left: maxAnswer - 1}
 	s.Open = &question{Text: strings.Repeat(">", maxQuestion)}
+	for i := range maxOwners {
+		p := &place{Place: mail.Place{Floor: time.Now(), Known: map[string]time.Time{}}, Told: map[string]bool{}}
+		for j := range maxKnown {
+			id := fmt.Sprintf("%026d", j) // the size of the ids of ergo
+			p.Known[id], p.Told[id] = time.Now(), true
+		}
+		s.Places[fmt.Sprintf("%032d", i)] = p
+	}
 	if err := b.save(); err != nil {
 		t.Fatal(err)
 	}
@@ -231,24 +239,27 @@ func TestTheStateFileCanAlwaysBeRead(t *testing.T) {
 func TestAwayInAnotherCase(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.cfg.Owners = []string{"Alice"}
-	away := true
-	w.room.send = func(sent) (bool, error) {
+	w.cfg.Owners = []string{"Alice", "bob"}
+	away, tries := true, 0
+	w.room.send = func(m sent) (bool, error) {
+		if m.owner == "bob" {
+			return true, nil
+		}
+		tries++
 		if away {
 			return false, chat.ErrAway
 		}
 		return true, nil
 	}
-	w.save(state{Outbox: []answer{{N: 1, Owner: "ALICE", Text: "x", At: time.Now()}}})
+	w.save(state{Outbox: []answer{{N: 1, Owner: "ALICE", Text: "x", At: time.Now()}, {N: 2, Owner: "bob", Text: "y", At: time.Now()}}})
 	w.start()
-	w.untilLog("the owner is away")
-	time.Sleep(50 * time.Millisecond)
-	if n := w.room.count(&w.room.tries); n != 1 {
+	w.untilRoom("bob: y") // it is the second, so nobody tries the first one any more
+	if n := w.room.count(&tries); n != 1 {
 		t.Errorf("%d tries for an owner who is away", n)
 	}
 	w.room.set(func() { away = false })
 	w.room.event(chat.Event{Back: "Alice"})
-	w.untilRoom("ALICE: x")
+	w.untilRoom("bob: y", "ALICE: x")
 }
 
 // A chat that nobody can read must not keep a question open.
@@ -344,17 +355,127 @@ func TestTheSamePageForEver(t *testing.T) {
 	}
 }
 
-// While the history has a hole, the place stays. So a message that the bridge never saw
-// is found when the history is there again.
+// While the history has a hole, the place stays at each read, also after another start.
+// So a message that the bridge never saw is found when the history is there again. The
+// owner hears of it one time, and the questions do not wait for it.
 func TestThePlaceStaysAtAHole(t *testing.T) {
+	for history, server := range map[string]string{chat.OnDisk: "one", chat.InMemory: "two"} {
+		t.Run(history, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			now := time.Now()
+			known := message("alice", "known", now.Add(-2*time.Minute))
+			w.save(state{Places: map[string]*place{"alice": {Place: mail.Place{Floor: now.Add(-time.Hour), Known: map[string]time.Time{known.ID: known.Time}}}}})
+			w.room.info.History, w.room.info.Start = history, server
+			floor := w.state().Places["alice"].Floor
+			reads := func(why string) {
+				t.Helper()
+				n := strings.Count(w.log.String(), "the history was read")
+				w.until("more reads "+why, func() bool { return strings.Count(w.log.String(), "the history was read") >= n+6 })
+				if got := w.state().Places["alice"].Floor; !got.Equal(floor) {
+					t.Fatalf("%s the place moved from %v to %v", why, floor, got)
+				}
+			}
+			often := func(b *Bridge) { b.readWait = 20 * time.Millisecond }
+			w.start(often)
+			w.until("the word", func() bool { return strings.Contains(w.room.got(), "alice: "+sayHole) })
+			reads("from time to time")
+			w.room.write("alice", "during", true)
+			w.untilAsked("during")
+			reads("after a new message")
+			w.room.disconnect()
+			w.room.connect()
+			reads("after a new connection")
+			_ = w.stop()
+			w.start(often)
+			reads("after another start")
+			w.room.set(func() {
+				w.room.history = append([]mail.Mail{message("alice", "never seen", now.Add(-30*time.Minute)), known}, w.room.history...)
+			})
+			w.untilAsked("during / never seen")
+			w.until("the place moves", func() bool { return w.state().Places["alice"].Floor.After(now.Add(-2 * time.Minute)) })
+			w.until("the answer", func() bool { return strings.Contains(w.room.got(), "answer 2") })
+			w.room.disconnect()
+			w.room.connect()
+			w.room.write("bob", "last", true)
+			w.untilAsked("during / never seen / last")
+			if n := strings.Count(w.room.got(), "alice: "+sayHole); n != 1 {
+				t.Errorf("%d words about the hole", n)
+			}
+		})
+	}
+}
+
+// What is too old for a question does not hold the place.
+func TestAHoleEndsAfterADay(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	now := time.Now()
-	w.save(state{Places: map[string]*place{"alice": {Place: mail.Place{Floor: now.Add(-time.Hour), Known: map[string]time.Time{"known": now.Add(-time.Second)}}}}})
-	w.start()
-	w.untilRoom("alice: " + sayHole)
-	w.room.writeAt("alice", "from before", false, now.Add(-30*time.Minute))
-	w.room.disconnect()
-	w.room.connect()
-	w.untilAsked("from before")
+	there := message("alice", "there", now.Add(-time.Hour))
+	gone := now.Add(time.Second - queueAge)
+	w.save(state{Places: map[string]*place{"alice": {Place: mail.Place{Floor: now.Add(-48 * time.Hour), Known: map[string]time.Time{there.ID: there.Time, "gone": gone}}}}})
+	w.room.history = []mail.Mail{there}
+	w.start(func(b *Bridge) { b.readWait = 10 * time.Millisecond })
+	w.until("the word", func() bool { return w.room.got() == "alice: "+sayHole })
+	if p := w.state().Places["alice"]; time.Since(gone) < queueAge && (p.Floor.After(gone) || p.Floor.Before(now.Add(-queueAge))) {
+		t.Errorf("the place is at %v", p.Floor)
+	}
+	w.until("the place moves", func() bool { return w.state().Places["alice"].Floor.Equal(there.Time.Add(-mail.Overlap)) })
+	if p := w.state().Places["alice"]; len(p.Known) != 1 || len(p.Told) != 0 {
+		t.Errorf("the place is %+v", p)
+	}
+}
+
+// The server gives a live message out a moment before its history has it. That is no
+// hole, but the place waits for it.
+func TestTheHistoryIsAMomentLate(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.save(state{})
+	s := w.byHand()
+	s.page()
+	s.page()
+	floor := s.place("alice").Floor
+	late := message("alice", "late", time.Now())
+	w.room.event(chat.Event{Mail: &late})
+	s.must(s.hear())
+	for range 2 {
+		s.all(false)
+		s.page()
+		s.page()
+	}
+	if !s.place("alice").Floor.Equal(floor) || len(s.store.Outbox) != 0 {
+		t.Errorf("the place is at %v, and the outbox has %+v", s.place("alice").Floor, s.store.Outbox)
+	}
+	w.room.history = append(w.room.history, late)
+	s.all(false)
+	s.page()
+	s.page()
+	if !s.place("alice").Floor.After(floor) || len(s.store.Outbox) != 0 {
+		t.Errorf("the place is at %v, and the outbox has %+v", s.place("alice").Floor, s.store.Outbox)
+	}
+	s.wantQueue("late")
+}
+
+// Orca can say more than one time that a turn ended. The wait for the chat goes on from
+// the first word.
+func TestManyNoticesDoNotMoveTheEnd(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.orca.gone, w.orca.turnsErr, w.orca.reply = false, errors.New("no chat"), nil
+	w.save(state{Last: 1, Mailbox: boxID, Open: &question{N: 1, Owner: "alice", At: time.Now(),
+		Question: mailbox.Question{ID: "msg_9", Chat: chatID, Mailbox: boxID, Sent: time.Now().Add(-time.Hour)}}})
+	w.orca.note("msg_9", "the turn ended")
+	w.start(func(b *Bridge) { b.faultWait = 300 * time.Millisecond })
+	notes := 1
+	w.until("the end", func() bool {
+		if notes < 900 { // the fake has room for so many
+			w.orca.set(func() { w.orca.note("msg_9", "the turn ended") })
+			notes++
+		}
+		return strings.Contains(w.room.got(), sayWaiting)
+	})
+	if notes < 10 || notes >= 900 {
+		t.Errorf("%d notices", notes)
+	}
 }

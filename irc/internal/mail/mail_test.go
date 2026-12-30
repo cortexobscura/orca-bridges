@@ -141,6 +141,29 @@ func TestPlace(t *testing.T) {
 	}
 }
 
+func TestTrim(t *testing.T) {
+	start := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC)
+	p := Place{Floor: start.Add(-time.Hour), Known: map[string]time.Time{}}
+	for i := range 11 { // two of each time
+		p.Known[fmt.Sprint(i)] = start.Add(time.Duration(i/2) * time.Millisecond)
+	}
+	if p.Trim(11) || len(p.Known) != 11 {
+		t.Errorf("%d are left", len(p.Known))
+	}
+	if !p.Trim(10) || len(p.Known) != 5 || !p.Floor.Equal(start.Add(3*time.Millisecond)) {
+		t.Errorf("%d are left, and the floor is at %v", len(p.Known), p.Floor)
+	}
+	if p.Raise(start); !p.Floor.Equal(start.Add(3 * time.Millisecond)) {
+		t.Errorf("the floor went back to %v", p.Floor)
+	}
+	for i := range 20 { // all have the same time
+		p.Known[fmt.Sprint("same", i)] = start.Add(time.Second)
+	}
+	if !p.Trim(10) || len(p.Known) > 10 {
+		t.Errorf("%d are left", len(p.Known))
+	}
+}
+
 func TestMessagesOf(t *testing.T) {
 	got := Lines("alice", []split.Piece{{Text: "a"}, {Text: "b", Joined: true}})
 	if len(got) != 2 || got[0].HasTag(concat) || !got[1].HasTag(concat) || got[1].Params[0] != "alice" || got[1].Params[1] != "b" {

@@ -28,7 +28,10 @@ const (
 	// most 12 MiB.
 	maxQueue      = 100
 	maxQueueBytes = 1 << 20
-	maxQuestion   = 32 << 10
+	// The ids of so many messages are known for each owner. One needs about 100 bytes
+	// in the file, so with 5 owners that is about 1 MiB more.
+	maxKnown    = 2000
+	maxQuestion = 32 << 10
 	// An older message can be an order that is no longer right.
 	queueAge = 24 * time.Hour
 
@@ -76,6 +79,14 @@ func (b *Bridge) place(owner string) *place { return b.store.Places[mail.Lower(o
 
 // hear takes what the connection has, and saves all in one write.
 func (b *Bridge) hear() error {
+	b.listen()
+	return b.save()
+}
+
+// listen takes what the connection has. The caller saves. Run can handle the result of
+// a call before an event that came earlier. So a result that depends on what is missing
+// or on the order of the questions listens first.
+func (b *Bridge) listen() {
 	for _, e := range b.room.Take() {
 		switch {
 		case e.Online != nil:
@@ -92,7 +103,6 @@ func (b *Bridge) hear() error {
 			b.take(*e.Mail, true)
 		}
 	}
-	return b.save()
 }
 
 // connected is the start of a connection.
@@ -191,6 +201,9 @@ func (b *Bridge) take(m mail.Mail, live bool) {
 	} else if !p.Add(m) {
 		return
 	}
+	if p.Trim(maxKnown) {
+		b.saved(slog.LevelWarn, "too many messages are known, and the oldest are forgotten. what is missing from their time is not looked for any more")
+	}
 	if text == "" {
 		return
 	}
@@ -267,9 +280,10 @@ func (b *Bridge) read(ctx context.Context) error {
 	b.start(func() func() error {
 		page, err := b.room.After(ctx, r.owner, r.from)
 		return func() error {
+			b.listen() // Something can be lost, or a new connection can be there.
 			r.busy = false
 			if in.now != r || ctx.Err() != nil {
-				return nil // It belongs to an earlier connection, and the new one reads all again.
+				return b.save() // It belongs to an earlier connection, and the new one reads all again.
 			}
 			if err != nil {
 				b.unread(r, err)
@@ -319,26 +333,45 @@ func (b *Bridge) giveUp(r *reading, err error) {
 func (b *Bridge) finish(r *reading) {
 	p, info := b.place(r.owner), b.store.Link.Info
 	b.done(r.owner)
-	hole := false
-	if r.fresh {
-		hole = p.Restarted && info.History != chat.OnDisk
-		for id, at := range r.before {
-			// A server can forget old messages on purpose.
-			if !r.seen[id] && !p.Told[id] && at.After(p.Floor) && r.began.Sub(at) < queueAge && info.History != chat.NoHistory {
-				hole = true
-				if p.Told == nil {
-					p.Told = map[string]bool{}
-				}
-				p.Told[id] = true
-			}
+	// A known message that is not there is a sign that others are missing too, also some
+	// that the bridge never saw. The history can be there again later. So the place stays
+	// for as long as one is missing that is not too old for a question.
+	oldest := r.began.Add(-queueAge)
+	missing, told := false, false
+	var lost []string
+	for id, at := range r.before {
+		if r.seen[id] || !at.After(p.Floor) || !at.After(oldest) {
+			continue
 		}
-		if hole {
-			b.saved(slog.LevelWarn, "the history of the server has a hole")
-			b.store.note(r.owner, 0, sayHole)
+		missing = true
+		switch {
+		case p.Told[id]:
+			told = true
+		case !r.fresh && r.began.Sub(at) < mail.Overlap:
+			// The server gives a live message out a moment before its history has it.
+		default:
+			lost = append(lost, id)
 		}
-		p.Restarted = false
 	}
-	if !hole { // What is missing now can be there at the next read.
+	if len(lost) > 0 && p.Told == nil {
+		p.Told = map[string]bool{}
+	}
+	for _, id := range lost {
+		p.Told[id] = true
+	}
+	// While the history has a hole, more can go missing, and the owner knows enough.
+	hole := len(lost) > 0 && !told && info.History != chat.NoHistory
+	if p.Restarted && (info.History != chat.OnDisk || len(lost) > 0) {
+		hole = true
+	}
+	p.Restarted = false
+	if hole {
+		b.saved(slog.LevelWarn, "the history of the server has a hole")
+		b.store.note(r.owner, 0, sayHole)
+	}
+	if missing {
+		p.Raise(oldest)
+	} else {
 		p.Settle(r.began)
 	}
 	maps.DeleteFunc(p.Told, func(id string, _ bool) bool { _, known := p.Known[id]; return !known })

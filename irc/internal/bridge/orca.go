@@ -139,6 +139,7 @@ func (b *Bridge) ask(ctx context.Context) {
 	b.start(func() func() error {
 		p, err := t.Find(ctx, b.orca)
 		return func() error {
+			b.listen() // An older question can be there.
 			b.bot.asking = false
 			if p.Mailbox != s.Mailbox {
 				b.saved(slog.LevelInfo, "new mailbox terminal", "old", s.Mailbox, "new", p.Mailbox)
