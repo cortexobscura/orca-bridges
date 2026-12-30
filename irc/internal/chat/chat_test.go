@@ -396,3 +396,18 @@ func TestWords(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// The next connection reads all from the history. A message of the old one that comes
+// after that would count two times.
+func TestNothingComesAfterTheEnd(t *testing.T) {
+	t.Parallel()
+	u := newFake(t).client(t)
+	u.online()
+	s := u.session()
+	s.end(errSlept)
+	u.online()
+	s.got(Event{Lost: true})
+	if all := u.Take(); len(all) != 0 {
+		t.Errorf("%+v", all)
+	}
+}
