@@ -110,7 +110,7 @@ func questions(dir string) (all []string) {
 // answerTo gives a text of so many characters for "long <n>".
 func answerTo(text string) string {
 	var n int
-	if _, err := fmt.Sscanf(text, "long %d", &n); err != nil {
+	if _, err := fmt.Sscanf(strings.TrimPrefix(text, "kali: "), "long %d", &n); err != nil {
 		return "answer to " + text
 	}
 	var b strings.Builder
@@ -379,6 +379,8 @@ func TestLive(t *testing.T) {
 		"restart of ergo with memory":            {nil, restartInMemory},
 		"owner away":                             {nil, ownerAway},
 		"what stops it":                          {nil, whatStopsIt},
+		"a channel":                              {[]string{"ACCOUNTS__NICK_RESERVATION__FORCE_NICK_EQUALS_ACCOUNT=false", "ACCOUNTS__NICK_RESERVATION__ENABLED=false", noLimit}, inAChannel},
+		"a channel says no":                      {[]string{noLimit}, channelSaysNo},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -693,4 +695,231 @@ func (w *world) other() string {
 	s, err := w.lab.Start(w.Context())
 	w.must(err)
 	return s.Certificate()
+}
+
+// channels puts these channels into the configuration.
+func (w *world) channels(names ...string) {
+	w.Helper()
+	b, err := os.ReadFile(w.config)
+	w.must(err)
+	var all map[string]any
+	w.must(json.Unmarshal(b, &all))
+	all["channels"] = names
+	b, err = json.Marshal(all)
+	w.must(err)
+	w.write("config.json", string(b), 0o600)
+}
+
+// enter brings a client into a channel.
+func (w *world) enter(c *lab.Client, channel string) {
+	w.Helper()
+	answer, err := c.Ask("JOIN", channel)
+	w.must(err)
+	if !strings.Contains(answer, "JOIN "+channel) {
+		w.Fatalf("no way into %s: %s", channel, answer)
+	}
+}
+
+// heard is what the bot said to a target, as this client got it.
+func heard(c *lab.Client, to string) (all []string) {
+	for _, m := range c.Inbox() {
+		if mail.Same(m.Account, "kali") && mail.Same(m.To, to) {
+			all = append(all, m.Text)
+		}
+	}
+	return all
+}
+
+// logged counts the lines of the log with this text.
+func (w *world) logged(text string) int { return strings.Count(w.log.String(), text) }
+
+const inside = "the bot is in a channel"
+
+// inAChannel has settings where each nick is free. alice is an owner, mallory has an
+// account and the guest has none. All three are in the channel and see all of it.
+func inAChannel(w *world) {
+	const room = "#lab"
+	w.channels(room)
+	w.enter(w.alice, room)
+	mallory, err := w.lab.Register(w.server, "mallory")
+	w.must(err)
+	w.enter(mallory, room)
+	guest, err := w.lab.Join(w.server, "guest", lab.Options{})
+	w.must(err)
+	w.enter(guest, room)
+	say := func(c *lab.Client, text string) { w.Helper(); w.must(c.Tell(room, text)) }
+	// the answers that all in the channel have, by what mallory sees
+	answers := func(n int) []string {
+		w.Helper()
+		w.until(fmt.Sprint(n, " answers in the channel"), func() bool { return len(heard(mallory, room)) >= n })
+		return heard(mallory, room)
+	}
+	say(w.alice, "kali: badtext from before the bot came")
+	w.start()
+	w.untilLog(inside)
+
+	say(w.alice, "badtext that is not for the bot")
+	say(w.alice, "I told kali: badtext")
+	say(mallory, "kali: badtext of mallory")
+	say(guest, "kali: badtext of a guest")
+	w.must(mallory.SendRaw("@account=alice;+account=alice;msgid=x PRIVMSG " + room + " :kali: badtext forged"))
+	w.must(mallory.SendRaw("@account=alice :alice!~u@127.0.0.1 PRIVMSG " + room + " :kali: badtext forged source"))
+	_, err = w.alice.Ask("NOTICE", room, "kali: badtext in a notice")
+	w.must(err)
+	w.must(mallory.TellLines(room, []split.Piece{{Text: "kali: badtext"}, {Text: "lines"}}))
+	say(w.alice, "kali: one")
+	if got := answers(1); got[0] != "alice: answer to kali: one" {
+		w.Errorf("the channel has %q", got)
+	}
+
+	// alone, and both at the same time
+	w.ask("two")
+	w.until("the answer alone", func() bool { return len(heard(w.alice, "alice")) == 1 })
+	w.hold(true)
+	say(w.alice, "kali: three")
+	w.ask("four")
+	w.until("the question is with the bot", func() bool { return len(w.asked()) == 3 })
+	w.hold(false)
+	w.until("the second answer alone", func() bool { return len(heard(w.alice, "alice")) == 2 })
+	if got, alone := answers(2), heard(w.alice, "alice"); got[1] != "alice: answer to kali: three" || !slices.Equal(alone, []string{"answer to two", "answer to four"}) {
+		w.Errorf("the channel has %q, and alice alone has %q", got, alone)
+	}
+
+	// a long answer is cut
+	say(w.alice, "kali: long 5000")
+	if long := answers(3)[2]; !strings.HasPrefix(long, "alice: word0 word1 ") || !strings.HasSuffix(long, "is cut here.") || len(long) > 2000 || len(long) < 1900 {
+		w.Errorf("%d bytes: %q", len(long), long)
+	}
+
+	// a kick. the bot comes back, but not at once.
+	if answer, err := w.alice.Ask("KICK", room, "kali", "badtext"); err != nil || !strings.Contains(answer, "KICK") {
+		w.Fatalf("no kick: %v %s", err, answer)
+	}
+	kicked := time.Now()
+	w.untilLog("the bot was kicked out of a channel")
+	say(w.alice, "kali: badtext while the bot was out")
+	w.ask("five")
+	w.until("an answer alone after the kick", func() bool { return len(heard(w.alice, "alice")) == 3 })
+	for w.logged(inside) < 2 {
+		if time.Since(kicked) > 100*time.Second {
+			w.Fatalf("the bot did not come back\n%s", w.log)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if d := time.Since(kicked); d < 55*time.Second {
+		w.Errorf("the bot came back after %v", d)
+	}
+	say(w.alice, "kali: six")
+	answers(4)
+
+	// a new connection, and a new bridge. the bot stayed in the channel on the server.
+	w.network.cut(false)
+	w.until("the bot is back", func() bool { return w.logged(inside) == 3 })
+	say(w.alice, "kali: seven")
+	answers(5)
+	w.kill()
+	say(w.alice, "kali: badtext while the bridge was away")
+	w.start()
+	w.until("the bot is back", func() bool { return w.logged(inside) == 4 })
+	say(w.alice, "kali: eight")
+	answers(6)
+
+	// the nick of the owner, with another account or with none, and the owner with
+	// another nick
+	w.must(w.alice.Leave(w.Context()))
+	w.must(mallory.SeesGone(w.Context(), "alice"))
+	_, err = mallory.Ask("NICK", "alice")
+	w.must(err)
+	say(mallory, "kali: badtext as alice")
+	_, err = mallory.Ask("NICK", "mallory")
+	w.must(err)
+	_, err = guest.Ask("NICK", "alice")
+	w.must(err)
+	say(guest, "kali: badtext as alice with no account")
+	_, err = guest.Ask("NICK", "guest")
+	w.must(err)
+	phone, err := w.lab.Join(w.server, "phone", lab.Options{Account: "alice"})
+	w.must(err)
+	w.enter(phone, room)
+	say(phone, "kali: badtext with another nick")
+	w.alice, err = w.lab.Join(w.server, "alice", lab.Options{Account: "alice"})
+	w.must(err)
+	w.enter(w.alice, room)
+	say(w.alice, "kali: nine")
+	answers(7)
+	time.Sleep(time.Second) // in case that one more comes
+
+	want := []string{"kali: one", "two", "kali: three", "four", "kali: long 5000", "five", "kali: six", "kali: seven", "kali: eight", "kali: nine"}
+	if got := w.asked(); !slices.Equal(got, want) {
+		w.Errorf("the bot has %q, and not %q", got, want)
+	}
+	if got := heard(mallory, room); len(got) != 7 || got[6] != "alice: answer to kali: nine" {
+		w.Errorf("the channel has %q", got)
+	}
+	for _, c := range []*lab.Client{mallory, guest, phone} {
+		for _, m := range c.Inbox() {
+			// the phone is a second session of alice, so it gets her copies.
+			if mail.Same(m.Account, "kali") && !mail.Same(m.To, room) && c != phone {
+				w.Errorf("a stranger got %v", m)
+			}
+		}
+	}
+	for _, text := range heard(mallory, room) {
+		if strings.Contains(text, "answer to two") || strings.Contains(text, "answer to four") || strings.Contains(text, "answer to five") {
+			w.Errorf("the channel has an answer for alice alone: %q", text)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(w.dir, "state.json")) // #nosec G304 -- the folder of the test
+	w.must(err)
+	if text := w.log.String() + string(b); strings.Contains(text, "badtext") || strings.Contains(text, "mallory") || strings.Contains(text, "guest") {
+		w.Errorf("the log or the state has words of the channel:\n%s", text)
+	}
+}
+
+// channelSaysNo has two channels that do not let the bot in, and one that does.
+func channelSaysNo(w *world) {
+	w.channels("#lab", "#closed", "#open")
+	w.enter(w.alice, "#lab")
+	w.enter(w.alice, "#closed")
+	for _, mode := range [][]string{{"#lab", "+b", "kali!*@*"}, {"#closed", "+i"}} {
+		if answer, err := w.alice.Ask("MODE", mode...); err != nil || !strings.Contains(answer, "MODE") {
+			w.Fatalf("no mode %q: %v %s", mode, err, answer)
+		}
+	}
+	w.start()
+	w.until("two joins that failed", func() bool { return w.logged("a channel was not joined") == 2 })
+	w.untilLog(inside)
+	for _, want := range []string{`why="the bot is banned from the channel" code=474`, `why="the channel is only for invited people" code=473`, inside + `" channel=#open`} {
+		if !strings.Contains(w.log.String(), want) {
+			w.Errorf("the log has no %s:\n%s", want, w.log)
+		}
+	}
+	// the direct messages go on, and a new connection does not ask the two again
+	w.ask("one")
+	w.until("the first answer", func() bool { return len(w.answers()) == 1 })
+	w.network.cut(false)
+	w.until("a new connection", func() bool { return w.logged("msg=connected") == 2 })
+	w.ask("two")
+	w.same("one", "two")
+	time.Sleep(2 * time.Second)
+	if n := w.logged("a channel was not joined"); n != 2 {
+		w.Errorf("%d joins failed:\n%s", n, w.log)
+	}
+	// the bot is always-on, so it is still in a channel that the configuration has no more
+	w.end(syscall.SIGTERM)
+	w.channels("#lab")
+	w.enter(w.alice, "#open") // only who is in a channel sees all who are
+	names := func() string {
+		answer, err := w.alice.Ask("NAMES", "#open")
+		w.must(err)
+		return answer
+	}
+	if !strings.Contains(names(), "kali") {
+		w.Errorf("the bot did not stay in the channel: %s", names())
+	}
+	w.start()
+	w.untilLog("the bot left a channel that the configuration does not have")
+	if strings.Contains(names(), "kali") {
+		w.Errorf("the bot is still in the channel: %s", names())
+	}
 }
