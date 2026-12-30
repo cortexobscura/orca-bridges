@@ -42,6 +42,9 @@ type session struct {
 	checked bool
 	start   string
 	naks    []string
+	// inside has the channels that the bot is in, by their name in lower case, with the
+	// time of the server when it came in. What is older there is no question.
+	inside map[string]time.Time
 }
 
 // end closes the connection, and keeps the first reason.
@@ -99,7 +102,7 @@ func (s *session) dial(ctx context.Context, network, address string) (net.Conn, 
 // connect gives a session that can be used: with the login, all that the bridge needs,
 // and the settings of the bot.
 func (c *Client) connect(ctx context.Context) (*session, error) {
-	s := &session{client: c, failed: make(chan string, 1), gone: make(chan struct{})}
+	s := &session{client: c, failed: make(chan string, 1), gone: make(chan struct{}), inside: map[string]time.Time{}}
 	stop := context.AfterFunc(ctx, func() { s.end(ctx.Err()) })
 	defer stop()
 	s.conn = &ircevent.Connection{
@@ -190,6 +193,18 @@ func (s *session) listen() {
 	s.conn.AddCallback("ERROR", func(m ircmsg.Message) {
 		s.end(errors.New("the server ended the connection: " + c.words(strings.Join(m.Params, " "))))
 	})
+	// an always-on bot is still in its channels, and the server says so at each login.
+	s.conn.AddCallback("JOIN", func(m ircmsg.Message) { s.entered(m) })
+	s.conn.AddCallback("PART", func(m ircmsg.Message) {
+		if len(m.Params) > 0 && mail.Same(m.Nick(), c.cfg.Account) {
+			s.thrown(m.Params[0], "the bot was taken out of a channel")
+		}
+	})
+	s.conn.AddCallback("KICK", func(m ircmsg.Message) {
+		if len(m.Params) > 1 && mail.Same(m.Params[1], c.cfg.Account) {
+			s.thrown(m.Params[0], "the bot was kicked out of a channel")
+		}
+	})
 	s.conn.AddCallback("PRIVMSG", func(m ircmsg.Message) { s.live(&ircevent.Batch{Message: m}) })
 	s.conn.AddBatchCallback(func(b *ircevent.Batch) bool {
 		if len(b.Params) > 1 && b.Params[1] == mail.Multiline {
@@ -231,6 +246,10 @@ func (s *session) live(b *ircevent.Batch) {
 	for _, m := range mail.All(b) {
 		if mail.Same(m.Account, s.client.cfg.Account) {
 			continue // a copy from another session of the bot
+		}
+		if name := s.client.channel(m.To); name != "" {
+			s.heard(m, name)
+			continue
 		}
 		owner, reason := mail.Gate(m, s.client.cfg.Account, s.client.cfg.Owners)
 		if owner == "" {

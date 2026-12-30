@@ -227,6 +227,10 @@ func (p *peer) handle(m ircmsg.Message) {
 		p.answer(m, ":irc.test 731 "+bot+" :"+owner)
 	case "CHATHISTORY":
 		p.history(m)
+	case "JOIN":
+		p.answer(m, joined(first, time.Now()), ":irc.test 353 "+bot+" = "+first+" :"+bot+" alice", ":irc.test 366 "+bot+" "+first+" :end")
+	case "PART":
+		p.answer(m, ":"+bot+"!b@h PART "+first)
 	case "PRIVMSG", "BATCH":
 		p.echo(m)
 	}
@@ -276,6 +280,16 @@ func (p *peer) capability(m ircmsg.Message) {
 // from is a message of somebody to the bot.
 func from(nick, account, id string, at time.Time, text string) string {
 	return "@account=" + account + ";msgid=" + id + ";time=" + stamp(at) + " :" + nick + "!u@h PRIVMSG " + bot + " :" + text
+}
+
+// joined is the line that says that the bot is in a channel.
+func joined(channel string, at time.Time) string {
+	return "@time=" + stamp(at) + " :" + bot + "!b@h JOIN " + channel
+}
+
+// in is a message of somebody in a channel.
+func in(channel, nick, account, id string, at time.Time, text string) string {
+	return strings.Replace(from(nick, account, id, at, text), "PRIVMSG "+bot, "PRIVMSG "+channel, 1)
 }
 
 // own is a message of the bot.

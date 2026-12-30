@@ -26,6 +26,11 @@ type Config struct {
 	Account, Password string
 	// Owners are the only accounts whose messages count.
 	Owners []string
+	// Channels are the channels to be in. With none, the bot joins nothing.
+	Channels []string
+	// For says if a text in a channel speaks to the bot. All other text of a channel
+	// stays in this package: no event has it, and no line of the log.
+	For func(text string) bool
 }
 
 // These errors need the operator, and a new try cannot repair them.
@@ -72,7 +77,10 @@ type Event struct {
 	// Online starts a connection, and Offline ends it.
 	Online  *Info
 	Offline error
-	// Back is an owner who is there now.
+	// Asked is a message of an owner in a channel that speaks to the bot. Its Account is
+	// the owner, and its To is the channel as the configuration names it.
+	Asked *mail.Mail
+	// Back is an owner who is there now, or a channel that the bot is in now.
 	Back string
 	// Lost means that a line could not be read, so the history must be read again.
 	Lost bool
@@ -88,6 +96,8 @@ type Client struct {
 	retryMin, retryMax  time.Duration
 	steady, tick, slept time.Duration
 	search              time.Duration
+	joinMin, joinMax    time.Duration
+	calm                time.Duration
 	page                int
 
 	mu     sync.Mutex
@@ -96,6 +106,9 @@ type Client struct {
 	news   chan struct{}
 	skew   time.Duration
 	quiet  quiet
+	// doors has what the last tries to be in a channel gave, by its name in lower case.
+	// It outlives a connection, so that a new one does not try sooner.
+	doors map[string]*door
 }
 
 const (
@@ -118,11 +131,19 @@ const (
 	maxBytes = 4096
 	maxLines = 100
 	maxPage  = 50
+
+	// joinMin is the wait after the first join that failed, and after a kick. Each
+	// failure after it makes the wait two times as long, up to joinMax.
+	joinMin = time.Minute
+	joinMax = time.Hour
+	// calm is how long the bot must be in a channel before a kick counts as the first.
+	calm = 10 * time.Minute
 )
 
 // New prepares a connection.
 func New(c Config, log *slog.Logger) *Client {
-	return &Client{cfg: c, log: log, news: make(chan struct{}, 1),
+	return &Client{cfg: c, log: log, news: make(chan struct{}, 1), doors: map[string]*door{},
+		joinMin: joinMin, joinMax: joinMax, calm: calm,
 		patience: patience, alive: alive, retryMin: retryMin, retryMax: retryMax, steady: steady, tick: 5 * time.Second, slept: slept, search: search, page: maxPage}
 }
 
@@ -182,7 +203,10 @@ func (c *Client) Run(ctx context.Context) error {
 		s, err := c.connect(ctx)
 		if err == nil {
 			began := time.Now()
+			var rooms sync.WaitGroup
+			rooms.Go(func() { c.attend(ctx, s) })
 			err = c.hold(ctx, s)
+			rooms.Wait()
 			c.use(nil)
 			if time.Since(began) >= c.steady || errors.Is(err, errSlept) {
 				fails = 0
@@ -280,7 +304,7 @@ func (c *Client) words(text string) string {
 	return text
 }
 
-// Limits are what one message to an owner can have.
+// Limits are what one message to an owner or to a channel can have.
 func (c *Client) Limits(owner string) (split.Limits, error) {
 	s := c.session()
 	if s == nil {

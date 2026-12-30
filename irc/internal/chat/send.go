@@ -13,13 +13,16 @@ import (
 	"github.com/cortexobscura/orca-bridges/irc/internal/split"
 )
 
-// Send writes one message to an owner, and returns nil when the server took it: it
+// Send writes one message to an owner or to a channel, and returns nil when the server took it: it
 // answered with the message itself, and with an id. ref is on the message, so that
 // Find knows it again. The caller must not send two at once.
 func (c *Client) Send(ctx context.Context, owner, ref string, pieces []split.Piece) error {
 	s := c.session()
 	if s == nil {
 		return ErrOffline
+	}
+	if mail.IsChannel(owner) && !s.in(owner) {
+		return ErrAway // The server would refuse it, or a channel of that name is another one now.
 	}
 	for _, p := range pieces {
 		// the last look before the wire: with one of these, a text would be a command.

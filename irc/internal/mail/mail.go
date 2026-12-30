@@ -100,10 +100,18 @@ func All(b *ircevent.Batch) (all []Mail) {
 // Only the account that the server names says who wrote it. The nick must be the same,
 // because an answer goes to the nick with the name of the account.
 func Gate(m Mail, bot string, owners []string) (owner, reason string) {
+	if !Same(m.To, bot) {
+		return "", "not to the bot"
+	}
+	return Sender(m, owners)
+}
+
+// Sender is Gate for a message that did not go to the bot itself, so one in a channel.
+// The rule for the nick is the same there: the answer names the account, and the people
+// in the channel see the nick.
+func Sender(m Mail, owners []string) (owner, reason string) {
 	i := slices.IndexFunc(owners, func(o string) bool { return o != "" && Same(o, m.Account) })
 	switch {
-	case !Same(m.To, bot):
-		return "", "not to the bot"
 	case m.Account == "":
 		return "", "no account"
 	case i < 0:
@@ -115,6 +123,10 @@ func Gate(m Mail, bot string, owners []string) (owner, reason string) {
 	}
 	return owners[i], ""
 }
+
+// IsChannel reports whether a target is a channel and not a person. No account and no
+// nick can start with this character.
+func IsChannel(target string) bool { return strings.HasPrefix(target, "#") }
 
 // Same compares two names as ergo does, with no difference of ASCII case.
 func Same(a, b string) bool { return Lower(a) == Lower(b) }
