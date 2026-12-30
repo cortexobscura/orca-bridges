@@ -19,6 +19,7 @@ const (
 	sayBusy = "Too many of your messages wait, so I did not take this one. Please send it again later."
 	sayLong = "Your message is too long for me, so I did not take it. Please send it in shorter ones."
 	sayOld  = "I found one or more messages of yours that are more than a day old, so I did not use them. Please send again what you still need."
+	sayFull = "The server does not give me its whole history, and I had too many messages from you since then. So I do not take new ones now. I look for them in the history later, and can still run them then. So check what was done before you send one again."
 	sayHole = "The server lost a part of its history. If you wrote something to me while I was away and got no answer, check first what was done, because I can still find it later. Then send it again."
 )
 
@@ -28,9 +29,14 @@ const (
 	// most 12 MiB.
 	maxQueue      = 100
 	maxQueueBytes = 1 << 20
-	// The ids of so many messages are known for each owner. One needs about 100 bytes
-	// in the file, so with 5 owners that is about 1 MiB more.
-	maxKnown    = 2000
+	// From so many known messages of an owner on, each new one of the history lets the
+	// oldest be forgotten. It is a soft limit: live messages go over it, and so do those
+	// of the history that have the same time.
+	maxKnown = 2000
+	// No live message is taken over this limit. A known one needs about 90 bytes in the
+	// file: 56 with its id and its time, and 34 when the owner knows that it is missing.
+	// So for 5 owners that is about 3 MiB, and with the 12 MiB of the texts it fits.
+	maxLive     = 7000
 	maxQuestion = 32 << 10
 	// An older message can be an order that is no longer right.
 	queueAge = 24 * time.Hour
@@ -196,7 +202,7 @@ func (b *Bridge) take(m mail.Mail, live bool) {
 		return
 	}
 	_, old := p.Known[m.ID]
-	full := len(p.Known) >= maxKnown
+	full := len(p.Known) >= maxLive
 	switch none := b.store.Link.History == chat.NoHistory; {
 	case old:
 		return
@@ -213,16 +219,18 @@ func (b *Bridge) take(m mail.Mail, live bool) {
 	case live && full && !none:
 		// To forget others now could lose what no read has handled yet. So this one
 		// comes from the history.
-		if !b.in.lost {
-			b.log.Error("too many messages are known, so new ones wait until the history can be read")
+		if !p.Full {
+			p.Full = true
+			b.saved(slog.LevelError, "too many messages are known, so new ones wait until the history can be read")
+			s.note(m.Account, 0, sayFull)
 		}
 		b.missed()
 		return
 	case !p.Add(m):
 		return
-	default:
-		// Only one of the history comes here when it is full, or any when there is no
-		// history. The history is in order, so all from before this one was handled.
+	case !live || none:
+		// The history is in order, so all from before this one was handled. A live
+		// message says nothing about those before it, so it never lets others go.
 		if p.Trim(maxKnown, m.Time) {
 			if r := b.in.now; r == nil || !r.full {
 				b.saved(slog.LevelWarn, "too many messages are known, and the oldest are forgotten. what is missing from their time is not looked for any more")
@@ -401,6 +409,9 @@ func (b *Bridge) finish(r *reading) {
 		p.Raise(oldest)
 	} else {
 		p.Settle(r.began)
+	}
+	if len(p.Known) <= maxKnown {
+		p.Full = false
 	}
 	maps.DeleteFunc(p.Told, func(id string, _ bool) bool { _, known := p.Known[id]; return !known })
 	b.saved(slog.LevelDebug, "the history was read", "messages", len(r.seen))

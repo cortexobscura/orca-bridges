@@ -67,6 +67,8 @@ type place struct {
 	Told map[string]bool `json:"told,omitempty"`
 	// Restarted is true from a restart of the server until the history was read again.
 	Restarted bool `json:"restarted,omitempty"`
+	// Full is true when the owner knows that no live message is taken. See maxLive.
+	Full bool `json:"full,omitempty"`
 }
 
 // outage is a time in which the bot cannot be reached.

@@ -284,7 +284,10 @@ func TestBackDuringASend(t *testing.T) {
 // fullPlace is an owner with as many known messages as there can be, and a history that
 // was away for some time. The first known message, K, is there again, with some that the
 // bridge never saw. at says when these were, in milliseconds after K.
-func fullPlace(w *world, at ...int) (want string) {
+func fullPlace(w *world, at ...int) (want string) { return somePlace(w, maxKnown, at...) }
+
+// somePlace is the same with another number of known messages.
+func somePlace(w *world, count int, at ...int) (want string) {
 	start := time.Now().Add(-43 * time.Minute)
 	k := message("alice", "K", start)
 	known := map[string]time.Time{k.ID: k.Time}
@@ -295,7 +298,7 @@ func fullPlace(w *world, at ...int) (want string) {
 		w.room.history = append(w.room.history, m)
 		texts = append(texts, m.Text)
 	}
-	for i := range maxKnown - 1 {
+	for i := range count - 1 {
 		m := message("alice", fmt.Sprint(i), start.Add(20*time.Minute+time.Duration(i)*time.Millisecond))
 		w.room.history = append(w.room.history, m)
 		known[m.ID] = m.Time
@@ -317,7 +320,7 @@ func (s *steps) readAll() {
 
 func (s *steps) wantBound() {
 	s.w.t.Helper()
-	if n := len(s.place("alice").Known); n > maxKnown+10 {
+	if n := len(s.place("alice").Known); n > maxLive+10 {
 		s.w.t.Fatalf("%d are known", n)
 	}
 }
@@ -367,8 +370,8 @@ func TestAFullPlaceLosesNothing(t *testing.T) {
 	}
 }
 
-// While no read comes to its end, the live messages have a limit too. Those over it come
-// from the history, one time and in order.
+// The live messages go over the soft limit, and wait like others. What the bridge never
+// saw goes before them when the history is there again.
 func TestAFullPlaceWithNoRead(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -376,28 +379,153 @@ func TestAFullPlaceWithNoRead(t *testing.T) {
 	w.room.page = 500
 	w.room.read = func(string) error { return chat.ErrRefused }
 	s := w.byHand()
+	var want []string
 	for i := range 20 {
-		live := message("alice", fmt.Sprint("live", i), time.Now().Add(time.Duration(i)*time.Millisecond))
-		w.room.history = append(w.room.history, live)
-		w.room.event(chat.Event{Mail: &live})
-		s.must(s.hear())
+		s.live(fmt.Sprint("live", i), i, true)
 		if len(s.in.due) > 0 {
 			s.page()
 		}
-		s.wantBound()
+		want = append(want, fmt.Sprint("live", i))
 	}
-	s.wantQueue("")
-	if n := strings.Count(w.log.String(), "too many messages are known, so new ones wait"); n == 0 || n > 2 {
+	if got := strings.ReplaceAll(s.queue(), "*", ""); got != strings.Join(want, " / ") {
+		t.Errorf("the queue is %q", got)
+	}
+	w.room.read = nil
+	s.all(false)
+	s.readAll()
+	s.wantQueue(strings.Join(append([]string{"new0"}, want...), " / "))
+	if !strings.Contains(w.log.String(), "the oldest are forgotten") {
+		t.Error("the log does not say what is given up")
+	}
+}
+
+// live is a new message of alice, some milliseconds from now. The history can be late.
+func (s *steps) live(text string, ms int, stored bool) mail.Mail {
+	s.w.t.Helper()
+	m := message("alice", text, s.room.Now().Add(time.Duration(ms)*time.Millisecond))
+	if stored {
+		s.w.room.history = append(s.w.room.history, m)
+	}
+	s.w.room.event(chat.Event{Mail: &m})
+	s.must(s.hear())
+	return m
+}
+
+// The history can have a live message later than others. It is not lost then, it runs
+// one time, and it goes first, with any number of known messages.
+func TestALateHistoryAtAFullPlace(t *testing.T) {
+	for _, count := range []int{maxKnown - 1, maxKnown, maxKnown + 1} {
+		for _, lag := range []time.Duration{time.Second, 170 * time.Second} {
+			t.Run(fmt.Sprint(count, " known, late by ", lag), func(t *testing.T) {
+				t.Parallel()
+				w := newWorld(t)
+				somePlace(w, count)
+				w.room.page = 500
+				s := w.byHand()
+				// The known ones are all from the last minute before the first new one.
+				s.readAll()
+				a := s.live("A", 0, false)
+				s.all(false)
+				s.readAll()
+				w.room.ahead = lag / 2
+				s.all(false)
+				s.readAll()
+				w.room.ahead = lag
+				b := s.live("B", 0, true)
+				s.all(false)
+				s.readAll()
+				s.wantQueue("A / B")
+				w.room.history = append(w.room.history[:len(w.room.history)-1], a, b)
+				s.end()
+				s = w.byHand()
+				s.live("C", 0, true)
+				s.readAll()
+				s.all(false)
+				s.readAll()
+				s.wantQueue("A / B / C")
+				if s.store.Last != 3 {
+					t.Errorf("%d questions", s.store.Last)
+				}
+			})
+		}
+	}
+}
+
+// The live messages have a limit too. Those over it come from the history, one time and
+// in order, and the owner hears of it one time.
+func TestTheLimitOfLiveMessages(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	somePlace(w, maxLive-5, 60_000)
+	w.room.page = 500
+	w.room.read = func(string) error { return chat.ErrRefused }
+	s := w.byHand()
+	want := []string{"new0"}
+	words := 0
+	for i := range 20 {
+		if i == 12 { // it holds also after another start
+			s.end()
+			s = w.byHand()
+		}
+		s.live(fmt.Sprint("live", i), i, true)
+		if n := len(s.place("alice").Known); n > maxLive {
+			t.Fatalf("%d are known", n)
+		}
+		want = append(want, fmt.Sprint("live", i))
+		for _, a := range s.store.Outbox {
+			if a.Text == sayFull && a.Owner == "alice" {
+				words++
+			}
+		}
+		s.store.Outbox = nil // it was sent
+	}
+	if n := len(s.store.Queue); n != 5 || words != 1 {
+		t.Errorf("%d questions, and %d words", n, words)
+	}
+	if !s.in.lost || !s.in.behind {
+		t.Error("nobody asks the history for those that were not taken")
+	}
+	if n := strings.Count(w.log.String(), "too many messages are known, so new ones wait"); n != 1 {
 		t.Errorf("%d lines in the log", n)
 	}
 	w.room.read = nil
 	s.all(false)
 	s.readAll()
-	if got := strings.Split(s.queue(), " / "); len(got) != 21 || got[0] != "new0" || got[1] != "live0" || got[20] != "live19" {
-		t.Errorf("the queue is %q", got)
+	s.wantQueue(strings.Join(want, " / "))
+	if p := s.place("alice"); p.Full || len(p.Known) > maxKnown {
+		t.Errorf("%d are known, and full is %v", len(p.Known), p.Full)
 	}
-	if !strings.Contains(w.log.String(), "the oldest are forgotten") {
-		t.Error("the log does not say what is given up")
+}
+
+// Many messages can have the same time, more than a page has. They go over the soft
+// limit for one read, and none is lost, also with another start in the middle.
+func TestManyOfOneTimeAtAFullPlace(t *testing.T) {
+	const same = 120
+	for _, again := range []bool{false, true} {
+		t.Run(fmt.Sprint("another start: ", again), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			at := make([]int, same)
+			for i := range at {
+				at[i] = 60_000
+			}
+			fullPlace(w, at...)
+			w.room.page = 50
+			s := w.byHand()
+			s.page()
+			s.page()
+			if again {
+				s.end()
+				s = w.byHand()
+			}
+			s.readAll()
+			if s.store.Last != same || len(s.store.Queue) != maxQueue || s.store.Queue[maxQueue-1].Text != "new99" {
+				t.Errorf("%d questions, and the queue is %s", s.store.Last, s.queue())
+			}
+			if n := len(s.place("alice").Known); n > maxKnown {
+				t.Errorf("%d are known after the read", n)
+			}
+		})
 	}
 }
 
@@ -430,6 +558,10 @@ func TestAFullPlaceTellsOfAHole(t *testing.T) {
 	s.readAll()
 	if all := s.store.Outbox; len(all) != 1 || all[0].Text != sayHole {
 		t.Errorf("the owner hears %+v", all)
+	}
+	// What is forgotten does not hold the place any more.
+	if p := s.place("alice"); p.Floor.Before(w.room.history[len(w.room.history)-1].Time.Add(-mail.Overlap)) {
+		t.Errorf("the place stays at %v", p.Floor)
 	}
 }
 

@@ -212,9 +212,9 @@ func TestTheStateFileCanAlwaysBeRead(t *testing.T) {
 	s.Open = &question{Text: strings.Repeat(">", maxQuestion)}
 	for i := range maxOwners {
 		p := &place{Place: mail.Place{Floor: time.Now(), Known: map[string]time.Time{}}, Told: map[string]bool{}}
-		for j := range maxKnown {
+		for j := range maxLive {
 			id := fmt.Sprintf("%026d", j) // the size of the ids of ergo
-			p.Known[id], p.Told[id] = time.Now(), true
+			p.Known[id], p.Told[id] = time.Now().UTC().Truncate(time.Millisecond), true
 		}
 		s.Places[fmt.Sprintf("%032d", i)] = p
 	}

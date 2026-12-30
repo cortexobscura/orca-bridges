@@ -57,6 +57,8 @@ type fakeRoom struct {
 	find func() error
 	page int
 	loop bool // each page says that the same one follows
+	// ahead moves the clock of the server. Only a test by hand can change it.
+	ahead time.Duration
 }
 
 func newRoom() *fakeRoom {
@@ -115,7 +117,7 @@ func (r *fakeRoom) Take() []chat.Event {
 	r.events = nil
 	return all
 }
-func (r *fakeRoom) Now() time.Time { return time.Now().Round(0) }
+func (r *fakeRoom) Now() time.Time { return time.Now().Round(0).Add(r.ahead) }
 
 func (r *fakeRoom) Limits(string) (split.Limits, error) {
 	r.mu.Lock()
