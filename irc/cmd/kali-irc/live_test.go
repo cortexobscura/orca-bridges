@@ -399,6 +399,7 @@ func whoCounts(w *world) {
 	w.must(err)
 	attack := func(when string) {
 		w.must(w.alice.Leave(w.Context()))
+		w.must(mallory.SeesGone(w.Context(), "alice"))
 		for _, nick := range []string{"alice_", "alice"} {
 			_, err := mallory.Ask("NICK", nick)
 			w.must(err)
@@ -615,10 +616,13 @@ func restartInMemory(w *world) {
 
 func ownerAway(w *world) {
 	w.start()
+	guest, err := w.lab.Join(w.server, "guest", lab.Options{})
+	w.must(err)
 	w.hold(true)
 	w.ask("one")
 	w.until("the question is with the bot", func() bool { return len(w.asked()) == 1 })
 	w.must(w.alice.Leave(w.Context()))
+	w.must(guest.SeesGone(w.Context(), "alice"))
 	w.hold(false)
 	w.untilLog("the owner is away")
 	w.kill() // it is still there after a crash

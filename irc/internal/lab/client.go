@@ -281,3 +281,21 @@ func (c *Client) Leave(ctx context.Context) error {
 	}
 	return nil
 }
+
+// SeesGone waits until the server has no client with this nick any more. The end of a
+// connection comes to the client first, and the server can still take messages for it.
+func (c *Client) SeesGone(ctx context.Context, nick string) error {
+	for range 500 {
+		answer, err := c.Ask("ISON", nick)
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(strings.ToLower(answer), strings.ToLower(nick)) {
+			return nil
+		}
+		if err := Pause(ctx, 20*time.Millisecond); err != nil {
+			return err
+		}
+	}
+	return errors.New(nick + " is still there")
+}

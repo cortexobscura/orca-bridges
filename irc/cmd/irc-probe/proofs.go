@@ -1049,7 +1049,7 @@ func ownerAway(ctx context.Context, l *lab.Lab) error {
 	if err != nil {
 		return err
 	}
-	if err = owner.Leave(ctx); err != nil {
+	if err = first(owner.Leave(ctx), bot.SeesGone(ctx, "alice")); err != nil {
 		return err
 	}
 	answer, err := bot.Say("alice", "an answer")
