@@ -326,6 +326,33 @@ func TestHistory(t *testing.T) {
 	is(t, err, ErrRefused)
 }
 
+// What came before the end of a page can be taken when the page is there. The bridge needs
+// that for the order of the questions.
+func TestEventsComeBeforeThePage(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	now := time.Now()
+	f.on = func(p *peer, m ircmsg.Message) bool {
+		if m.Command == "CHATHISTORY" {
+			p.say("@account=alice", from("alice", "alice", "1", now, "live"))
+			p.history(m, from("alice", "alice", "0", now, "old"))
+			return true
+		}
+		return false
+	}
+	u := f.client(t)
+	u.online()
+	u.Take()
+	for range 200 {
+		if p, err := u.After(context.Background(), owner, mail.Timestamp(now)); err != nil || len(p.Mails) != 1 {
+			t.Fatal(p, err)
+		}
+		if all := u.Take(); len(all) != 2 || !all[0].Lost || all[1].Mail == nil {
+			t.Fatalf("%+v", all)
+		}
+	}
+}
+
 func TestNextPage(t *testing.T) {
 	t0 := time.Now()
 	list := func(at ...time.Duration) string {
