@@ -125,7 +125,7 @@ func (b *Bridge) dropOld() bool {
 		old := b.room.Now().Sub(q.At) > queueAge
 		if old {
 			b.saved(slog.LevelWarn, "a question waited too long and is not sent", "message", q.N)
-			s.note(q.Owner, q.N, sayOld)
+			s.note(q.to(), q.N, sayOld)
 		}
 		return old
 	})
@@ -198,9 +198,9 @@ func (b *Bridge) send(ctx context.Context, q question, p mailbox.Place) {
 					b.unreachable(err)
 				case orca.NotSent(err):
 					b.reached()
-					s.note(q.Owner, q.N, sayRefused)
+					s.note(q.to(), q.N, sayRefused)
 				default:
-					s.note(q.Owner, q.N, sayUnknown)
+					s.note(q.to(), q.N, sayUnknown)
 				}
 				return b.save()
 			}
@@ -251,9 +251,11 @@ func (b *Bridge) unreachable(err error) {
 		told, say = &s.Outage.Warned, sayFault
 	}
 	for _, q := range s.Queue {
-		if !slices.Contains(*told, q.Owner) {
-			*told = append(*told, q.Owner)
-			s.note(q.Owner, q.N, say)
+		// Each place where an owner waits hears of it one time.
+		who := strings.TrimSpace(q.Channel + " " + q.Owner)
+		if !slices.Contains(*told, who) {
+			*told = append(*told, who)
+			s.note(q.to(), q.N, say)
 		}
 	}
 }
@@ -441,7 +443,7 @@ func (b *Bridge) unanswered(q question, say string) {
 	q.Ended = true
 	s.Late = append(s.Late, q)
 	b.saved(slog.LevelInfo, "the bot ended with no answer", "message", q.N, "question", q.ID)
-	s.note(q.Owner, q.N, say)
+	s.note(q.to(), q.N, say)
 }
 
 // deliver closes a question and puts its answer in the outbox. The caller saves both
@@ -458,11 +460,11 @@ func (b *Bridge) deliver(q question, text, mail string) {
 	switch emoji := bottext.Reaction(text); {
 	case strings.TrimSpace(text) == bottext.Silent:
 	case emoji != "": // A text, because clients show reactions in different ways.
-		s.say(q.Owner, q.N, emoji)
+		s.say(q.to(), q.N, emoji)
 	case clear == "" || strings.TrimSpace(text) == "NO_REPLY":
-		s.note(q.Owner, q.N, sayNothing)
+		s.note(q.to(), q.N, sayNothing)
 	default:
-		s.say(q.Owner, q.N, clear)
+		s.say(q.to(), q.N, clear)
 	}
 }
 
@@ -497,9 +499,9 @@ func (b *Bridge) expireQuestions(now time.Time) (changed bool) {
 		b.saved(slog.LevelWarn, "no answer in time", "message", q.N, "question", q.ID)
 		s.Open, changed = nil, true
 		if now.Sub(q.Sent) > mailbox.LateAge { // The bridge or the computer was off.
-			s.note(q.Owner, q.N, sayTooLate)
+			s.note(q.to(), q.N, sayTooLate)
 		} else {
-			s.note(q.Owner, q.N, sayWaiting)
+			s.note(q.to(), q.N, sayWaiting)
 			s.Late = append(s.Late, *q)
 		}
 	}
@@ -507,7 +509,7 @@ func (b *Bridge) expireQuestions(now time.Time) (changed bool) {
 		changed = true
 		b.saved(slog.LevelWarn, "no answer to this question is accepted any more", "message", q.N, "question", q.ID)
 		if !q.Ended {
-			s.note(q.Owner, q.N, say)
+			s.note(q.to(), q.N, say)
 		}
 	}
 	s.Late = slices.DeleteFunc(s.Late, func(q question) bool {

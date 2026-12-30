@@ -43,10 +43,10 @@ type outbox struct {
 	busy    bool
 	after   time.Time
 	rejects int
-	// away has the owners who were not there, by the lower case of their account, with
-	// the time of the next try.
+	// away has the owners who were not there and the channels that the bot was not in,
+	// by the lower case of their name, with the time of the next try.
 	away map[string]time.Time
-	// back has the owners who came back during the present send, in the same case.
+	// back has those who came back during the present send, in the same case.
 	back map[string]bool
 }
 
@@ -64,7 +64,7 @@ func (b *Bridge) post(ctx context.Context) error {
 	if b.out.busy || !b.in.online || now.Before(b.out.after) {
 		return nil
 	}
-	i := slices.IndexFunc(b.store.Outbox, func(a answer) bool { return !now.Before(b.out.away[mail.Lower(a.Owner)]) })
+	i := slices.IndexFunc(b.store.Outbox, func(a answer) bool { return !now.Before(b.out.away[mail.Lower(a.to().target())]) })
 	if i < 0 {
 		return nil
 	}
@@ -73,7 +73,7 @@ func (b *Bridge) post(ctx context.Context) error {
 		b.look(ctx, *a)
 		return nil
 	}
-	limits, err := b.room.Limits(a.Owner)
+	limits, err := b.room.Limits(a.to().target())
 	if err != nil {
 		return nil // The connection has just ended.
 	}
@@ -84,7 +84,7 @@ func (b *Bridge) post(ctx context.Context) error {
 	}
 	// The state says first that the message can be on its way. So after a kill the
 	// bridge looks for it.
-	n, owner, ref := a.N, a.Owner, rand.Text()
+	n, owner, ref := a.N, a.to().target(), rand.Text()
 	a.Going = &going{Ref: ref, Left: left, At: wall(now), Since: b.room.Now()}
 	if err := b.save(); err != nil {
 		return err
@@ -109,7 +109,7 @@ func (b *Bridge) post(ctx context.Context) error {
 				a.Going = nil
 				b.out.after = time.Now().Add(b.retryMin)
 			case errors.Is(err, chat.ErrAway):
-				b.saved(slog.LevelInfo, "the owner is away, and the answer waits", "message", n)
+				b.saved(slog.LevelInfo, "the owner is away or the bot is not in the channel, and the answer waits", "message", n)
 				a.Going = nil
 				b.out.away[mail.Lower(owner)] = time.Now().Add(b.awayWait)
 			case errors.Is(err, chat.ErrRefused):
@@ -161,7 +161,7 @@ func (b *Bridge) rejected(a *answer, err error, say string) {
 		b.remove(a)
 		return
 	}
-	*a = answer{N: a.N, Owner: a.Owner, Text: say, At: wall(time.Now()), Note: true}
+	*a = answer{N: a.N, Owner: a.Owner, Channel: a.Channel, Text: a.to().words(say), At: wall(time.Now()), Note: true}
 }
 
 // look asks the history if a message arrived whose echo did not come.
@@ -177,7 +177,7 @@ func (b *Bridge) look(ctx context.Context, a answer) {
 		var found bool
 		err := error(chat.ErrRefused)
 		if !none {
-			found, err = b.room.Find(ctx, a.Owner, ref, a.Going.Since.Add(-lookBack))
+			found, err = b.room.Find(ctx, a.to().target(), ref, a.Going.Since.Add(-lookBack))
 		}
 		return func() error {
 			b.out.busy = false

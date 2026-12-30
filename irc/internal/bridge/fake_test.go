@@ -51,6 +51,7 @@ type fakeRoom struct {
 	out     []sent
 	tries   int
 	reads   int
+	asks    int
 	// These decide about a send, a read and a look, when they are set.
 	send func(s sent) (kept bool, err error)
 	read func(owner string) error

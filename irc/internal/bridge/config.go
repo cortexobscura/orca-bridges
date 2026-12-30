@@ -30,6 +30,9 @@ type Config struct {
 	PasswordFile string `json:"password_file"`
 	// Owners are the only accounts whose messages can reach the bot.
 	Owners []string `json:"owner_accounts"`
+	// Channels are the channels that the bot joins. There an owner must speak to it by
+	// its name. With none, it takes direct messages only.
+	Channels []string `json:"channels"`
 
 	Bot  string `json:"bot_id"`
 	Chat string `json:"chat_id"`
@@ -51,6 +54,13 @@ const exampleID = "00000000-0000-0000-0000-000000000000"
 
 // maxOwners keeps the list short enough to be read.
 const maxOwners = 5
+
+// maxChannels keeps the bot out of more channels than a person can watch.
+const maxChannels = 10
+
+// channelForm is a channel of the common kind. A comma or a space would name more
+// than one in a command.
+var channelForm = regexp.MustCompile(`^#[A-Za-z0-9_.#+-]{1,49}$`)
 
 // accountForm has what a nick can have. A comma or a space would name more than one
 // person in a command.
@@ -86,6 +96,17 @@ func (c *Config) validate() error {
 		}
 		if mail.Same(o, c.Account) || slices.ContainsFunc(c.Owners[:i], func(p string) bool { return mail.Same(o, p) }) {
 			return errors.New("config: owner_accounts must be different accounts, and not the one of the bot")
+		}
+	}
+	if len(c.Channels) > maxChannels {
+		return fmt.Errorf("config: channels can have %d names at most", maxChannels)
+	}
+	for i, name := range c.Channels {
+		if !channelForm.MatchString(name) {
+			return errors.New("config: channels must have names such as #lab, of letters, numbers and _ . # + -")
+		}
+		if slices.ContainsFunc(c.Channels[:i], func(p string) bool { return mail.Same(name, p) }) {
+			return errors.New("config: channels must be different channels")
 		}
 	}
 	if !orca.ValidID(c.Bot) || c.Bot == exampleID {

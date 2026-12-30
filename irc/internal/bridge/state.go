@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cortexobscura/orca-bridges/core/mailbox"
 	"github.com/cortexobscura/orca-bridges/core/statefile"
@@ -25,6 +27,9 @@ type question struct {
 	// N is the bridge's own number, for the log.
 	N     int64  `json:"n"`
 	Owner string `json:"owner"`
+	// Channel is where the owner asked, or "" for a direct message. The answer goes
+	// there and nowhere else.
+	Channel string `json:"channel,omitempty"`
 	// Text is empty when Orca has it.
 	Text string `json:"text,omitempty"`
 	// At is when the server got it, and Msg is its id there.
@@ -38,10 +43,12 @@ type question struct {
 
 // answer has the text that still must go to an owner.
 type answer struct {
-	N     int64     `json:"n"`
-	Owner string    `json:"owner"`
-	Text  string    `json:"text"`
-	At    time.Time `json:"at"`
+	N     int64  `json:"n"`
+	Owner string `json:"owner"`
+	// Channel is where it goes, or "" for a direct message to the owner.
+	Channel string    `json:"channel,omitempty"`
+	Text    string    `json:"text"`
+	At      time.Time `json:"at"`
 	// Going is there while the first part can be on its way. Then the bridge must
 	// look if it arrived.
 	Going *going `json:"going,omitempty"`
@@ -57,6 +64,21 @@ type going struct {
 	At   time.Time `json:"at"`
 	// Since is a time of the server from before the send.
 	Since time.Time `json:"since"`
+}
+
+// route is where a word for an owner goes: into a channel, or else to the owner alone.
+// It comes from the question and from nothing else, so an answer cannot change sides.
+type route struct{ Owner, Channel string }
+
+func (q question) to() route { return route{q.Owner, q.Channel} }
+func (a answer) to() route   { return route{a.Owner, a.Channel} }
+
+// target is the name on the wire.
+func (r route) target() string {
+	if r.Channel != "" {
+		return r.Channel
+	}
+	return r.Owner
 }
 
 // place is how far the messages of one owner were read.
@@ -127,21 +149,23 @@ func loadState(c Config) (state, error) {
 	return old, nil
 }
 
-// keep forgets all of a person who is no owner any more. Nothing of theirs may reach
-// the bot, and no answer may reach them.
-func (s *state) keep(owners []string) {
-	gone := func(name string) bool {
-		return !slices.ContainsFunc(owners, func(o string) bool { return mail.Same(o, name) })
+// keep forgets all of a person who is no owner any more, and all of a channel that the
+// configuration does not have any more. Nothing of theirs may reach the bot, and no
+// answer may reach them.
+func (s *state) keep(owners, channels []string) {
+	in := func(all []string, name string) bool {
+		return slices.ContainsFunc(all, func(o string) bool { return mail.Same(o, name) })
 	}
+	gone := func(r route) bool { return !in(owners, r.Owner) || r.Channel != "" && !in(channels, r.Channel) }
 	for name := range s.Places {
-		if gone(name) {
+		if !in(owners, name) {
 			delete(s.Places, name)
 		}
 	}
-	s.Queue = slices.DeleteFunc(s.Queue, func(q question) bool { return gone(q.Owner) })
-	s.Late = slices.DeleteFunc(s.Late, func(q question) bool { return gone(q.Owner) })
-	s.Outbox = slices.DeleteFunc(s.Outbox, func(a answer) bool { return gone(a.Owner) })
-	if s.Open != nil && gone(s.Open.Owner) {
+	s.Queue = slices.DeleteFunc(s.Queue, func(q question) bool { return gone(q.to()) })
+	s.Late = slices.DeleteFunc(s.Late, func(q question) bool { return gone(q.to()) })
+	s.Outbox = slices.DeleteFunc(s.Outbox, func(a answer) bool { return gone(a.to()) })
+	if s.Open != nil && gone(s.Open.to()) {
 		s.Open = nil
 	}
 }
@@ -183,7 +207,7 @@ func takeStore(c Config, lock *os.File) (*store, error) {
 		return nil, fmt.Errorf("state file: %w", err)
 	}
 	s, err := loadState(c)
-	s.keep(c.Owners)
+	s.keep(c.Owners, c.Channels)
 	return &store{state: s, path: c.StateFile, lock: lock}, err
 }
 
@@ -274,14 +298,33 @@ func (s *state) settle(id string)         { mailbox.Settle(id, &s.Open, &s.Late)
 
 // say puts a text in the outbox. It is clean there, so that what is left after a part is
 // always the end of it. See first.
-func (s *state) say(owner string, n int64, text string) {
-	s.Outbox = append(s.Outbox, answer{N: n, Owner: owner, Text: split.Clean(text), At: wall(time.Now())})
+func (s *state) say(to route, n int64, text string) {
+	s.Outbox = append(s.Outbox, answer{N: n, Owner: to.Owner, Channel: to.Channel, Text: to.words(text), At: wall(time.Now())})
+}
+
+// words is a text as it goes out on a route. In a channel it names the owner who
+// asked, and is one short paragraph: a long answer there would push away what the
+// other people write.
+func (r route) words(text string) string {
+	text = split.Clean(text)
+	if r.Channel == "" {
+		return text
+	}
+	text = r.Owner + ": " + strings.Join(strings.Fields(text), " ")
+	if len(text) <= maxChannelAnswer {
+		return text
+	}
+	n := maxChannelAnswer - len(channelCut)
+	for !utf8.RuneStart(text[n]) {
+		n--
+	}
+	return text[:n] + channelCut
 }
 
 // note is say for a word of the bridge that is enough one time while it waits.
-func (s *state) note(owner string, n int64, text string) {
-	if !slices.ContainsFunc(s.Outbox, func(a answer) bool { return a.Owner == owner && a.Text == text }) {
-		s.say(owner, n, text)
+func (s *state) note(to route, n int64, text string) {
+	if !slices.ContainsFunc(s.Outbox, func(a answer) bool { return a.to() == to && a.Text == to.words(text) }) {
+		s.say(to, n, text)
 	}
 }
 

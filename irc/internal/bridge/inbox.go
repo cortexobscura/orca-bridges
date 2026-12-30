@@ -109,6 +109,8 @@ func (b *Bridge) listen() {
 		case e.Mail != nil:
 			b.back(e.Mail.Account)
 			b.take(*e.Mail, true)
+		case e.Asked != nil:
+			b.asked(*e.Asked)
 		}
 	}
 }
@@ -195,7 +197,7 @@ func (b *Bridge) done(owner string) {
 // take makes a question of a message that is new. The caller saves it in the same
 // write as the id of the message, so it is handled one time.
 func (b *Bridge) take(m mail.Mail, live bool) {
-	s, p, now := b.store, b.place(m.Account), b.room.Now()
+	s, p := b.store, b.place(m.Account)
 	text, person := plain(m.Text)
 	if !person {
 		b.log.Debug("a question of a program is dropped") // the history does not have it
@@ -222,7 +224,7 @@ func (b *Bridge) take(m mail.Mail, live bool) {
 		if !p.Full {
 			p.Full = true
 			b.saved(slog.LevelError, "too many messages are known, so new ones wait until the history can be read")
-			s.note(m.Account, 0, sayFull)
+			s.note(route{Owner: m.Account}, 0, sayFull)
 		}
 		b.missed()
 		return
@@ -243,21 +245,49 @@ func (b *Bridge) take(m mail.Mail, live bool) {
 	if text == "" {
 		return
 	}
-	s.Last++
-	q := question{N: s.Last, Owner: m.Account, Text: text, At: m.Time, Msg: m.ID, Early: b.in.behind || !live}
+	b.enqueue(question{Owner: m.Account, Text: text, At: m.Time, Msg: m.ID, Early: b.in.behind || !live}, live)
+}
+
+// asked makes a question of a message in a channel. The connection gives only those
+// of an owner that speak to the bot, and only live ones: what was written while the bot
+// was not there is not looked for. The checks are here a second time, because this is
+// the last place before the bot.
+func (b *Bridge) asked(m mail.Mail) {
+	s := b.store
+	has := func(all []string, name string) bool {
+		return slices.ContainsFunc(all, func(o string) bool { return mail.Same(o, name) })
+	}
+	text, person := plain(m.Text)
+	known := func(q question) bool { return q.Channel != "" && q.Msg == m.ID }
 	switch {
-	case now.Sub(m.Time) > queueAge:
+	case !mail.IsChannel(m.To) || !has(b.cfg.Channels, m.To) || !has(b.cfg.Owners, m.Account) || m.ID == "":
+		b.log.Warn("a message of a channel has no owner or no channel of the configuration, and is dropped")
+	case !person || !speaksTo(m.Text, b.cfg.Account):
+	case slices.ContainsFunc(s.Queue, known) || s.Open != nil && known(*s.Open):
+	default:
+		b.enqueue(question{Owner: m.Account, Channel: m.To, Text: text, At: m.Time, Msg: m.ID, Early: b.in.behind}, true)
+	}
+}
+
+// enqueue gives a question its number and its place in the queue, or tells the owner
+// why not.
+func (b *Bridge) enqueue(q question, live bool) {
+	s, now, text := b.store, b.room.Now(), q.Text
+	s.Last++
+	q.N = s.Last
+	switch {
+	case now.Sub(q.At) > queueAge:
 		b.saved(slog.LevelWarn, "a message is too old and is not used", "message", q.N)
-		s.note(q.Owner, q.N, sayOld)
+		s.note(q.to(), q.N, sayOld)
 	case len(text) > maxQuestion:
 		b.saved(slog.LevelWarn, "a message is too long and is not used", "message", q.N, "bytes", len(text))
-		s.note(q.Owner, q.N, sayLong)
+		s.note(q.to(), q.N, sayLong)
 	case len(s.Queue) >= maxQueue || s.waiting()+len(text) > maxQueueBytes:
 		b.saved(slog.LevelWarn, "too many questions wait, and one is refused", "message", q.N)
-		s.note(q.Owner, q.N, sayBusy)
+		s.note(q.to(), q.N, sayBusy)
 	default:
 		s.Queue = slices.Insert(s.Queue, b.position(q, live), q)
-		b.saved(slog.LevelInfo, "question accepted", "message", q.N, "chars", utf8.RuneCountInString(text), "live", live)
+		b.saved(slog.LevelInfo, "question accepted", "message", q.N, "chars", utf8.RuneCountInString(text), "live", live, "channel", q.Channel != "")
 	}
 }
 
@@ -403,7 +433,7 @@ func (b *Bridge) finish(r *reading) {
 	p.Restarted = false
 	if hole {
 		b.saved(slog.LevelWarn, "the history of the server has a hole")
-		b.store.note(r.owner, 0, sayHole)
+		b.store.note(route{Owner: r.owner}, 0, sayHole)
 	}
 	if missing {
 		p.Raise(oldest)

@@ -248,7 +248,7 @@ func TestASendDropsNothing(t *testing.T) {
 	if got := len(s.store.Outbox[0].Text); got != maxAnswer-3*800 {
 		t.Errorf("%d bytes are left", got)
 	}
-	s.store.say("alice", count+1, strings.Repeat("x", maxAnswer))
+	s.store.say(route{Owner: "alice"}, count+1, strings.Repeat("x", maxAnswer))
 	if s.must(s.save()); len(s.store.Outbox) != count || s.store.Outbox[0].N != 2 {
 		t.Errorf("the limit does not hold: %d answers", len(s.store.Outbox))
 	}

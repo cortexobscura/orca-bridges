@@ -205,7 +205,7 @@ func TestTheStateFileCanAlwaysBeRead(t *testing.T) {
 		b.take(mail.Mail{Account: "alice", ID: fmt.Sprint(i), Time: time.Now(), Text: strings.Repeat("<", maxQuestion)}, true)
 	}
 	for i := range maxOutbox {
-		s.say("alice", int64(i), strings.Repeat("&", maxAnswer))
+		s.say(route{Owner: "alice"}, int64(i), strings.Repeat("&", maxAnswer))
 		s.Outbox[len(s.Outbox)-1].Going = nil
 	}
 	s.Outbox[0].Going = &going{Ref: "r", Left: maxAnswer - 1}

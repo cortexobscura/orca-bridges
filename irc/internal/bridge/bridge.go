@@ -15,7 +15,8 @@ import (
 	"github.com/cortexobscura/orca-bridges/irc/internal/split"
 )
 
-// Room is the part of the connection that the bridge uses.
+// Room is the part of the connection that the bridge uses. Where it says owner, the
+// name of a channel can stand too.
 type Room interface {
 	Run(ctx context.Context) error
 	News() <-chan struct{}
@@ -61,7 +62,8 @@ type Bridge struct {
 
 // New prepares a bridge from a checked configuration.
 func New(c Config, s Secrets, log *slog.Logger) *Bridge {
-	r := chat.New(chat.Config{Server: c.Server, Roots: s.Roots, Account: c.Account, Password: s.Password, Owners: c.Owners}, log)
+	r := chat.New(chat.Config{Server: c.Server, Roots: s.Roots, Account: c.Account, Password: s.Password, Owners: c.Owners,
+		Channels: c.Channels, For: func(text string) bool { return speaksTo(text, c.Account) }}, log)
 	return newBridge(c, s.Password, r, orca.New(c.OrcaBin), log)
 }
 
@@ -109,7 +111,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 	if err = b.begin(); err != nil {
 		return err
 	}
-	b.log.Info("bridge started", "server", b.cfg.Server, "owners", len(b.cfg.Owners))
+	b.log.Info("bridge started", "server", b.cfg.Server, "owners", len(b.cfg.Owners), "channels", len(b.cfg.Channels))
 	ended := make(chan error, 1)
 	b.calls.Go(func() { ended <- b.room.Run(ctx) })
 	tick := time.NewTicker(b.tick)
@@ -165,7 +167,7 @@ func (b *Bridge) begin() error {
 	if q := s.Open; q != nil && !q.InOrca() {
 		b.saved(slog.LevelWarn, "the result of an earlier send is unknown", "message", q.N)
 		s.Open = nil
-		s.note(q.Owner, q.N, sayUnknown)
+		s.note(q.to(), q.N, sayUnknown)
 	}
 	return b.save()
 }
