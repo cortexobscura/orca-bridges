@@ -22,6 +22,8 @@ func TestOnlyThisPackageHasTheLibrary(t *testing.T) {
 	const module = "github.com/cortexobscura/orca-bridges/"
 	allowed := map[string][]string{
 		"irc/cmd/irc-probe":                 {"github.com/ergochat/irc-go"},
+		"irc/internal/lab":                  {"github.com/ergochat/irc-go"},
+		"irc/internal/mail":                 {"github.com/ergochat/irc-go"},
 		"matrix/internal/matrix":            {"go.mau.fi/util", "maunium.net/go/mautrix", "modernc.org/sqlite"},
 		"matrix/internal/matrix/matrixtest": {"maunium.net/go/mautrix"},
 		"sshchat/internal/room":             {"golang.org/x/crypto/ssh"},

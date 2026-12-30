@@ -1,4 +1,4 @@
-package main
+package lab
 
 import (
 	"bufio"
@@ -20,7 +20,7 @@ func newWire(c net.Conn) *wire {
 	return &wire{Conn: c, dead: make(chan struct{}), closed: make(chan struct{})}
 }
 
-func (w *wire) kill() { w.die.Do(func() { close(w.dead) }) }
+func (w *wire) Kill() { w.die.Do(func() { close(w.dead) }) }
 
 func (w *wire) isDead() bool {
 	select {

@@ -1,82 +1,81 @@
-package main
+// Package split cuts a long text into messages that a server takes.
+package split
 
 import (
 	"strings"
 	"unicode/utf8"
-
-	"github.com/ergochat/irc-go/ircmsg"
 )
 
-// A piece is one line on the wire. A joined piece goes on in the line before it.
-type piece struct {
-	text   string
-	joined bool
+// A Piece is one line on the wire. A joined piece goes on in the line before it.
+type Piece struct {
+	Text   string
+	Joined bool
 }
 
-// limits are those of the server, in bytes: for the text of one line, for one
+// Limits are those of the server, in bytes: for the text of one line, for one
 // message of many lines, and for its number of lines.
-type limits struct{ line, bytes, lines int }
+type Limits struct{ Line, Bytes, Lines int }
 
-// room is what is left for the text in a line of 512 bytes, as ergo counts it when
+// Room is what is left for the text in a line of 512 bytes, as ergo counts it when
 // it sends the line to the other side.
-func room(source, target string) int {
+func Room(source, target string) int {
 	return 512 - len(":"+source+" PRIVMSG "+target+" :\r\n")
 }
 
-// A message is what goes out in one batch. before is the text between it and the
+// A Message is what goes out in one batch. before is the text between it and the
 // message before it: nothing when a line was cut there, else one newline or more.
 // It is not sent: the end of a message stands for it.
-type message struct {
-	before string
-	pieces []piece
+type Message struct {
+	Before string
+	Pieces []Piece
 }
 
-// clean is the only change that split makes to a text: each kind of line end is a
+// Clean is the only change that Text makes to a text: each kind of line end is a
 // newline, there is no zero byte and no broken character, and no newline at the start
 // or the end.
-func clean(text string) string {
+func Clean(text string) string {
 	text = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\x00", "").Replace(text)
 	return strings.Trim(strings.ToValidUTF8(text, "\uFFFD"), "\n")
 }
 
-// split cuts a text into messages, and these into lines. It cuts at a space when
+// Text cuts a text into messages, and these into lines. It cuts at a space when
 // there is one, and never inside of a character. No message starts with an empty
 // line, because ergo refuses a message that has only such lines. The parts, with what
-// is before each, give clean(text) again.
-func split(text string, l limits) (messages []message) {
+// is before each, give Clean(text) again.
+func Text(text string, l Limits) (messages []Message) {
 	var (
-		now  message
+		now  Message
 		gap  string
 		size int
 	)
 	flush := func() {
-		if len(now.pieces) > 0 {
+		if len(now.Pieces) > 0 {
 			messages = append(messages, now)
 		}
-		now, size = message{}, 0
+		now, size = Message{}, 0
 	}
-	for n, line := range strings.Split(clean(text), "\n") {
+	for n, line := range strings.Split(Clean(text), "\n") {
 		for joined := false; ; joined = true {
-			head := cut(line, min(l.line, l.bytes))
+			head := cut(line, min(l.Line, l.Bytes))
 			newline := n > 0 && !joined
 			cost := len(head)
 			if newline {
 				cost++ // it counts too
 			}
-			if size+cost > l.bytes || len(now.pieces) == l.lines {
+			if size+cost > l.Bytes || len(now.Pieces) == l.Lines {
 				flush()
 			}
-			if len(now.pieces) == 0 {
+			if len(now.Pieces) == 0 {
 				if newline {
 					gap += "\n"
 				}
 				if head == "" {
 					break
 				}
-				now.before, gap = gap, ""
-				now.pieces, size = []piece{{head, false}}, len(head)
+				now.Before, gap = gap, ""
+				now.Pieces, size = []Piece{{head, false}}, len(head)
 			} else {
-				now.pieces, size = append(now.pieces, piece{head, joined}), size+cost
+				now.Pieces, size = append(now.Pieces, Piece{head, joined}), size+cost
 			}
 			if line = line[len(head):]; line == "" {
 				break
@@ -105,25 +104,14 @@ func cut(line string, limit int) string {
 	return head
 }
 
-func messagesOf(target string, pieces []piece) (lines []ircmsg.Message) {
-	for _, p := range pieces {
-		m := ircmsg.MakeMessage(nil, "", "PRIVMSG", target, p.text)
-		if p.joined {
-			m.SetTag(concat, "")
-		}
-		lines = append(lines, m)
-	}
-	return lines
-}
-
-// joinPieces gives the text that a client with multiline shows.
-func joinPieces(pieces []piece) string {
+// Join gives the text that a client with multiline shows.
+func Join(pieces []Piece) string {
 	var all strings.Builder
 	for i, p := range pieces {
-		if i > 0 && !p.joined {
+		if i > 0 && !p.Joined {
 			all.WriteByte('\n')
 		}
-		all.WriteString(p.text)
+		all.WriteString(p.Text)
 	}
 	return all.String()
 }

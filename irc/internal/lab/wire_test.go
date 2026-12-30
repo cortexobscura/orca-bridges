@@ -1,4 +1,4 @@
-package main
+package lab
 
 import (
 	"bufio"
@@ -19,7 +19,7 @@ func TestDeadWire(t *testing.T) {
 	}
 	ended := make(chan error)
 	go func() { _, err := w.Read(make([]byte, 1)); ended <- err }()
-	w.kill()
+	w.Kill()
 	if n, err := w.Write([]byte("lost")); n != 4 || err != nil {
 		t.Error("a write into a dead wire:", n, err)
 	}

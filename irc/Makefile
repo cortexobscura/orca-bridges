@@ -15,7 +15,7 @@ test:
 	go test -race -timeout 2m ./...
 
 lint:
-	test -z "$$(gofmt -l cmd)"
+	test -z "$$(gofmt -l cmd internal)"
 	go vet ./...
 
 gosec:
