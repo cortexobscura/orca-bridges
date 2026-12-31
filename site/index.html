@@ -174,6 +174,8 @@
     <li class="works"><h3>Kallisti</h3><p class="state">works</p><p>One channel, with roles for its users.</p><a href="https://github.com/cortexobscura/orca-bridges/tree/master/kallisti#readme" aria-label="Read the guide for Kallisti">Read the guide</a></li>
     <li class="works"><h3>Delta Chat</h3><p class="state">works, new</p><p>One person, in an encrypted private chat.</p><a href="https://github.com/cortexobscura/orca-bridges/tree/master/deltachat#readme" aria-label="Read the guide for Delta Chat">Read the guide</a></li>
     <li class="works"><h3>Matrix</h3><p class="state">in its test week</p><p>One person, in an encrypted room.</p><a href="https://github.com/cortexobscura/orca-bridges/tree/master/matrix#readme" aria-label="Read the guide for Matrix">Read the guide</a></li>
+    <li class="works"><h3>ssh-chat</h3><p class="state">in real use since 2026-12-29, not stable yet</p><p>One room of an ssh-chat-v2 server, for its owners.</p><a href="https://github.com/cortexobscura/orca-bridges/tree/master/sshchat#readme" aria-label="Read the guide for ssh-chat">Read the guide</a></li>
+    <li class="works"><h3>IRC</h3><p class="state">in real use since 2026-12-30, not stable yet</p><p>Direct messages and channels on an Ergo server, for its owners.</p><a href="https://github.com/cortexobscura/orca-bridges/tree/master/irc#readme" aria-label="Read the guide for IRC">Read the guide</a></li>
     <li><h3>XMPP</h3><p class="state">planned</p></li>
   </ul>
 </section>
@@ -185,10 +187,11 @@
     <h3>Who may talk to the bot</h3>
     <p>On Kallisti, the configuration has a list of user ids, each with a role. The setup adds you as the owner, and you add others by hand. An owner can ask the bot anything and order work. A member can use three fixed commands that the bridge answers itself: help, status and prs. Everyone else gets no reply.</p>
     <p>On Delta Chat, there is one owner. You pair with a link and a code, and the bridge then knows you by your key.</p>
+    <p>On Matrix, there is one owner, and you pair with your master key. On ssh-chat, the owners are the SSH keys in your list. On IRC, they are the accounts in your list, as the server names them.</p>
     <p>Give the role of owner only to yourself. The bot acts as you on your computer, and an owner can order all work from the chat. The bot is told to ask you in Orca before it deletes something or changes credentials or access, but the bridge cannot force this.</p>
     <h3>The queue</h3>
-    <p>Messages wait in line while the bot works or while Orca is closed. The bridge keeps them in a file, so they are still there after a restart.</p>
-    <p>The wait has limits. On Kallisti, by default, 4 questions can wait while the bot works, for 2 hours at most, and 20 messages while Orca is closed, for 6 hours. On Delta Chat, a message that waited for more than a day is not used, and you are told to send it again.</p>
+    <p>Messages wait in line while the bot works, and the bridge keeps them in a file, so they are still there after a restart. They also wait while Orca is closed, except on ssh-chat: that bridge says that it is offline, and you ask again later.</p>
+    <p>The wait has limits. On Kallisti, by default, 4 questions can wait while the bot works, for 2 hours at most, and 20 messages while Orca is closed, for 6 hours. On Delta Chat, Matrix and IRC, a message that is more than a day old is not used, and you are told to send it again. On ssh-chat, 4 questions can wait, for 1 hour at most.</p>
     <p>When the bridge cannot tell if the bot got a question, it does not send it again. For a clear question, it says so in the chat.</p>
     <h3>The filter for secrets</h3>
     <p>Before an answer goes to the chat, the bridge looks for secrets with a known form, such as access tokens, private keys and the login in a link like <code>https://name:password@example.org</code>. It puts <code>[removed]</code> in their place.</p>
@@ -211,7 +214,7 @@
   </div>
   <div class="head">
     <h2 id="start-title">Get started</h2>
-    <p>You need Go 1.27.5 or newer, git, and Orca with a bot on the same computer. The bridges run on macOS and Linux. The guides have each step in full.</p>
+    <p>You need Go 1.27.5 or newer, git, and Orca with a bot on the same computer. The bridges run on macOS and Linux. The start at login of the ssh-chat and IRC bridges works only on macOS. The guides have each step in full. Below are the steps for Kallisti and Delta Chat, and the other guides are under <a href="#networks">Networks</a>.</p>
   </div>
   <div class="guides">
     <div>

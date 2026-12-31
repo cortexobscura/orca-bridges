@@ -592,6 +592,7 @@ li[data-step="delivered"] mark {
 
 .state::before {
   content: "";
+  flex: none;
   width: 30px;
   height: 12px;
   border: 1px solid var(--dim);
