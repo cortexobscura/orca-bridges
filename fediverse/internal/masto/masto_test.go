@@ -172,6 +172,69 @@ func TestNumbers(t *testing.T) {
 	}
 }
 
+// TestLargePosts: a page of long posts is too much for one answer, and is read in parts.
+func TestLargePosts(t *testing.T) {
+	f := &fake{ids: []string{"a", "b", "c", "d", "e"}}
+	c := client(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if limit := r.URL.Query().Get("limit"); limit == "8" || limit == "4" {
+			_, _ = w.Write([]byte(strings.Repeat(" ", maxBody+1)))
+			return
+		}
+		f.ServeHTTP(w, r)
+	}))
+	if got, err := c.After(t.Context(), "a", 8); err != nil || ids(got) != "b c d e" {
+		t.Error(ids(got), err)
+	}
+}
+
+func TestLimit(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	in := func(d time.Duration) string { return now.Add(d).UTC().Format(time.RFC3339) }
+	for name, one := range map[string]struct {
+		code              int
+		left, reset, wait string
+		want              time.Duration
+	}{
+		"enough left":       {200, "5", in(time.Minute), "", 0},
+		"no header":         {200, "", "", "", 0},
+		"the last one":      {200, "0", in(40 * time.Second), "", 40 * time.Second},
+		"refused, a time":   {429, "0", in(2 * time.Minute), "", 2 * time.Minute},
+		"refused, unix":     {429, "", fmt.Sprint(now.Add(90 * time.Second).Unix()), "", 90 * time.Second},
+		"refused, seconds":  {429, "", in(time.Hour), "30", 30 * time.Second},
+		"refused, no words": {429, "", "", "", blindWait},
+		"refused, nonsense": {429, "", "soon", "-4", blindWait},
+		"refused, too long": {429, "", in(24 * time.Hour), "", maxWait},
+		"refused, the past": {429, "", in(-time.Hour), "", time.Second},
+	} {
+		h := http.Header{}
+		h.Set("X-RateLimit-Remaining", one.left)
+		h.Set("X-RateLimit-Reset", one.reset)
+		h.Set("Retry-After", one.wait)
+		var l limit
+		l.note(one.code, h, now)
+		if one.want == 0 && !l.until.IsZero() || one.want != 0 && !l.until.Equal(now.Add(one.want)) {
+			t.Errorf("%s: until %v", name, l.until.Sub(now))
+		}
+	}
+	c := client(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(429) }))
+	if _, err := c.Self(t.Context()); Code(err) != 429 || !c.Until().After(time.Now()) {
+		t.Error(err, c.Until())
+	}
+}
+
+// TestNoRedirect: the token and the text of a post stay with the server of the config.
+func TestNoRedirect(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("the other server was asked") }))
+	defer other.Close()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+	}))
+	defer s.Close()
+	if _, err := New(s.URL, "very-secret", HTTP(nil, time.Second)).Post(t.Context(), Post{Text: "x"}); Code(err) != 307 {
+		t.Error(err)
+	}
+}
+
 func TestOrderAndCheck(t *testing.T) {
 	order := func(kind, visibility, by, author string) bool {
 		return Order(Notification{Type: kind, Account: Account{ID: by}, Status: &Status{Visibility: visibility, Account: Account{ID: author}}}, "1")
@@ -241,10 +304,10 @@ func TestErrorsHaveNoToken(t *testing.T) {
 			t.Error("no token")
 		}
 		w.WriteHeader(401)
-		_, _ = w.Write([]byte(`{"error":"no"}`))
+		_, _ = w.Write([]byte(`{"error":"no ` + r.Header.Get("Authorization") + strings.Repeat("x", 9999) + `"}`))
 	}))
 	_, err := c.Self(t.Context())
-	if Code(err) != 401 || strings.Contains(fmt.Sprintf("%v %+v", err, err), "secret") {
+	if Code(err) != 401 || len(err.Error()) > 300 || strings.Contains(fmt.Sprintf("%v %+v %#v", err, err, err.(*Error).Text), "secret") {
 		t.Error(err)
 	}
 	ended, cancel := context.WithCancel(t.Context())

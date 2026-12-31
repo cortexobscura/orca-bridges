@@ -5,6 +5,8 @@ package masto
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +25,9 @@ const Direct = "direct"
 // maxBody is more than any answer of a server that the client reads.
 const maxBody = 8 << 20
 
+// maxError is how much of the words of a server goes into an error.
+const maxError = 200
+
 type Account struct {
 	ID          string `json:"id"`
 	Username    string `json:"username"`
@@ -30,6 +35,8 @@ type Account struct {
 	DisplayName string `json:"display_name"`
 	URL         string `json:"url"`
 	URI         string `json:"uri"`
+	// Moved is the account that this one says it moved to.
+	Moved *Account `json:"moved"`
 }
 
 type Status struct {
@@ -39,9 +46,12 @@ type Status struct {
 	ReplyTo     string    `json:"in_reply_to_id"`
 	Visibility  string    `json:"visibility"`
 	Content     string    `json:"content"`
+	Warning     string    `json:"spoiler_text"`
 	ContentType string    `json:"content_type"`
 	Account     Account   `json:"account"`
 	Mentions    []Account `json:"mentions"`
+	// Files are the pictures and other files. Only their number counts.
+	Files []struct{} `json:"media_attachments"`
 }
 
 type Notification struct {
@@ -57,7 +67,8 @@ type Instance struct {
 	Version       string `json:"version"`
 	Configuration struct {
 		Statuses struct {
-			MaxCharacters int `json:"max_characters"`
+			MaxCharacters int      `json:"max_characters"`
+			Types         []string `json:"supported_mime_types"`
 		} `json:"statuses"`
 	} `json:"configuration"`
 }
@@ -69,6 +80,8 @@ type Post struct {
 	ReplyTo     string `json:"in_reply_to_id,omitempty"`
 	Visibility  string `json:"visibility,omitempty"`
 	ContentType string `json:"content_type,omitempty"`
+	// Key goes into a header. A server that knows it takes the same post only one time.
+	Key string `json:"-"`
 }
 
 // An Error is an answer of the server that is no success. It has no part of the request.
@@ -92,14 +105,26 @@ func Code(err error) int {
 	return 0
 }
 
+var errLarge = errors.New("the answer of the server is too large")
+
 type Client struct {
 	base, token string
 	http        *http.Client
+	limit       limit
 }
 
 // New makes a client. base is the address of the server, such as https://example.org.
 func New(base, token string, h *http.Client) *Client {
 	return &Client{base: strings.TrimSuffix(base, "/"), token: token, http: h}
+}
+
+// HTTP is a client for one server. It follows no redirect, because a post or the token
+// must not go anywhere else. roots can be nil, for the certificates of the system.
+func HTTP(roots *x509.CertPool, timeout time.Duration) *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	return &http.Client{Timeout: timeout, Transport: t,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 // Request makes a request with the token. body can be nil.
@@ -122,6 +147,7 @@ func (c *Client) Request(ctx context.Context, method, path string, query url.Val
 		r.Header.Set("Content-Type", "application/json")
 	}
 	r.Header.Set("Accept", "application/json")
+	r.Header.Set("User-Agent", "orca-bridges")
 	if c.token != "" {
 		r.Header.Set("Authorization", "Bearer "+c.token)
 	}
@@ -135,9 +161,13 @@ func (c *Client) Send(r *http.Request, out any) (http.Header, error) {
 		return nil, err
 	}
 	defer func() { _ = answer.Body.Close() }()
-	b, err := io.ReadAll(io.LimitReader(answer.Body, maxBody))
+	c.limit.note(answer.StatusCode, answer.Header, time.Now())
+	b, err := io.ReadAll(io.LimitReader(answer.Body, maxBody+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(b) > maxBody {
+		return answer.Header, errLarge
 	}
 	if answer.StatusCode < 200 || answer.StatusCode > 299 {
 		var told struct {
@@ -145,6 +175,12 @@ func (c *Client) Send(r *http.Request, out any) (http.Header, error) {
 		}
 		if json.Unmarshal(b, &told) != nil {
 			told.Error = "(no json)"
+		}
+		if c.token != "" { // a server can repeat what it got
+			told.Error = strings.ReplaceAll(told.Error, c.token, "(the token)")
+		}
+		if len(told.Error) > maxError {
+			told.Error = strings.ToValidUTF8(told.Error[:maxError], "") + "..."
 		}
 		return answer.Header, &Error{Code: answer.StatusCode, Text: told.Error, Header: answer.Header}
 	}
@@ -183,7 +219,18 @@ func (c *Client) Instance(ctx context.Context) (i Instance, err error) {
 }
 
 func (c *Client) Post(ctx context.Context, p Post) (s Status, err error) {
-	return s, c.do(ctx, "POST", "/api/v1/statuses", nil, p, &s)
+	r, err := c.Request(ctx, "POST", "/api/v1/statuses", nil, p)
+	if err != nil {
+		return s, err
+	}
+	if p.Key != "" {
+		r.Header.Set("Idempotency-Key", p.Key)
+		// With this header, go sends a request again by itself when the connection ends. Not
+		// all servers know it, so that would be a second post. With no GetBody go cannot.
+		r.GetBody = nil
+	}
+	_, err = c.Send(r, &s)
+	return s, err
 }
 
 func (c *Client) Delete(ctx context.Context, id string) error {
@@ -259,6 +306,12 @@ func (c *Client) down(ctx context.Context, id string, page int, take func([]Noti
 	asked := map[string]bool{}
 	for {
 		found, next, err := c.Page(ctx, query)
+		if errors.Is(err, errLarge) && page > 1 {
+			// a stranger with very long posts must not hide the ones after them.
+			page /= 2
+			query.Set("limit", strconv.Itoa(page))
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -309,8 +362,11 @@ func (c *Client) Lookup(ctx context.Context, address, domain string) (Account, e
 			return a, nil
 		}
 	}
-	return Account{}, fmt.Errorf("the server finds no account %s", address)
+	return Account{}, fmt.Errorf("%w %s", ErrNoAccount, address)
 }
+
+// ErrNoAccount is for an address that the server searched for and did not find.
+var ErrNoAccount = errors.New("the server finds no account")
 
 // Order says if a notification is an order: a direct post that names the bot, from an
 // account of the list. The list has the ids of Lookup.
@@ -333,7 +389,7 @@ func Check(s Status, bot, owner string) error {
 			reached = true
 		case bot:
 		default:
-			return fmt.Errorf("it reaches %q", m.Acct)
+			return errors.New("it reaches somebody else than the owner")
 		}
 	}
 	if !reached || owner == "" {
