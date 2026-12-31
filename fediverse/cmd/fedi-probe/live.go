@@ -282,17 +282,29 @@ func (p *person) find(ctx context.Context, text string) ([]masto.Notification, e
 	}), err
 }
 
-// nothing fails when someone got a post with this text. Another post is sent to them
-// after it, and arrives first, so it is not only late.
+// nothing fails when someone got a post with this text. Other posts are sent to them
+// after it, and all of them must arrive, so the way to them works. Posts to another server
+// arrive in any order, so there it takes more of them, and a longer wait after the last
+// one. A post that comes even later is not seen.
 func (p *person) nothing(ctx context.Context, by *person, text string) error {
-	last := "sentinel" + unique()
-	if _, err := by.Post(ctx, masto.Post{Text: "@" + p.address + " " + last, Visibility: masto.Direct}); err != nil {
-		return err
+	number, more := 1, time.Second
+	if p.server != by.server {
+		number, more = 5, 4*time.Second
 	}
-	if _, err := p.wait(ctx, last); err != nil {
-		return err
+	var sent []string
+	for range number {
+		word := "sentinel" + unique()
+		if _, err := by.Post(ctx, masto.Post{Text: "@" + p.address + " " + word, Visibility: masto.Direct}); err != nil {
+			return err
+		}
+		sent = append(sent, word)
 	}
-	if err := lab.Pause(ctx, time.Second); err != nil {
+	for _, word := range sent {
+		if _, err := p.wait(ctx, word); err != nil {
+			return err
+		}
+	}
+	if err := lab.Pause(ctx, more); err != nil {
 		return err
 	}
 	got, err := p.find(ctx, text)

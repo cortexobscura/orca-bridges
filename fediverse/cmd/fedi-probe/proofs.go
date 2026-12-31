@@ -411,6 +411,10 @@ func behind(ctx context.Context, h *home) error {
 	if _, err = owner.tell(ctx, bot, word); err != nil {
 		return err
 	}
+	// the post of the owner is there first, so all of the stranger are in front of it.
+	if _, err = bot.wait(ctx, word); err != nil {
+		return err
+	}
 	var sent []masto.Status
 	const page = 3
 	for range 2 * page {
@@ -420,45 +424,59 @@ func behind(ctx context.Context, h *home) error {
 		}
 		sent = append(sent, s)
 	}
-	for range 50 {
-		all, err := bot.After(ctx, mark, 80)
-		if err != nil {
-			return err
-		}
-		if len(all) == 2*page+1 {
-			break
-		}
-		if err = lab.Pause(ctx, 200*time.Millisecond); err != nil {
-			return err
-		}
+	if err = bot.listed(ctx, mark, word, 2*page+1); err != nil {
+		return fmt.Errorf("before the delete: %w", err)
 	}
 	for _, s := range sent {
 		if err = stranger.Delete(ctx, s.ID); err != nil {
 			return err
 		}
 	}
-	// look at once, and again when the server had time to clean up.
-	for _, when := range []string{"at once", "later"} {
-		lost := 0
+	look := func() (lost int, err error) {
 		for range 8 {
 			all, err := bot.After(ctx, mark, page)
 			if err != nil {
-				return err
+				return 0, err
 			}
 			if !slices.ContainsFunc(all, func(n masto.Notification) bool { return wordOf(n, []string{word}) != "" }) {
 				lost++
 			}
 		}
-		if when == "later" {
-			h.measure(h.place, "behind a page of deleted posts, the owner is", map[bool]string{true: "found", false: "lost"}[lost == 0])
-		} else {
-			h.note("%s: lost in %d of 8 looks", when, lost)
+		return lost, nil
+	}
+	// look at once, and again when the server shows none of the deleted posts.
+	lost, err := look()
+	if err != nil {
+		return err
+	}
+	h.note("at once: lost in %d of 8 looks", lost)
+	if err = bot.listed(ctx, mark, word, 1); err != nil {
+		return fmt.Errorf("after the delete: %w", err)
+	}
+	if lost, err = look(); err != nil {
+		return err
+	}
+	h.measure(h.place, "behind a page of deleted posts, the owner is", map[bool]string{true: "found", false: "lost"}[lost == 0])
+	return nil
+}
+
+// listed waits until one large page has this number of notifications after the mark, and
+// the oldest one is the post with this word.
+func (p *person) listed(ctx context.Context, mark, word string, number int) error {
+	var all []masto.Notification
+	var err error
+	for range 50 {
+		if all, err = p.After(ctx, mark, 80); err != nil {
+			return err
 		}
-		if err = lab.Pause(ctx, 1500*time.Millisecond); err != nil {
+		if len(all) == number && wordOf(all[0], []string{word}) != "" {
+			return nil
+		}
+		if err = lab.Pause(ctx, 200*time.Millisecond); err != nil {
 			return err
 		}
 	}
-	return nil
+	return fmt.Errorf("%s has %d notifications, and not %d with the one of the owner as the oldest", p.address, len(all), number)
 }
 
 func cleared(ctx context.Context, h *home) error {
