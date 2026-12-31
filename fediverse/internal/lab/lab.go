@@ -193,6 +193,7 @@ func (l *Lab) Client(ctx context.Context, s Server, name, scopes string) (*masto
 	if err != nil {
 		return nil, nil, err
 	}
+	g.File = path
 	return masto.New(s.URL, token, h), g, nil
 }
 

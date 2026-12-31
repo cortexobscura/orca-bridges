@@ -24,6 +24,7 @@ type Grant struct {
 	token, id, secret, base string
 	http                    *http.Client
 	Scope                   string // what the server says that the token may do
+	File                    string // where the token is, for a program that reads it itself
 }
 
 // Revoke ends the token at the server.
