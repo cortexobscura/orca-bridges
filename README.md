@@ -7,8 +7,8 @@ bridges between chat networks and an [orca](https://github.com/stablyai/orca) bo
 | [kallisti/](kallisti/README.md) | kallisti: one channel, with roles for its users | works |
 | [deltachat/](deltachat/README.md) | delta chat: one person, in an encrypted private chat | works, new |
 | [matrix/](matrix/README.md) | matrix: one person, in an encrypted room | in its test week: it runs as a service, in real use since 2026-12-28. not stable yet |
-| [sshchat/](sshchat/README.md) | ssh-chat: one room of an ssh-chat-v2 server, for its owner | first version, not in real use yet |
-| [irc/](irc/README.md) | irc: direct messages of its owner on an ergo server | planned, not live yet. the first version is there and is not in use |
+| [sshchat/](sshchat/README.md) | ssh-chat: one room of an ssh-chat-v2 server, for its owner | in real use since 2026-12-29: it runs as a service, against a server on the same computer. not stable yet |
+| [irc/](irc/README.md) | irc: direct messages and channels on an ergo server, for its owners | in real use since 2026-12-30, as a service since 2026-12-31. not stable yet |
 | | xmpp | planned |
 
 there is no imessage bridge here, because orca is getting its own imessage support.

@@ -4,7 +4,7 @@ a go bridge between one ssh-chat room and an orca bot.
 
 an owner writes in the room, `kali, what is the status?`. the bridge gives the line to the bot, and writes the bot's answer in the room. only lines that were signed in with a key of your own list reach the bot.
 
-status: first version. it was tested against a real server on one computer, with a fake orca. it was not yet in real use.
+status: **in real use since 2026-12-29, not stable yet.** it runs as a service, against a server on the same computer. not seen live yet: a reboot, long use, and a server on another machine.
 
 it needs a server with the **bot mode** of ssh-chat-v2, and should have a **reserved name** there. the original ssh-chat has neither, and does not work with it.
 

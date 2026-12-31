@@ -1,6 +1,6 @@
 # IRC facts for a bot on ergo
 
-Date: 2026-12-29. This was step 1 of the bridge between IRC and an Orca bot: find out what a real server does, before a bridge is built on it. The bridge came after it, see [the README](../README.md). It is not live yet.
+Date: 2026-12-29. This was step 1 of the bridge between IRC and an Orca bot: find out what a real server does, before a bridge is built on it. The bridge came after it, see [the README](../README.md), which also says what was seen in real use.
 
 | Part | Version |
 |---|---|
@@ -189,7 +189,7 @@ Found on 2026-12-30 with ergo 2.19.3, when the bridge learned to join channels. 
 
 ## Not tested
 
-- A real sleep of a Mac, and a real network that goes away. The dead connection is made in the program.
+- A real sleep of a Mac, and a real network that goes away, have no proof here: the dead connection is made in the program. In real use since 2026-12-30, the bridge made a new connection after a network loss and after a sleep of the computer. A message that was written during a sleep was not seen there yet.
 - Real clients of people, and what they show of a multiline message.
 - MySQL and PostgreSQL, a loss of power, a full disk, and the end of the history after 1 week.
 - Ergo on Linux, releases other than 2.19.1 and 2.19.3, and other servers.

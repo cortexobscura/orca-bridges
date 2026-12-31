@@ -4,7 +4,10 @@ a go bridge between an irc server and an orca bot, for direct messages and for c
 
 an owner writes a direct message to the bot, and the bot answers there. in a channel of your list, an owner speaks to the bot by its name, and the bot answers in the channel, see [channels](#channels). only messages from accounts of your own list reach the bot. the server says which account wrote a message, and the bridge asks for nothing else.
 
-status: **planned, not live yet.** the first version is here and is not in use. it was tested against a real server on one computer, with a fake orca.
+status: **in real use since 2026-12-30, not stable yet.** it runs against a real ergo server over a real network, with a real orca bot, and as the launchd service of [start at login](#start-at-login) since 2026-12-31.
+
+- **seen to work live:** questions in direct messages and in a channel, an answer that was open while the bridge was changed to a new version, a new connection after a network loss and after a sleep of the computer, and no answer to a stranger with an account, in a direct message and in a channel. also `install`, the first start of the service and `status`.
+- **not seen live yet:** a really long answer, a message that was written while the computer slept, a guest with no account, a kick, a ban or a refused join, a start of the service after a crash or after a reboot, and load.
 
 it works with [ergo](https://github.com/ergochat/ergo) 2.19.3. other irc servers do not have all that it needs. what ergo really does is in [docs/facts.md](docs/facts.md), and the probe that found it out is in this folder too, see [development](#development).
 
