@@ -13,6 +13,12 @@ func TestPlain(t *testing.T) {
 		{"a full address", `<p><a href="https://one.test/users/bot" class="mention">@bot@example.org</a> hello</p>`, "hello"},
 		{"in the middle", `<p>hello <a href="https://one.test/@bot">@bot</a> and more</p>`, "hello and more"},
 		{"the bot of another server", `<p><a href="https://two.test/@bot">@bot</a> hello</p>`, "@bot@two.test hello"},
+		{"the bot in other letters", `<p><a href="https://One.test/@bot">@BOT</a> hello</p>`, "hello"},
+		{"the bot two times", `<p><a href="https://one.test/@bot">@bot</a> <a href="https://one.test/@bot">@bot@one.test</a> hello</p>`, "hello"},
+		{"the bot at the end", `<p>hello<br><a href="https://one.test/@bot">@bot</a></p>`, "hello"},
+		{"the bot with no link", `<p>@bot hello</p>`, "@bot hello"},
+		{"the bot as a link with another text", `<p><a href="https://one.test/@bot">you</a> hello</p>`, "you (https://one.test/@bot) hello"},
+		{"a mention that lies", `<p><a href="https://bad.test/@carol">@owner</a> hello</p>`, "@owner@bad.test hello"},
 		{"another name", `<p><a href="https://one.test/@carol">@<span>carol</span></a> hello</p>`, "@carol@one.test hello"},
 		{"line breaks", "<p>one<br>two<br />\nthree</p><p>four</p>", "one\ntwo\nthree\n\nfour"},
 		{"line breaks as they are", "<p>one\ntwo</p>\n<p>three</p>\n", "one\ntwo\n\nthree"},
@@ -51,6 +57,44 @@ func TestMarkdown(t *testing.T) {
 	} {
 		if got := Markdown(in); got != want {
 			t.Errorf("%q gives %q and not %q", in, got, want)
+		}
+	}
+}
+
+// names are texts of a bot that could name somebody. No server may see a mention in them.
+var names = []string{
+	"@carol", "@carol@one.test", "@CAROL@ONE.TEST", ".@carol", "(@carol)", "\"@carol\"", "/@carol", "**@carol**", "_@carol_", "> @carol", "- @carol", "1. @carol",
+	"`@carol`", "```\n@carol\n```", "    @carol", "[@carol](https://one.test/@carol)", "[x]: https://one.test/@carol", "<a href=\"https://one.test/@carol\" class=\"mention\">@carol</a>",
+	"https://one.test/@carol", "<https://one.test/@carol>", "\"https://one.test/@carol\"", "HTTPS://one.test/@carol", "https://@carol@one.test/", "https://one.test/\\@carol",
+	"one.test/@carol", "acct:carol@one.test", "mailto:carol@one.test", "\\@carol", "\\\\@carol@one.test", "&#64;carol", "&commat;carol", "@\u200bcarol", "@\u00adcarol", "\u202e@carol", "a\u00a0@carol", "a\r@carol", "@", "@@carol", "https://a.test/`@carol`",
+}
+
+// TestNoNames: each @ has a backslash of its own in front of it, so markdown shows it as a
+// sign. An @ in a link is written as %40.
+func TestNoNames(t *testing.T) {
+	bare := func(s string) bool {
+		slashes := 0
+		for _, r := range s {
+			if r == '@' && slashes%2 == 0 {
+				return true
+			}
+			if slashes++; r != '\\' {
+				slashes = 0
+			}
+		}
+		return false
+	}
+	if !bare(`\\@carol`) || !bare("@carol") || bare(`\@carol`) {
+		t.Fatal("this test finds nothing")
+	}
+	for _, name := range names {
+		if got := Markdown(name); bare(got) || strings.Contains(got, "&#64") {
+			t.Errorf("%q gives %q", name, got)
+		}
+		// for plain text, no letter comes after an @.
+		got := Guarded(name)
+		if bare(got) || strings.Count(got, "@") != strings.Count(got, "@"+blank) {
+			t.Errorf("%q gives %q", name, got)
 		}
 	}
 }

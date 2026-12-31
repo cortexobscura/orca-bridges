@@ -27,6 +27,12 @@ func Markdown(text string) string {
 	return strings.Join(lines, "\\\n")
 }
 
+// Guarded is Markdown for a server that does not say if it reads markdown: it holds also
+// when the server takes the text as plain text. The reader can then see the backslashes.
+func Guarded(text string) string {
+	return strings.ReplaceAll(Markdown(text), "@", "@"+blank)
+}
+
 func markdownLine(line string) string {
 	if strings.TrimSpace(line) == "" {
 		return blank
