@@ -1,0 +1,49 @@
+# two gotosocial servers that federate with each other, and the probe. the network is
+# internal: it has no way out, so nothing here can reach the internet, and no port is open
+# on the computer. LAB is a temporary folder of live.sh with the certificate, the
+# password, the config and the program.
+x-gotosocial: &gotosocial
+  image: superseriousbusiness/gotosocial:0.22.6@sha256:6bf55df3624400b791f33a18eceb4aa6405cefc1f2fdadd1b0092653fdc55aea
+  entrypoint: [sh, /start.sh]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  mem_limit: 1g
+  volumes:
+    - ${LAB:?set by live.sh}:/lab:ro
+    - ./gotosocial.sh:/start.sh:ro
+x-environment: &environment
+  ACCOUNTS: bot owner mallory carol dave erin
+  GTS_PORT: "443"
+  GTS_DB_TYPE: sqlite
+  GTS_DB_ADDRESS: /gotosocial/storage/lab.db
+  GTS_LETSENCRYPT_ENABLED: "false"
+  GTS_TLS_CERTIFICATE_CHAIN: /lab/cert.pem
+  GTS_TLS_CERTIFICATE_KEY: /lab/key.pem
+  SSL_CERT_FILE: /lab/cert.pem
+  # the other server has a private address. only the two servers are let in.
+  GTS_HTTP_CLIENT_ALLOW_IPS: 172.31.77.11/32,172.31.77.12/32
+  GTS_TRUSTED_PROXIES: 172.31.77.9/32
+  # the limit stays on for the clients, but one server sends all posts from one address.
+  GTS_ADVANCED_RATE_LIMIT_EXCEPTIONS: 172.31.77.11/32,172.31.77.12/32
+  GTS_LOG_LEVEL: warn
+services:
+  one:
+    <<: *gotosocial
+    environment: {<<: *environment, GTS_HOST: one.test}
+    networks: {lab: {ipv4_address: 172.31.77.11, aliases: [one.test]}}
+  two:
+    <<: *gotosocial
+    environment: {<<: *environment, GTS_HOST: two.test}
+    networks: {lab: {ipv4_address: 172.31.77.12, aliases: [two.test]}}
+  probe:
+    image: alpine:3.23
+    profiles: [probe]
+    command: [/lab/fedi-probe, live, -config, /lab/config.json]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes: ["${LAB}:/lab:ro"]
+    networks: {lab: {ipv4_address: 172.31.77.9}}
+networks:
+  lab:
+    internal: true
+    ipam: {config: [{subnet: 172.31.77.0/24}]}

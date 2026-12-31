@@ -9,6 +9,7 @@ check:
 	$(MAKE) -C peer check
 	$(MAKE) -C sshchat check
 	$(MAKE) -C irc check
+	$(MAKE) -C fediverse check
 
 # copies the page to dist/site.
 site:

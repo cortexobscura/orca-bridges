@@ -1,0 +1,203 @@
+package masto
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+// A fake has numbered notifications. It gives the newest ones for min_id, as some
+// servers do.
+type fake struct{ ids []string }
+
+func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	low, page := max(q.Get("since_id"), q.Get("min_id")), []Notification{}
+	limit := 0
+	_, _ = fmt.Sscan(q.Get("limit"), &limit)
+	for i := len(f.ids) - 1; i >= 0 && len(page) < limit; i-- {
+		if id := f.ids[i]; id > low && (q.Get("max_id") == "" || id < q.Get("max_id")) {
+			page = append(page, Notification{ID: id})
+		}
+	}
+	_ = json.NewEncoder(w).Encode(page)
+}
+
+func client(t *testing.T, h http.Handler) *Client {
+	s := httptest.NewServer(h)
+	t.Cleanup(s.Close)
+	return New(s.URL, "very-secret", s.Client())
+}
+
+func ids(n []Notification) string {
+	var all []string
+	for _, one := range n {
+		all = append(all, one.ID)
+	}
+	return strings.Join(all, " ")
+}
+
+func TestAfter(t *testing.T) {
+	c := client(t, &fake{ids: []string{"a", "b", "c", "d", "e", "f", "g"}})
+	for mark, want := range map[string]string{"": "a b c d e f g", "b": "c d e f g", "g": ""} {
+		for page := 1; page < 9; page++ {
+			got, err := c.After(t.Context(), mark, page)
+			if err != nil || ids(got) != want {
+				t.Errorf("after %q with pages of %d: %q, %v", mark, page, ids(got), err)
+			}
+		}
+	}
+	// a server that ignores max_id must not hold the program for ever.
+	c = client(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`[{"id":"a"}]`)) }))
+	if _, err := c.After(t.Context(), "", 1); err == nil {
+		t.Error("the same page again is no error")
+	}
+}
+
+// TestAfterAPageWithNothing: the server leaves out hidden ones after it made the page.
+func TestAfterAPageWithNothing(t *testing.T) {
+	c := client(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("max_id") {
+		case "":
+			w.Header().Set("Link", `<https://a.test/api/v1/notifications?limit=2&max_id=c>; rel="next", <https://a.test/api/v1/notifications?min_id=d>; rel="prev"`)
+			_, _ = w.Write([]byte("[]"))
+		case "c":
+			_, _ = w.Write([]byte(`[{"id":"b"},{"id":"a"}]`))
+		default:
+			_, _ = w.Write([]byte("[]"))
+		}
+	}))
+	if got, err := c.After(t.Context(), "", 2); err != nil || ids(got) != "a b" {
+		t.Error(ids(got), err)
+	}
+	if got, err := c.Newest(t.Context(), 2); err != nil || got != "b" {
+		t.Error(got, err)
+	}
+}
+
+func TestInboxGetsOneThatAppearsLate(t *testing.T) {
+	f := &fake{ids: []string{"a", "c"}}
+	c, now := client(t, f), time.Now()
+	box := &Inbox{}
+	next := func() string {
+		got, err := box.New(t.Context(), c, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range got {
+			box.Finish(n.ID, now)
+		}
+		// the program ends, and reads its place from the disk.
+		b, err := json.Marshal(box)
+		if err != nil {
+			t.Fatal(err)
+		}
+		box = &Inbox{}
+		if err = json.Unmarshal(b, box); err != nil {
+			t.Fatal(err)
+		}
+		return ids(got)
+	}
+	if got := next(); got != "a c" {
+		t.Error(got)
+	}
+	f.ids = []string{"a", "b", "c", "d"}
+	if got := next(); got != "b d" {
+		t.Error(got)
+	}
+	now = now.Add(2 * overlap)
+	f.ids = append(f.ids, "e")
+	if got := next(); got != "e" || box.Mark != "d" || len(box.Done) != 1 {
+		t.Errorf("%q, the place is %+v", got, box)
+	}
+	if got := next(); got != "" {
+		t.Error(got)
+	}
+}
+
+func TestOrderAndCheck(t *testing.T) {
+	order := func(kind, visibility, by, author string) bool {
+		return Order(Notification{Type: kind, Account: Account{ID: by}, Status: &Status{Visibility: visibility, Account: Account{ID: author}}}, "1")
+	}
+	if !order("mention", Direct, "1", "1") {
+		t.Error("the order of the owner is refused")
+	}
+	if order("mention", "public", "1", "1") || order("mention", "", "1", "1") || order("mention", Direct, "2", "2") ||
+		order("mention", Direct, "", "") || order("favourite", Direct, "1", "1") || order("mention", Direct, "1", "2") || Order(Notification{Type: "mention", Account: Account{ID: "1"}}, "1") {
+		t.Error("something else is an order")
+	}
+	to := func(visibility string, ids ...string) error {
+		s := Status{Visibility: visibility}
+		for _, id := range ids {
+			s.Mentions = append(s.Mentions, Account{ID: id})
+		}
+		return Check(s, "9", "1")
+	}
+	if err := to(Direct, "1"); err != nil {
+		t.Error(err)
+	}
+	if err := to(Direct, "9", "1"); err != nil {
+		t.Error(err)
+	}
+	if to("unlisted", "1") == nil || to(Direct) == nil || to(Direct, "9") == nil || to(Direct, "1", "2") == nil || Check(Status{Visibility: Direct, Mentions: []Account{{}}}, "9", "") == nil {
+		t.Error("the check takes a wrong post")
+	}
+}
+
+func TestAddress(t *testing.T) {
+	for _, one := range [][3]string{{"owner", "One.test", "owner@one.test"}, {"Owner@two.test", "one.test", "owner@two.test"}, {"", "one.test", ""}} {
+		if got := Address(Account{Acct: one[0], Username: "x", DisplayName: "owner@one.test"}, one[1]); got != one[2] {
+			t.Errorf("%q is %q", one[0], got)
+		}
+	}
+}
+
+func TestLookupTakesOnlyTheSameAddress(t *testing.T) {
+	c := client(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"id":"1","acct":"owner2@two.test"},{"id":"2","acct":"owner"},{"id":"3","acct":"Owner@two.test"}]`))
+	}))
+	if a, err := c.Lookup(t.Context(), "owner@two.test", "one.test"); err != nil || a.ID != "3" {
+		t.Error(a, err)
+	}
+	if a, err := c.Lookup(t.Context(), "owner@three.test", "one.test"); err == nil {
+		t.Error(a)
+	}
+}
+
+func TestInstance(t *testing.T) {
+	for answer, want := range map[string]string{
+		`{"domain":"a.test","configuration":{"statuses":{"max_characters":500}}}`:                                "a.test",
+		`{"domain":"host.a.test","account_domain":"a.test","configuration":{"statuses":{"max_characters":500}}}`: "a.test",
+		`{"domain":"a.test"}`: "",
+	} {
+		c := client(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(answer)) }))
+		i, err := c.Instance(t.Context())
+		if (err == nil) != (want != "") || err == nil && i.Domain != want {
+			t.Error(answer, i, err)
+		}
+	}
+}
+
+func TestErrorsHaveNoToken(t *testing.T) {
+	c := client(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer very-secret" {
+			t.Error("no token")
+		}
+		w.WriteHeader(401)
+		_, _ = w.Write([]byte(`{"error":"no"}`))
+	}))
+	_, err := c.Self(t.Context())
+	if Code(err) != 401 || strings.Contains(fmt.Sprintf("%v %+v", err, err), "secret") {
+		t.Error(err)
+	}
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err = c.Self(ended); Code(err) != 0 || err == nil || strings.Contains(err.Error(), "secret") {
+		t.Error(err)
+	}
+}
