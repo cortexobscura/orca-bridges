@@ -26,4 +26,4 @@ the results that can differ between servers are in `lab/config.json`, under `exp
 
 ## dependencies
 
-`golang.org/x/net/html`, of the go project, under BSD-3-Clause. gotosocial is not a part of this repository: docker downloads it for `make live`.
+`golang.org/x/net/html`, of the go project, under BSD-3-Clause. only `internal/text` and `internal/lab` import it, and a test checks the imports of each go file of the repository. gotosocial is not a part of this repository: docker downloads it for `make live`.
