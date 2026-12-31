@@ -1,6 +1,6 @@
 # Fediverse facts for a bot that answers direct posts
 
-Date: 2026-12-31. This is step 1 of a bridge between the fediverse and an Orca bot: find out what a real server does, before a bridge is built on it. There is no bridge yet.
+Date: 2026-12-31. This is step 1 of a bridge between the fediverse and an Orca bot: find out what a real server does, before a bridge is built on it. The bridge came after it, see the [README](../README.md).
 
 The bot is a normal account, and the program uses the Mastodon client API. An owner writes a direct post to the bot, from the same server or from another one, and gets a direct post back.
 
@@ -59,11 +59,11 @@ Posts of the owner that are public, unlisted, for followers and direct all make 
 | `POST /notifications/:id/dismiss` is error 404. | Checked |
 | `X-RateLimit-Limit` is 300, for 5 minutes and one address. One request more is error 429, with no `Retry-After`. | Checked. That it is for 5 minutes is from the source |
 
-**A sure way for one time each.** Keep a place. Read from the newest notification down with `since_id` and `max_id`, then handle them from the oldest one on. `After` of the probe does this.
+**A sure way for one time each.** Keep a place. Read from the newest notification down with `since_id` and `max_id`, then handle them from the oldest one on. `After` of `internal/masto` does this.
 
 **An empty page is not always the last one.** GoToSocial leaves out hidden notifications, such as the ones of deleted posts, after it made the page. The page is then short or empty, but its `Link` header still names the next one (source, and a run of the probe failed on it). So a reader must follow `rel="next"`, also from an empty page. Otherwise a stranger who writes and deletes many posts can hide the one of the owner. In the proof, a stranger writes and deletes 6 posts after the one of the owner, and the program reads pages of 3: the post of the owner is found. Checked. A server that gives an empty page and no link gives a program no sign of this, so test a new server for it.
 
-**The ids are not in a strict order.** GoToSocial makes the part after the millisecond by chance, and writes a notification some time after it has its id (source). So one can appear below another one that was already read. `Inbox` of the probe keeps its place one minute behind, and remembers what is done after it. I never saw this happen in the lab. A test with a small server that does it is part of `make test`.
+**The ids are not in a strict order.** GoToSocial makes the part after the millisecond by chance, and writes a notification some time after it has its id (source). So one can appear below another one that was already read. `Inbox` of `internal/masto` keeps its place one minute behind, and remembers what is done after it. The place goes over no notification that is not done. I never saw this happen in the lab. A test with a small server that does it is part of `make test`.
 
 **Polling each 5 seconds** is 60 requests in 5 minutes of the 300. The limit is for the address, so other programs behind the same address use it too.
 
@@ -131,6 +131,7 @@ Checked. So the bridge must always send `direct`, and check the response.
 | What | Result |
 |---|---|
 | `configuration.statuses.max_characters` of `/api/v2/instance` is 5000. | Checked |
+| `configuration.statuses.supported_mime_types` there has `text/plain` and `text/markdown`. | Checked, by the bridge at its start |
 | Each unicode character counts as 1. A mention and a link count in full, and so do the backslashes. | Checked with ASCII, `é`, an emoji and a link, for the limit and one more |
 | One more is error 400, and nothing is posted. | Checked |
 | A text of about 10500 characters is 3 parts. All its lines, empty lines, spaces at the start of a line, html and markdown signs come back from what the owner got. | Checked, on both servers |
