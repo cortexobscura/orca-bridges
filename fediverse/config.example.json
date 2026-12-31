@@ -1,0 +1,10 @@
+{
+  "server": "https://social.example.org",
+  "account": "kali@example.org",
+  "token_file": "/Users/you/.config/kali-fedi/token",
+  "owner_accounts": ["you@example.org"],
+  "bot_id": "00000000-0000-0000-0000-000000000000",
+  "chat_id": "new",
+  "mailbox_workspace": "/Users/you/a-folder-that-orca-has",
+  "state_file": "/Users/you/.config/kali-fedi/state.json"
+}
