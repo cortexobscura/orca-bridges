@@ -256,17 +256,24 @@ func (c *Client) down(ctx context.Context, id string, page int, take func([]Noti
 	if id != "" {
 		query.Set("since_id", id)
 	}
+	asked := map[string]bool{}
 	for {
 		found, next, err := c.Page(ctx, query)
 		if err != nil {
 			return err
 		}
-		if !take(found) || next == "" {
+		// a server that does not know since_id gives all from the first day on.
+		end := id != "" && next != "" && !Newer(next, id)
+		if id != "" {
+			found = slices.DeleteFunc(found, func(n Notification) bool { return !Newer(n.ID, id) })
+		}
+		if !take(found) || next == "" || end {
 			return nil
 		}
-		if last := query.Get("max_id"); last != "" && next >= last {
+		if asked[next] {
 			return errors.New("the server gives the same page again")
 		}
+		asked[next] = true
 		query.Set("max_id", next)
 	}
 }

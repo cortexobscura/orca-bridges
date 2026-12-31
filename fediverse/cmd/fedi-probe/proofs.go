@@ -287,6 +287,7 @@ func missed(ctx context.Context, h *home) error {
 	var got []string
 	for round := range 3 {
 		// each round is a new start with the saved place. the first one stops in the middle.
+		began := time.Now()
 		list, err := inbox.New(ctx, bot.Client, 4)
 		if err != nil {
 			return err
@@ -300,6 +301,7 @@ func missed(ctx context.Context, h *home) error {
 			}
 			inbox.Finish(n.ID, time.Now())
 		}
+		inbox.Settle(list, began)
 	}
 	if err = same(got, words); err != nil {
 		return err
@@ -358,6 +360,7 @@ func busy(ctx context.Context, h *home) error {
 	var got []string
 	late, newest := 0, mark
 	for range 60 {
+		began := time.Now()
 		list, err := inbox.New(ctx, bot.Client, 5)
 		if err != nil {
 			return err
@@ -372,6 +375,7 @@ func busy(ctx context.Context, h *home) error {
 			}
 			inbox.Finish(n.ID, time.Now())
 		}
+		inbox.Settle(list, began)
 		if len(got) >= number {
 			break
 		}

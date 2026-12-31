@@ -80,18 +80,22 @@ func TestAfterAPageWithNothing(t *testing.T) {
 	}
 }
 
-func TestInboxGetsOneThatAppearsLate(t *testing.T) {
+func TestInbox(t *testing.T) {
 	f := &fake{ids: []string{"a", "c"}}
 	c, now := client(t, f), time.Now()
-	box := &Inbox{}
+	box, fails := &Inbox{}, ""
 	next := func() string {
+		began := now
 		got, err := box.New(t.Context(), c, 2)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, n := range got {
-			box.Finish(n.ID, now)
+			if n.ID != fails {
+				box.Finish(n.ID, now)
+			}
 		}
+		box.Settle(got, began)
 		// the program ends, and reads its place from the disk.
 		b, err := json.Marshal(box)
 		if err != nil {
@@ -103,20 +107,68 @@ func TestInboxGetsOneThatAppearsLate(t *testing.T) {
 		}
 		return ids(got)
 	}
-	if got := next(); got != "a c" {
-		t.Error(got)
+	want := func(list, mark string, done int) {
+		t.Helper()
+		if got := next(); got != list || box.Mark != mark || len(box.Done) != done {
+			t.Errorf("%q and not %q, the place is %+v", got, list, box)
+		}
 	}
-	f.ids = []string{"a", "b", "c", "d"}
-	if got := next(); got != "b d" {
-		t.Error(got)
-	}
+	want("a c", "", 2)
+	// b appears late, and cannot be handled for some minutes. later ones can.
+	f.ids, fails = []string{"a", "b", "c", "d"}, "b"
+	want("b d", "", 3)
 	now = now.Add(2 * overlap)
 	f.ids = append(f.ids, "e")
-	if got := next(); got != "e" || box.Mark != "d" || len(box.Done) != 1 {
-		t.Errorf("%q, the place is %+v", got, box)
+	want("b e", "a", 3)
+	now = now.Add(2 * overlap)
+	want("b", "a", 3)
+	fails = ""
+	want("b", "e", 0)
+	want("", "e", 0)
+}
+
+// TestInboxAfterALongRead: the computer sleeps during a read. What appeared below a done one
+// in that time was not in the read, so the mark must not go over it.
+func TestInboxAfterALongRead(t *testing.T) {
+	began := time.Now()
+	box := &Inbox{Mark: "a", Done: map[string]Seen{"c": {At: began.Add(-time.Second)}}}
+	if box.Settle(nil, began) || box.Mark != "a" {
+		t.Errorf("%+v", box)
 	}
-	if got := next(); got != "" {
-		t.Error(got)
+	if !box.Settle(nil, began.Add(time.Hour)) || box.Mark != "c" {
+		t.Errorf("%+v", box)
+	}
+}
+
+func TestNewer(t *testing.T) {
+	order := []string{"", "7", "12", "099", "100", "1000", "9999999999999999999", "10000000000000000000"}
+	letters := []string{"", "01H8ZZZZZZZZZZZZZZZZZZZZZZ", "01J0000000000000000000000A", "01J0000000000000000000000B"}
+	for _, all := range [][]string{order, letters} {
+		for i, a := range all {
+			for j, b := range all {
+				if Newer(a, b) != (i > j) {
+					t.Errorf("%q after %q: %v", a, b, i <= j)
+				}
+			}
+		}
+	}
+}
+
+// TestNumbers: a server that has numbers for its ids, and does not know since_id.
+func TestNumbers(t *testing.T) {
+	c := client(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		top, page := 1002, []Notification{}
+		if q := r.URL.Query().Get("max_id"); q != "" {
+			_, _ = fmt.Sscan(q, &top)
+			top--
+		}
+		for i := top; i > max(0, top-3); i-- {
+			page = append(page, Notification{ID: fmt.Sprint(i)})
+		}
+		_ = json.NewEncoder(w).Encode(page)
+	}))
+	if got, err := c.After(t.Context(), "998", 3); err != nil || ids(got) != "999 1000 1001 1002" {
+		t.Error(ids(got), err)
 	}
 }
 
