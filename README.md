@@ -9,6 +9,7 @@ bridges between chat networks and an [orca](https://github.com/stablyai/orca) bo
 | [matrix/](matrix/README.md) | matrix: one person, in an encrypted room | in its test week: it runs as a service, in real use since 2026-12-28. not stable yet |
 | [sshchat/](sshchat/README.md) | ssh-chat: one room of an ssh-chat-v2 server, for its owners | in real use since 2026-12-29: it runs as a service, against a server on the same computer. not stable yet |
 | [irc/](irc/README.md) | irc: direct messages and channels on an ergo server, for its owners | in real use since 2026-12-30, as a service since 2026-12-31. not stable yet |
+| [fediverse/](fediverse/README.md) | the fediverse: direct posts, over the mastodon api | planned. only a probe is there, no bridge yet |
 | | xmpp | planned |
 
 there is no imessage bridge here, because orca is getting its own imessage support.
@@ -17,7 +18,7 @@ there is no imessage bridge here, because orca is getting its own imessage suppo
 
 each bridge is a program of its own, with its own setup guide, configuration and service. a bridge does not need the other one.
 
-the repository is one go module. only the matrix part, the ssh client of the ssh-chat part and the irc part have dependencies, everything else uses the standard library alone. [core/](core) has the code that the bridges share: the orca client, the work with launchd and systemd, the log file of a service, the state file and its lock, the filter for secrets, the strict reader of json files, the reader of a file with a secret, the client for the core of delta chat with its pin and its contract, the look at the mailbox terminal and the chat of the bot, the record of the questions that were sent, and the forms of the texts to and from the bot.
+the repository is one go module. only the matrix part, the ssh client of the ssh-chat part, the irc part and the fediverse part have dependencies, everything else uses the standard library alone. [core/](core) has the code that the bridges share: the orca client, the work with launchd and systemd, the log file of a service, the state file and its lock, the filter for secrets, the strict reader of json files, the reader of a file with a secret, the client for the core of delta chat with its pin and its contract, the look at the mailbox terminal and the chat of the bot, the record of the questions that were sent, and the forms of the texts to and from the bot.
 
 **next:** the matrix bridge. it is in its test week: a week of real use, and the list in [matrix/docs/interop.md](matrix/docs/interop.md). the gates, the delivery, the pairing and the instructions stay in each bridge, because they depend on its network and its users.
 
@@ -44,4 +45,4 @@ the web page is in `site/`. `make site` copies it to `dist/site`, and `make site
 
 ## license
 
-this is free and unencumbered software, released into the public domain under the [unlicense](LICENSE). the libraries of the matrix part, of the ssh-chat part and of the irc part have licenses of their own, see [matrix/README.md](matrix/README.md#dependencies), [sshchat/README.md](sshchat/README.md#development) and [irc/README.md](irc/README.md#dependencies).
+this is free and unencumbered software, released into the public domain under the [unlicense](LICENSE). the libraries of the matrix part, of the ssh-chat part, of the irc part and of the fediverse part have licenses of their own, see [matrix/README.md](matrix/README.md#dependencies), [sshchat/README.md](sshchat/README.md#development), [irc/README.md](irc/README.md#dependencies) and [fediverse/README.md](fediverse/README.md#dependencies).
