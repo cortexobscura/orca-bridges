@@ -609,6 +609,15 @@ li[data-step="delivered"] mark {
   border-color: var(--white);
 }
 
+.apart {
+  max-width: 640px;
+  margin-top: 72px;
+}
+
+.apart p {
+  margin-top: 12px;
+}
+
 /* how it works, next to the eye */
 #how {
   display: grid;
