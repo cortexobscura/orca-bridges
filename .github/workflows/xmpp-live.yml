@@ -1,0 +1,42 @@
+# runs the proofs of xmpp/ and the built bridge against real servers, one job for each, all at
+# the same time. each server is in a container network with no way out. there is no secret,
+# and the accounts are thrown away.
+name: xmpp-live
+
+on:
+  pull_request:
+    paths:
+      - 'xmpp/**'
+      - 'core/**'
+      - go.mod
+      - go.sum
+      - .github/workflows/xmpp-live.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xmpp-live-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    name: xmpp live ${{ matrix.server }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [ejabberd-26.04, ejabberd-26.12, prosody-13.0, prosody-0.12]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: make live
+        working-directory: xmpp
+        env:
+          SERVER: ${{ matrix.server }}
