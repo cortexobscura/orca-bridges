@@ -213,7 +213,7 @@ func (b *Bridge) launch(ctx context.Context) error {
 		if err := b.post(ctx, now); err != nil {
 			return err
 		}
-		b.show(now)
+		b.show(ctx, now)
 		b.clock(ctx)
 	}
 	return b.work(ctx)

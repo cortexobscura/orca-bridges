@@ -50,6 +50,18 @@ func TestAnEmptyArchive(t *testing.T) {
 	})
 }
 
+// Prosody never sends what came after the look and before the bot is online.
+func TestRightBeforeOnline(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		w.server.early = "x"
+		w.ready()
+		time.Sleep(lookWait / 2)
+		if w.orca.texts() != "x" {
+			t.Errorf("the bot has %q", w.orca.texts())
+		}
+	})
+}
+
 // Somebody turns the archive off while the bridge is away. The bridge dies right after it
 // turned it on, and the owners hear of it all the same, one time.
 func TestArchiveGoesOff(t *testing.T) {

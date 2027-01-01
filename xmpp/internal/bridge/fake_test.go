@@ -98,6 +98,7 @@ type fakeServer struct {
 	stuck  bool   // the archive takes an order to turn it on, and does nothing
 	quiet  bool   // no live messages come
 	stored string // what comes each time when the bot goes online
+	early  string // alice writes it right before the bot is online, and it never comes live
 	// noAfter makes the archive refuse each look that starts later than this, with noWhy.
 	noAfter time.Time
 	noWhy   string
@@ -217,6 +218,10 @@ func (f *fakeServer) handle(c *serverConn, n *el) {
 	switch n.XMLName.Local {
 	case "presence":
 		if n.attr("type") == "" {
+			if f.early != "" {
+				f.keep(f.now(), alice+"/phone", kali, chat.ID(), "<body>"+f.early+"</body>")
+				f.early = ""
+			}
 			c.online = true
 			if f.stored != "" {
 				c.send(f.stored)

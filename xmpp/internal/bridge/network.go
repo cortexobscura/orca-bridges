@@ -208,7 +208,10 @@ func (b *Bridge) clock(ctx context.Context) {
 // show goes online after the first look and the answers that wait. The server keeps what came
 // for the bot while it was away, and sends it at this moment. When a stranger wrote
 // something that ends the session, each login does its work before that.
-func (b *Bridge) show(now time.Time) {
+//
+// Prosody never sends what came between the last look and this moment. So one more look
+// follows, when the server surely knows that the bot is online.
+func (b *Bridge) show(ctx context.Context, now time.Time) {
 	worked := b.in.done.After(b.net.at) && !b.in.more && len(b.store.Outbox) == 0
 	if b.net.shown || !worked && now.Sub(b.net.at) < showWait {
 		return
@@ -216,10 +219,19 @@ func (b *Bridge) show(now time.Time) {
 	b.net.shown = true
 	s := b.net.s
 	b.start(func() func() error {
-		err := s.Online(0) // a failed write ends the session
+		ctx, cancel := context.WithTimeout(ctx, pingTime)
+		defer cancel()
+		err := s.Online(0)
+		if err == nil {
+			b.log.Info("online")
+			err = s.Ping(ctx)
+		}
 		return func() error {
-			if err == nil {
-				b.log.Info("online")
+			if err != nil {
+				return b.down(s, err)
+			}
+			if s == b.net.s {
+				b.in.next = time.Time{}
 			}
 			return nil
 		}
