@@ -136,10 +136,13 @@ this uses launchd, so it works only on macos.
 
 the log is `~/Library/Logs/kali-irc/kali-irc.log`. it has no text of messages, no password and no name of a stranger. it has the names of the channels of your list.
 
+**an older version:** it cannot read a state file with `noted`. the bridge writes this field when the owner got a text from the chat of the bot and a reply can still come, for a day at most. the older version then stops with an error and changes nothing. to go back at such a time, stop the bridge and remove `noted` from each entry in `late` of the file `state_file`. nothing is lost: the reply still comes.
+
 ## what the owner sees
 
 - the answer, as plain text. a long one comes in more than one message, and is cut after 64 KiB. the server slows long answers down: 12,000 characters need about 12 seconds, or 50 when the lines are very short.
 - `No answer yet`: the bot needs longer than 10 minutes. the answer still comes within a day.
+- a text, and later the answer: the bot can end its turn with a text that is only in its chat, such as "i started", and work on. the owner gets this text at once, and the first reply that comes within a day after it. when the reply is the same text again, it is not sent. the next question does not wait for it.
 - `The bot is offline right now`: orca is closed. your messages wait, and the bot gets them when it is back.
 - `I do not know if the bot got your question`: something ended in the middle of the send. it is not sent again, because the bot can have it. ask again when no answer comes.
 - `The server lost a part of its history`: the server started again and has no history of before, or a message is gone that was there. it is said one time. an order from before that can still be found and run later, so check what was done before you send it again.
