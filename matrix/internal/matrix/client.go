@@ -254,9 +254,24 @@ func (c *Client) openStore(ctx context.Context, path string) error {
 	return c.store.loaded(ctx, err)
 }
 
-// Close ends the use of the folder.
+// closeTime is how long Close waits for the store. Only a fault can take that long, and
+// it must not keep the process from its end.
+const closeTime = 10 * time.Second
+
+// Close ends the use of the folder. After a stop in the middle of a transaction,
+// database/sql takes it back in a goroutine of its own, and its Close does not wait for
+// that. The last connection moves the -wal into the database and removes it, and this
+// must come before the end of the lock.
 func (c *Client) Close() {
 	if c.db != nil {
+		if c.db.RawDB.Stats().InUse > 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), closeTime)
+			// there is one connection at most, so this is the same one.
+			if conn, err := c.db.RawDB.Conn(ctx); err == nil {
+				_ = conn.Close()
+			}
+			cancel()
+		}
 		_ = c.db.Close()
 	}
 	if c.lock != nil {

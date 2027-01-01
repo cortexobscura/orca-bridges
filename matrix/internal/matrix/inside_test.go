@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"encoding/binary"
 	"errors"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -530,5 +531,28 @@ func TestCopyStoreOnASlowComputer(t *testing.T) {
 	}
 	if got, err := copyStore(t.Context(), path, 0); err != nil || string(got[cryptoFile]) != "a store" {
 		t.Errorf("%q, %v", got[cryptoFile], err)
+	}
+}
+
+// TestCloseWaits closes while the connection is still in use, as it is for a moment
+// after a stop in the middle of a transaction. Nothing may write after the lock.
+func TestCloseWaits(t *testing.T) {
+	c := openTest(t, "http://127.0.0.1:1")
+	wal := filepath.Join(c.dir, cryptoFile+"-wal")
+	if _, err := os.Stat(wal); err != nil {
+		t.Fatal("the store has no -wal, so this shows nothing:", err)
+	}
+	used, err := c.db.RawDB.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	time.AfterFunc(200*time.Millisecond, func() { ended <- used.Close() })
+	c.Close()
+	if _, err = os.Stat(wal); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("the lock has ended before the use of the store:", err)
+	}
+	if err = <-ended; err != nil {
+		t.Error(err)
 	}
 }
