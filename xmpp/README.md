@@ -6,10 +6,10 @@ an owner writes to the bot in a chat app, and the bot answers in the same chat. 
 
 status: **built, not in real use.**
 
-- **seen to work in a lab:** the built program with a fake orca bot, against a real ejabberd 26.04 and 26.12 in a closed network. see [development](#development) for what that run does.
+- **seen to work in a lab:** the built program with a fake orca bot, against a real ejabberd 26.04 and 26.12 and a real prosody 13.0 and 0.12, each in a closed network. see [development](#development) for what that run does.
 - **not tested:** a real server on the internet, the app itself, the real orca bot, long use, and all of [this list](#not-tested).
 
-**tested with ejabberd, made for monal. other servers and clients are not tested.** what the server really does is in [docs/facts.md](docs/facts.md), and the probe that found it out is in this folder too.
+**tested with ejabberd and prosody, made for monal. other servers and clients are not tested.** what the server really does is in [docs/facts.md](docs/facts.md), and the probe that found it out is in this folder too.
 
 ## what to know before you start it
 
@@ -29,8 +29,9 @@ you need go 1.27.5, a running orca on this computer with a bot and with a folder
 ### the server
 
 - a certificate that this computer trusts, for the domain of the bot. there is no option to go without tls or without this check.
-- an archive that keeps all messages of the bot, `mod_mam`. in ejabberd: `mod_mam: {assume_mam_usage: true, default: always}`. use a sql database for it: with mnesia, a crash of the server can lose the newest message. without such an archive the bridge does not start.
-- `mod_privacy`, when you can. the bridge then tells the server to drop all that comes from others than the owners. without it the bridge works, and `status` has a warning: strangers then reach the bridge, which drops what they write, but they can make it busy or end its connection. no message is lost then, but an answer can need some minutes.
+- an archive that keeps all messages of the bot, `mod_mam`. in ejabberd: `mod_mam: {assume_mam_usage: true, default: always}`. use a sql database for it: with mnesia, a crash of the server can lose the newest message.
+- when this archive is off, as prosody can have it for a new account, **the bridge turns it on for the account of the bot, and for no other one.** the server then keeps all messages of the bot, in plain text, for as long as its admin says. the bridge looks at each login if the archive is on. when the server has none, refuses this, or leaves somebody out of it, the bridge does not start. it never changes a list of people who are left out.
+- `mod_privacy` of ejabberd, when you can. prosody has no such thing. the bridge then tells the server to drop all that comes from others than the owners. without it the bridge works, and `status` has a warning: strangers then reach the bridge, which drops what they write, but they can make it busy or end its connection. no message is lost then, but an answer can need some minutes. only with the flat files of prosody can a flood push messages out, see [below](#what-it-cannot-do).
 - no open registration, see [above](#what-to-know-before-you-start-it).
 
 ### the account of the bot
@@ -114,7 +115,7 @@ this uses launchd, so it works only on macos.
 
 the log is `~/Library/Logs/kali-xmpp/kali-xmpp.log`. it has no text of messages, no password and no address of a stranger. it can have the addresses of your own list.
 
-**an older version:** it cannot read a state file with `noted`. the bridge writes this field when the owner got a text from the chat of the bot and a reply can still come, for a day at most. the older version then stops with an error and changes nothing. to go back at such a time, stop the bridge and remove `noted` from each entry in `late` of the file `state_file`. nothing is lost: the reply still comes.
+**an older version:** it cannot read a state file with `seen` or `archive_off`, which are new. to go back, stop the bridge and remove both from the file `state_file`. one before `noted` cannot read that field either. the bridge writes this field when the owner got a text from the chat of the bot and a reply can still come, for a day at most. the older version then stops with an error and changes nothing. to go back at such a time, stop the bridge and remove `noted` from each entry in `late` of the file `state_file`. nothing is lost: the reply still comes.
 
 ## what the owner sees
 
@@ -123,7 +124,8 @@ the log is `~/Library/Logs/kali-xmpp/kali-xmpp.log`. it has no text of messages,
 - a text, and later the answer: the bot can end its turn with a text that is only in its chat, such as "i started", and work on. the owner gets this text at once, and the first reply that comes within a day after it. when the reply is the same text again, it is not sent. the next question does not wait for it.
 - `The bot is offline right now`: orca is closed. your messages wait, and the bot gets them when it is back.
 - `I do not know if the bot got your question`: something ended in the middle of the send. it is not sent again, because the bot can have it. ask again when no answer comes.
-- `I do not know if my last answer arrived in full`: the connection ended ten times in the middle of the same part, so the bridge gave it up. all of it is in the chat in orca.
+- `I may have missed messages that you sent before now`: the archive of the bot was off or empty, or it does not go back to the last look of the bridge. that is so at the first start with a new account, and after the bridge was off for longer than the server keeps messages. what you wrote in that time is no question and gets no answer. send it again when you still need it.
+- `I do not know if my last answer arrived in full`: the connection ended ten times in the middle of the same part, or the server no longer knows if it arrived, so the bridge gave it up. all of it is in the chat in orca.
 - `I cannot read your message, because it is encrypted`: with what to do in monal. it comes one time in 10 minutes, not for each message.
 - `I cannot read files`: the same for a picture or another file. the bot gets only text.
 - `The server did not take my last answer`: it is in the chat in orca.
@@ -137,7 +139,7 @@ each message is a question of its own. there is one at a time with the bot, and 
 - **what it takes.** only the plain text of a one to one chat. corrections, retractions, reactions, forwarded messages, copies from other devices, rooms, receipts and typing signs are dropped with no word.
 - **strangers.** the server drops them when it has privacy lists. the bridge changes only the list that it made itself, and leaves another one as it is. the bridge drops them too, in any case: a line in the log each 10 minutes at most, with a number and no address.
 - **no question is lost, and none is handled two times.** the orders come only from the archive of the server. a live message only says that it is time to look. the bridge looks at each login, at each live message and each minute. a message and its place go into the state file in one write.
-- **an answer is sent one time.** its id is in the state file before it goes out. when the connection ends before the server said that it has it, the bridge logs in again with the same resource, which ends the old connection, and looks into the archive. it sends again only when the message is really not there. an error of this look is no "not there".
+- **an answer is sent one time.** its id is in the state file before it goes out. when the connection ends before the server said that it has it, the bridge logs in again with the same resource, which ends the old connection, and looks into the archive. it sends again only when the message is really not there. an error of this look is no "not there", and neither is an archive that does not go back to the send.
 - **to whom it answers.** only the address of the owner who asked. the answer is text: xml in it does nothing. signs that turn the direction of the text around are taken out.
 - **the password** is read from its file and is used only for the login, over tls, with a method that does not send it. it is in no log, no error, no process argument and not in the state file.
 - **it does not hammer the server.** the wait between two logins grows to about a minute, with some chance in it.
@@ -153,7 +155,7 @@ two things need you, and a new try would only make them worse:
 
 the bridge then stops, and does not start again, also not at a login. `kali-xmpp status` says why. repair it, run `kali-xmpp resume`, and start the bridge. nothing that you wrote in the meantime is lost, when it is less than a day old.
 
-when the archive is missing or leaves somebody out, the bridge stops too, but needs no `resume`: repair the server and start it.
+when the archive is missing, cannot be turned on or leaves somebody out, the bridge stops too, but needs no `resume`: repair the server and start it.
 
 ## what it cannot do
 
@@ -162,13 +164,16 @@ when the archive is missing or leaves somebody out, the bridge stops too, but ne
 - when a crash comes in the middle of a send to orca, nobody knows if the bot has the question. the owner gets a word, and it is not sent again.
 - two messages with the same time in the archive, the same sender and the same id of the app count as one.
 - an owner who is taken out of the list can still see when the bot is online. remove the contact on the server.
-- a login adds one empty message to the chat of the bot with itself. the bridge reads the clock of the server from it.
+- a login, and each day after it, adds one empty message to the chat of the bot with itself. the bridge reads the clock of the server from it, and sees from it that the archive is whole.
+- what the server took out of its archive is gone. many servers delete old messages, such as after 30 days. prosody with flat files also keeps only the newest 10000 of an account, when its admin changed nothing. so a stranger who writes that many while the bridge is off can push yours out. you hear that messages may be gone, but not which.
+- a server can write only whole seconds, such as prosody 0.12. what you write in the same second as the first login of the bridge is no question then.
 - the bot cannot write by itself. it can only answer.
 
 ### not tested
 
 - the service with the real launchd. a job of ci does this on a pull request.
 - monal on a phone: the way to turn encryption off, how a long answer looks, and its push.
+- a public server. the settings of the lab are the usual ones, and an admin can have others.
 - other servers and clients, federation, and a real certificate authority.
 - a mac that really sleeps for hours. the tests have a clock that jumps, and a line that is silent.
 - a server whose clock jumps back, a loss of power, a full disk, and a connection that is open for days.
@@ -177,15 +182,15 @@ when the archive is missing or leaves somebody out, the bridge stops too, but ne
 
 `make check` runs what ci runs. the tests use a small server with the faults that a real one does not make, and a fake orca. it needs no container.
 
-`make live` needs docker with compose, and openssl. it takes about a minute, and is not in ci:
+`make live` needs docker with compose, and openssl. it takes about a minute. ci runs it on a pull request that changes this folder, with all four servers at the same time:
 
 ```
 make live
 ```
 
-it starts two ejabberd, each in a network of its own with no way out and no open port, with throwaway accounts and a certificate that it makes, and removes all at the end. the servers are ejabberd 26.04, and `EJABBERD=26.12 make live` takes the newer one. two things run there at the same time:
+it starts two servers of the same kind, each in a network of its own with no way out and no open port, with throwaway accounts and a certificate that it makes, and removes all at the end. the server is ejabberd 26.04. `SERVER=prosody-13.0 make live` takes another one, and `ejabberd-26.12` and `prosody-0.12` are there too. two things run there at the same time:
 
-- **the built bridge** with a fake orca: a first start, strangers with and without a privacy list, encrypted messages, an answer full of xml, a long answer, a kill with an open question and one in the middle of an answer, connections that end before and after the server took an answer, a restart of the server, a second bridge, and a wrong password. to run only this: `lab/live.sh bridge`
+- **the built bridge** with a fake orca: a first start, strangers with and without a privacy list, encrypted messages, an answer full of xml, a long answer, a kill with an open question and one in the middle of an answer, connections that end before and after the server took an answer, a restart of the server, a second bridge, and a wrong password. with prosody also an archive that is off, one that expired, and one that is full. to run only this: `lab/live.sh bridge`
 - **the probe,** `cmd/xmpp-probe`: a program that finds out what a real server does. the results are in [docs/facts.md](docs/facts.md). it does not start on a network with a way out, so it cannot reach a real server. to see one group only: `lab/live.sh -only tls`
 
 `make service` tests the service with the real launchd of this user. it is made for the runner of ci.
@@ -197,4 +202,4 @@ it starts two ejabberd, each in a network of its own with no way out and no open
 
 ## dependencies
 
-[mellium.im/xmpp](https://codeberg.org/mellium/xmpp) v0.24.0 and mellium.im/sasl v0.3.2, of the mellium project, under BSD-2-Clause. they bring mellium.im/xmlstream and mellium.im/reader with the same license, and modules of the go project under BSD-3-Clause. only `internal/chat` and the probe import them. a test checks the imports of each go file of the repository. ejabberd is not a part of this repository: docker downloads it for `make live`.
+[mellium.im/xmpp](https://codeberg.org/mellium/xmpp) v0.24.0 and mellium.im/sasl v0.3.2, of the mellium project, under BSD-2-Clause. they bring mellium.im/xmlstream and mellium.im/reader with the same license, and modules of the go project under BSD-3-Clause. only `internal/chat` and the probe import them. a test checks the imports of each go file of the repository. ejabberd and prosody are not a part of this repository: docker downloads them for `make live`.

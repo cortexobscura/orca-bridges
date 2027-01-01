@@ -2,13 +2,14 @@
 
 Date: 2027-01-01. This is step 1 of a bridge between XMPP and an Orca bot: find out what a real server does, before a bridge is built on it. The bridge is in the same folder, see its [README](../README.md).
 
-**Tested with ejabberd, made for Monal. Other servers and other clients are not tested.** The app itself is not tested either: what Monal sends is from its source, and the probe sends the same.
+**Tested with ejabberd and Prosody, made for Monal. Other servers and other clients are not tested.** Sections 1 to 8 are about ejabberd, and section 9 has what is different with Prosody. The app itself is not tested either: what Monal sends is from its source, and the probe sends the same.
 
 The bot is a normal account. An owner writes to it from an account of the same server, and gets an answer in the same chat. There are no rooms, no files and no encryption between the two ends.
 
 | Part | Version |
 |---|---|
-| Server | ejabberd 26.04 and 26.12, the container images with the digests `sha256:68482e33…152b4a8` and `sha256:b7186d22…3a170`. `make live` takes 26.04, and `EJABBERD=26.12 make live` the other one |
+| Server | ejabberd 26.04 and 26.12, the container images with the digests `sha256:68482e33…152b4a8` and `sha256:b7186d22…3a170`. `make live` takes 26.04, and `SERVER=ejabberd-26.12 make live` the other one |
+| The other server | Prosody 13.0 (build 111 of 2026-12-04) and 0.12 (build 236 of 2026-04-29), the container images with the digests `sha256:ee36b9fd…bd712d` and `sha256:01c1fb2d…96e4c9`. They are builds of the two stable branches, because there is no image of a release. `SERVER=prosody-13.0 make live` takes one |
 | Library | [mellium.im/xmpp](https://codeberg.org/mellium/xmpp) v0.24.0 with mellium.im/sasl v0.3.2 |
 | App | the source of [Monal](https://github.com/monal-im/Monal) at commit `9cc401b9`, of 2026-12-29 |
 | Network | an internal one of docker, with no way out and no open port |
@@ -134,13 +135,13 @@ The gate gives the same result for the live form and the one of the archive. Che
 
 **The clock of the server:** ejabberd has no module in its example that tells the time. So the bot sends an empty message with the hint `store` to its own address, and looks at its time in the archive. An owner sees nothing of it. What an owner wrote before has an older time, and what comes after it a newer one. Checked with Mnesia and SQLite, and also before the bot is online.
 
-**The archive is off by default.** `mod_mam` has `default: never` when the configuration does not say `always` (source). The example says `always`. So the bridge must check it at each login, and refuse to start without it. The server must also keep messages longer than the bridge can be away: ejabberd deletes none by itself, only with the command `delete_old_mam_messages` (source).
+**The archive is off by default.** `mod_mam` has `default: never` when the configuration does not say `always` (source). The example says `always`. So the bridge must check it at each login, and turn it on or refuse to start. The server must also keep messages longer than the bridge can be away: ejabberd deletes none by itself, only with the command `delete_old_mam_messages` (source).
 
 **The live message does not always come.** When another program uses the account of the bot with a higher priority, only that one gets it. Checked. So the bridge must also look into the archive from time to time, such as each minute.
 
 ### Answers of the bot
 
-There is no receipt of the server for a message. ejabberd works on what a connection sends in order, so a ping after the message is one: when its answer comes, the message is in the archive. Checked 20 times.
+There is no receipt of the server for a message. ejabberd works on what a connection sends in order, so a ping after the message is one: when its answer comes, the message is in the archive. Checked 20 times. One time, with Mnesia and three servers at work on the same computer, the first look did not find it. So the bridge looks five times before it says that a message is not there.
 
 | What | Result |
 |---|---|
@@ -221,6 +222,45 @@ Monal accepts the request of the bot by itself when it already has the bot as a 
 
 A question (`iq`) of a stranger gets `service-unavailable`. ejabberd gives the same for a resource that is not there, so it does not show that the bot is online (source, [RFC 6120](https://www.rfc-editor.org/rfc/rfc6120)).
 
+## 9. What is different with Prosody
+
+The lab has the flat files of Prosody (`internal`), an archive that is off until the account turns it on, an expiry of 30 days, and its normal limits. All proofs ran with 13.0 and 0.12. What is not in this section was the same as with ejabberd: TLS, a wrong password, contacts and presence, carbons, the forms to ignore, OMEMO, a cut connection, and `conflict` at a second login with the same resource.
+
+### The archive
+
+| What | Result |
+|---|---|
+| `default_archive_policy = false` | the settings say `never`, until the account sets `always`. That stays, and it is only for this account. Checked |
+| `mam_smart_enable = true` | the first question of a client turns the archive on, and the answer is already `always`. So a client cannot see that it was off. Only the empty archive shows it. Checked |
+| A message from before the archive was on | it is not in the archive. **It does not come live either:** who asks the archive gets no stored messages when they go online. Checked with both settings |
+| A message between the last look and the moment when the bot is online | it is in the archive, and never comes live. So the bridge looks one more time after it is online. Checked |
+| The expiry | a job deletes old messages each day, and at the start of the server (source). A page after an id that is gone gets `item-not-found`. Checked. The bridge keeps a time and no id, so it does not meet this |
+| The size | flat files hold 10000 messages for each account (`storage_archive_item_limit`). When they are full, the oldest go (source). With a limit of 100, 150 messages of a stranger pushed the one of the owner out. Checked |
+| The id of a message | random, or with the time in front in 13.0 (source). So two messages do not share one. ejabberd has the clock |
+| `stanza-id` | the server writes one with the address of the bot. **One that a sender forges for this address stays in the message,** in front of the real one. Checked. So never trust it. The bridge does not read it |
+| The time of a message | 0.12 writes whole seconds. Checked |
+| A page | 50 messages at most (source) |
+
+**What the bridge does:** it turns the archive on for its own account, with a question that has no address, so the server can take it for no other account. It reads the setting back, and stops when it is not `always`. It writes down until when it has read all. When the archive is empty, was off, or its oldest message is newer than that, messages can be gone, and each owner gets a word. Nothing old is asked again. A message to itself each day keeps the archive from being empty after a month with no chat, which would look the same as a loss.
+
+### The rest
+
+| What | Result |
+|---|---|
+| A forged `from` | Prosody writes the real address over it, and the connection goes on. Nobody can forge it. Checked |
+| Privacy lists | none, the server says `service-unavailable`. `mod_blocklist` can only block named addresses, and not all but the owners. So only the gate of the bridge keeps strangers away. Checked |
+| Element names that Go cannot read | Prosody refuses all of the list that ejabberd 26.12 passes on, and ends the connection of the stranger. Checked |
+| The login | SCRAM-SHA-1-PLUS with 13.0. 0.12 has no channel binding for TLS 1.3, so it is SCRAM-SHA-1. Checked |
+| Speed | 10 kB in a second, after the first 20 kB. 40000 bytes took 4 seconds. Checked |
+| One message of more than 262144 bytes | 13.0 ends the connection. The library cannot read its reason, and only says that the connection ended. 0.12 took such a message. Checked |
+| A new login with the same resource, with unread bytes of the old one | nothing of the old session arrives after it. What the server took before is in the archive then. Checked |
+| Two programs of the bot | the same as with ejabberd. Checked |
+| An owner who is away | all 101 answers came at the login of the owner. None came back as an error. Checked |
+| XEP-0198 | the server keeps a session for 600 seconds. Checked |
+| A restart | `system-shutdown`, and nothing was lost. Checked |
+| **Prosody is killed** right after a message | nothing was lost in the archives of both. Checked, but not with a loss of power |
+| An admin who ends the session with the admin shell | the reason is not `conflict` (source), so the bridge logs in again and goes on. Seen in the run of the bridge |
+
 ## What the bridge must do differently from the fediverse one
 
 1. **One open connection, not a look each 5 seconds.** It needs a ping, a limit for the wait, and a login again with a wait that grows. A live message rings, and the archive is read at each login, at each bell, and each minute.
@@ -229,7 +269,7 @@ A question (`iq`) of a stranger gets `service-unavailable`. ejabberd gives the s
 4. **The resource is fixed.** When the session ends with `conflict`, a second copy runs somewhere: stop, and do not log in again, or both throw each other out for ever.
 5. **The owner is an address, not an id.** No lookup at the start, and nobody checks that the account is still the same person.
 6. **A password, not a token.** Stop after `not-authorized`.
-7. **Check the archive at each login,** and refuse a server that keeps nothing.
+7. **Check the archive at each login,** turn it on for the own account when it is off, and refuse a server that keeps nothing all the same. Tell the owner when it does not go back to the last look.
 8. **Nothing to escape but XML.** An answer reaches only the address in `to`. So there is no markdown, no check who got it, no delete, and no stop after a wrong answer.
 9. **A limit in bytes after escaping,** and a speed. Parts come in order.
 10. **New kinds to refuse:** carbons, corrections, retractions, reactions, encrypted messages. An encrypted one gets a short word, all others none.
@@ -238,7 +278,7 @@ A question (`iq`) of a stranger gets `service-unavailable`. ejabberd gives the s
 ## Not tested
 
 - Monal itself, on a phone: the word about the keys, the button, how a long answer looks, and what its push does.
-- Other servers, other clients, versions of ejabberd other than the two, and a configuration with other limits.
+- Other servers, other clients, versions other than the four, and a configuration with other limits or modules. Prosody was tested only with its flat files, not with SQL.
 - Federation. It is off in the lab. One unit test shows that an address of another domain is refused.
 - Rooms, files and OMEMO. Version 1 has none of them.
 - A certificate that ends while the bot runs, and a real certificate authority.

@@ -20,7 +20,7 @@ these bridges are made for one person's own setup, not for every client and serv
 | [sshchat/](sshchat/README.md) | ssh-chat: one room of an ssh-chat-v2 server, for its owners | in real use since 2026-12-29: it runs as a service, against a server on the same computer. not stable yet |
 | [irc/](irc/README.md) | irc: direct messages and channels on an ergo server, for its owners | in real use since 2026-12-30, as a service since 2026-12-31. not stable yet |
 | [fediverse/](fediverse/README.md) | the fediverse: direct posts, over the mastodon api, for its owners | in real use since 2026-12-31, as a service since 2027-01-01. not stable yet |
-| [xmpp/](xmpp/README.md) | xmpp: one to one chats on an ejabberd server, for its owners | built, not in real use |
+| [xmpp/](xmpp/README.md) | xmpp: one to one chats on an ejabberd or prosody server, for its owners | built, not in real use |
 
 there is no imessage bridge here, because orca is getting its own imessage support.
 
