@@ -1,0 +1,226 @@
+package chat
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+const (
+	mam     = "urn:xmpp:mam:2"
+	forward = "urn:xmpp:forward:0"
+	delay   = "urn:xmpp:delay"
+	rsm     = "http://jabber.org/protocol/rsm"
+)
+
+// An Item is one message of the archive of the own account.
+type Item struct {
+	// ID is the one of the server, the same as in the stanza-id of the message. It is the
+	// clock of the server, so two messages can have the same one: see key.
+	ID      string
+	Time    time.Time
+	Message *Node
+}
+
+// A Query says which part of the archive to read.
+type Query struct {
+	With  string    // only the messages from and to this address
+	Start time.Time // only from this time on
+	After string    // only what comes after this id
+	Max   int       // of one page
+	Last  bool      // the last page, and not the first
+}
+
+// archived keeps a message of the archive for the question that it belongs to. Only the own
+// account can send one: another account can send the same form with other words in it.
+func (s *Session) archived(n *Node) bool {
+	r := n.Child(mam, "result")
+	if r == nil || n.Name.Local != "message" || !s.own(n.Attr["from"]) {
+		return false
+	}
+	f := r.Child(forward, "forwarded")
+	m := f.Child(client, "message")
+	if m == nil {
+		return false
+	}
+	item := Item{ID: r.Attr["id"], Message: m}
+	if d := f.Child(delay, "delay"); d != nil {
+		item.Time, _ = time.Parse(time.RFC3339, d.Attr["stamp"])
+	}
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	if q := s.waiting[r.Attr["queryid"]]; q != nil {
+		q.found = append(q.found, item)
+	}
+	return true
+}
+
+// Page reads one page of the archive. last says that nothing comes after it.
+func (s *Session) Page(ctx context.Context, q Query) (items []Item, last bool, err error) {
+	id := ID()
+	var b strings.Builder
+	field := func(name, value string) {
+		fmt.Fprintf(&b, "<field var='%s'><value>%s</value></field>", name, Escape(value))
+	}
+	fmt.Fprintf(&b, "<query xmlns='%s' queryid='%s'><x xmlns='jabber:x:data' type='submit'>", mam, id)
+	field("FORM_TYPE", mam)
+	if q.With != "" {
+		field("with", q.With)
+	}
+	if !q.Start.IsZero() {
+		field("start", q.Start.UTC().Format("2006-01-02T15:04:05.000000Z"))
+	}
+	fmt.Fprintf(&b, "</x><set xmlns='%s'><max>%d</max>", rsm, q.Max)
+	if q.After != "" {
+		fmt.Fprintf(&b, "<after>%s</after>", Escape(q.After))
+	}
+	if q.Last {
+		b.WriteString("<before/>")
+	}
+	b.WriteString("</set></query>")
+	n, items, err := s.ask(ctx, id, "", "set", b.String())
+	if err != nil {
+		return nil, false, err
+	}
+	fin := n.Child(mam, "fin")
+	if fin == nil {
+		return nil, false, errors.New("the archive gave no end")
+	}
+	return items, fin.Attr["complete"] == "true", nil
+}
+
+// key tells two messages apart that have one id. The address is the one that the server
+// wrote, with the resource.
+func (i Item) key() string {
+	return i.ID + " " + i.Message.Attr["from"] + " " + i.Message.Attr["id"]
+}
+
+// walk reads the archive from the start of the query to its end, and gives each message one
+// time. A page starts again at the last id of the one before, because the twin of the last
+// message can stand behind the end of a page.
+func (s *Session) walk(ctx context.Context, q Query, each func(Item) error) error {
+	seen := map[string]bool{}
+	for empty := 0; ; {
+		items, last, err := s.Page(ctx, q)
+		if err != nil {
+			return err
+		}
+		for _, i := range items {
+			if i.ID == "" || i.Time.IsZero() {
+				return errors.New("a message of the archive has no id or no time")
+			}
+			if seen[i.key()] {
+				continue
+			}
+			seen[i.key()] = true
+			if err = each(i); err != nil {
+				return err
+			}
+		}
+		if last {
+			return nil
+		}
+		if len(items) == 0 {
+			// ejabberd did this one time while messages came in.
+			if empty++; empty == 3 {
+				return errors.New("the archive gives empty pages that are not the last one")
+			}
+			continue
+		}
+		next := items[len(items)-1].ID
+		for n := len(items) - 1; n >= 0; n-- {
+			if items[n].ID != next {
+				next = items[n].ID
+				break
+			}
+		}
+		if next == q.After {
+			return errors.New("the pages of the archive are too small")
+		}
+		q.After = next
+	}
+}
+
+// All reads the archive from the start of the query to its end.
+func (s *Session) All(ctx context.Context, q Query) (all []Item, err error) {
+	err = s.walk(ctx, q, func(i Item) error { all = append(all, i); return nil })
+	return all, err
+}
+
+// Archive fails when the server does not keep all messages of this account.
+func (s *Session) Archive(ctx context.Context) error {
+	n, err := s.Ask(ctx, "", "get", "<prefs xmlns='"+mam+"'/>")
+	if err != nil {
+		return fmt.Errorf("the server has no archive for this account: %w", err)
+	}
+	p := n.Child(mam, "prefs")
+	if p == nil || p.Attr["default"] != "always" {
+		return errors.New("the archive of this account does not keep all messages")
+	}
+	if never := p.Child(mam, "never"); never != nil && len(never.Nodes) > 0 {
+		return errors.New("the archive of this account leaves somebody out")
+	}
+	return nil
+}
+
+// Sent looks in the archive for a message of the bot that was sent after a time. Ask it
+// after a new login with the same resource, which ends the old connection.
+func (s *Session) Sent(ctx context.Context, to, id string, after time.Time) (bool, error) {
+	all, err := s.All(ctx, Query{With: to, Start: after.Add(-overlap), Max: 50})
+	if err != nil {
+		return false, err
+	}
+	for _, i := range all {
+		if bare(i.Message.Attr["from"]) == s.Self && i.Message.Attr["id"] == id {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// overlap is how far an Inbox goes back behind its place. The server makes the id of a
+// message some time before it writes it, so a message can appear below a newer one.
+const overlap = time.Minute
+
+// An Inbox is the place in the archive for one address. Its fields can go in a file.
+type Inbox struct {
+	With string               `json:"with"`
+	Time time.Time            `json:"time"`
+	Done map[string]time.Time `json:"done"`
+}
+
+// Read gives each new message one time to handle, the oldest first. When handle fails it
+// stops there, and the message comes again the next time.
+func (b *Inbox) Read(ctx context.Context, s *Session, size int, handle func(Item) error) error {
+	q := Query{With: b.With, Max: size}
+	if !b.Time.IsZero() {
+		q.Start = b.Time.Add(-overlap)
+	}
+	if b.Done == nil {
+		b.Done = map[string]time.Time{}
+	}
+	err := s.walk(ctx, q, func(i Item) error {
+		if _, ok := b.Done[i.key()]; ok {
+			return nil
+		}
+		if err := handle(i); err != nil {
+			return err
+		}
+		b.Done[i.key()] = i.Time
+		if i.Time.After(b.Time) {
+			b.Time = i.Time
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for key, at := range b.Done {
+		if at.Before(b.Time.Add(-2 * overlap)) {
+			delete(b.Done, key)
+		}
+	}
+	return nil
+}

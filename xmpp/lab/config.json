@@ -1,0 +1,5 @@
+{
+  "ca": "/lab/cert.pem",
+  "password": "/lab/password",
+  "host": "ejabberd"
+}

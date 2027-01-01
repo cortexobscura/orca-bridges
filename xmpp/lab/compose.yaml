@@ -1,0 +1,30 @@
+# one ejabberd, and the probe. the network is internal: it has no way out, so nothing here
+# can reach the internet, and no port is open on the computer. LAB is a temporary folder of
+# live.sh with the certificate, the password, the config and the program.
+services:
+  ejabberd:
+    image: ghcr.io/processone/ejabberd:26.12@sha256:b7186d22578f7fd0590995ffcf79a29cd543eb346c37d5fa6513c0d4edd3a170
+    # a proof stops the server, and another one kills it.
+    restart: always
+    cap_drop: [ALL]
+    # the program in the image does not start without it. it uses no port that needs it.
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    cpus: 2
+    volumes:
+      - ${LAB:?set by live.sh}:/lab:ro
+      - ./ejabberd.yml:/opt/ejabberd/conf/ejabberd.yml:ro
+    networks: {lab: {ipv4_address: 172.31.78.11, aliases: [ejabberd]}}
+  probe:
+    image: alpine:3.23
+    profiles: [probe]
+    command: [/lab/xmpp-probe, live, -config, /lab/config.json]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes: ["${LAB}:/lab:ro"]
+    networks: {lab: {ipv4_address: 172.31.78.9}}
+networks:
+  lab:
+    internal: true
+    ipam: {config: [{subnet: 172.31.78.0/24}]}

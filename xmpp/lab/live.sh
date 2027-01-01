@@ -1,0 +1,32 @@
+#!/bin/sh
+# starts a throwaway ejabberd, runs the probe against it, and removes both. arguments go to
+# the probe, such as: lab/live.sh -only tls
+set -eu
+cd "$(dirname "$0")"
+LAB=$(mktemp -d "${TMPDIR:-/tmp}/xmpp-lab.XXXXXX")
+export LAB
+project="xmpp-lab-$$"
+compose() { docker compose --project-name "$project" --file compose.yaml --profile probe "$@"; }
+end() {
+	code=$?
+	# the log has no password in it. it says why a server did not start.
+	[ "$code" -eq 0 ] || compose logs --no-color --tail 40 ejabberd >&2 || true
+	compose down --volumes --timeout 2 >/dev/null 2>&1 || echo "remove the containers of $project yourself" >&2
+	rm -rf "$LAB"
+}
+trap end EXIT
+trap 'exit 1' INT TERM
+
+arch=$(docker version --format '{{.Server.Arch}}')
+(cd .. && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$LAB/" ./cmd/xmpp-probe)
+cp config.json "$LAB/"
+# one certificate for three of the four domains. the probe trusts it, and nothing else.
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=xmpp-probe \
+	-addext 'subjectAltName=DNS:chat.test,DNS:sql.test,DNS:bare.test' -keyout "$LAB/key.pem" -out "$LAB/cert.pem" 2>/dev/null
+openssl rand -hex 16 >"$LAB/password"
+# the server runs as another user. all of this ends with the script.
+chmod 755 "$LAB" "$LAB/xmpp-probe"
+chmod 644 "$LAB/key.pem" "$LAB/cert.pem" "$LAB/password" "$LAB/config.json"
+
+compose up --detach --quiet-pull ejabberd
+compose run --rm probe /lab/xmpp-probe live -config /lab/config.json "$@"

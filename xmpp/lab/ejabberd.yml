@@ -1,0 +1,93 @@
+# the example config of ejabberd 26.12 for the parts that a chat of two people uses. the
+# limits and the modules are its defaults. what is not: no federation, no web pages, four
+# domains, and an api that only the probe may call.
+hosts:
+  - chat.test   # as in the example: the archive in mnesia, and passwords in plain form
+  - sql.test    # the archive in sqlite, and passwords in scram form
+  - bare.test   # no archive
+  - other.test  # not in the certificate
+
+loglevel: warning
+certfiles: [/lab/cert.pem, /lab/key.pem]
+
+listen:
+  - port: 5222
+    module: ejabberd_c2s
+    max_stanza_size: 262144
+    shaper: c2s_shaper
+    access: c2s
+    starttls_required: true
+  - port: 5223
+    module: ejabberd_c2s
+    max_stanza_size: 262144
+    shaper: c2s_shaper
+    access: c2s
+    tls: true
+  # a server with no tls, which the client must refuse.
+  - port: 5299
+    module: ejabberd_c2s
+    access: c2s
+  - port: 5280
+    module: ejabberd_http
+    request_handlers: {/api: mod_http_api}
+
+s2s_access: nobody
+
+acl:
+  fast: {user_regexp: "^fast-"}
+
+access_rules:
+  nobody: {deny: all}
+  local: {allow: all}
+  c2s: {allow: all}
+
+api_permissions:
+  probe:
+    from: mod_http_api
+    who: {ip: 172.31.78.9/32}
+    what: "*"
+  start:
+    from: ejabberd_ctl
+    who: all
+    what: "*"
+
+shaper:
+  normal: {rate: 3000, burst_size: 20000}
+shaper_rules:
+  max_user_sessions: 10
+  max_user_offline_messages: 100
+  c2s_shaper: {none: fast, normal: all}
+
+modules: &modules
+  mod_admin_extra: {}
+  mod_blocking: {}
+  mod_caps: {}
+  mod_carboncopy: {}
+  mod_client_state: {}
+  mod_disco: {}
+  mod_fail2ban: {}
+  mod_http_api: {}
+  mod_last: {}
+  mod_mam: {assume_mam_usage: true, default: always}
+  mod_offline: {access_max_user_messages: max_user_offline_messages}
+  mod_ping: {}
+  mod_privacy: {}
+  mod_private: {}
+  mod_pubsub: {plugins: [flat, pep]}
+  mod_roster: {versioning: true}
+  mod_stream_mgmt: {resend_on_timeout: if_offline}
+  mod_version: {show_os: false}
+
+host_config:
+  sql.test:
+    sql_type: sqlite
+    sql_database: /opt/ejabberd/database/lab.sqlite
+    default_db: sql
+    auth_method: [sql]
+    auth_password_format: scram
+  bare.test:
+    modules:
+      mod_disco: {}
+      mod_offline: {}
+      mod_ping: {}
+      mod_roster: {}

@@ -10,6 +10,7 @@ check:
 	$(MAKE) -C sshchat check
 	$(MAKE) -C irc check
 	$(MAKE) -C fediverse check
+	$(MAKE) -C xmpp check
 
 # copies the page to dist/site.
 site:
