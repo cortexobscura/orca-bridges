@@ -452,3 +452,29 @@ func TestDroppedAnswers(t *testing.T) {
 		}
 	})
 }
+
+// A line of 20 kB in a second, and many large messages from while the bridge was away. The
+// server also sends them when the bot goes online, and each login ends because of that.
+func TestSlowLine(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		w.ready()
+		_ = w.stop()
+		time.Sleep(time.Hour)
+		large := strings.Repeat("x", 90_000)
+		for i := range 45 {
+			w.server.old(alice, large, time.Duration(50-i)*time.Minute)
+		}
+		w.server.write(alice, "short")
+		w.server.set(func() {
+			w.server.rate = 20_000
+			w.server.stored = strings.Repeat("<message from='"+mallory+"'><body>"+large+"</body></message>", 46)
+		})
+		w.start()
+		time.Sleep(time.Hour)
+		if got := w.orca.texts(); got != "short" {
+			t.Errorf("the bot has %.100q after %d logins\n%s", got, w.server.count(&w.server.logins), w.log.end())
+		}
+		_ = w.stop()
+		time.Sleep(time.Minute) // the slow server sees the end
+	})
+}

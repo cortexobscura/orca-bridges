@@ -98,6 +98,7 @@ type fakeServer struct {
 	stuck  bool   // the archive takes an order to turn it on, and does nothing
 	quiet  bool   // no live messages come
 	stored string // what comes each time when the bot goes online
+	rate   int    // of bytes in a second, see slowly
 	early  string // alice writes it right before the bot is online, and it never comes live
 	// noAfter makes the archive refuse each look that starts later than this, with noWhy.
 	noAfter time.Time
@@ -167,7 +168,7 @@ func (f *fakeServer) login(_ context.Context, on func(*chat.Node)) (*chat.Sessio
 	f.conn = c
 	go func() {
 		for text := range c.out {
-			if _, err := b.Write([]byte(text)); err != nil {
+			if f.slowly(b, text) != nil {
 				break
 			}
 		}
@@ -592,6 +593,22 @@ func (l *logs) Write(p []byte) (int, error) {
 func (l *logs) end() string { s := l.String(); return s[max(0, len(s)-4000):] }
 
 func (l *logs) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.buf.String() }
+
+// slowly writes to the bot, and not more than rate bytes in a second when there is a rate.
+func (f *fakeServer) slowly(to net.Conn, text string) (err error) {
+	rate := f.count(&f.rate)
+	if rate == 0 {
+		_, err = to.Write([]byte(text))
+		return err
+	}
+	for part := range slices.Chunk([]byte(text), rate) {
+		time.Sleep(time.Duration(len(part)) * time.Second / time.Duration(rate))
+		if _, err = to.Write(part); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // world is what stays when a bridge ends: the server, Orca and the state file.
 type world struct {

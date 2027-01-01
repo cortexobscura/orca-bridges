@@ -168,7 +168,18 @@ func (b *Bridge) drain() error {
 func (b *Bridge) begin() error {
 	s := b.store
 	s.Link.Online = false
-	b.expireAnswers(time.Now())
+	now := time.Now()
+	b.expireAnswers(now)
+	// The clock of this computer was ahead then. Without this, the wait for the answer would
+	// not end before that time.
+	if s.Open != nil && s.Open.Sent.After(now) {
+		s.Open.Sent = now
+	}
+	for i := range s.Late {
+		if s.Late[i].Sent.After(now) {
+			s.Late[i].Sent = now
+		}
+	}
 	if q := s.Open; q != nil && !q.InOrca() {
 		b.saved(slog.LevelWarn, "the result of an earlier send is unknown", "message", q.N)
 		s.Open = nil

@@ -71,6 +71,25 @@ func TestLateAnswer(t *testing.T) {
 	})
 }
 
+// The clock of this computer was ahead at the send, and is right again at the next start.
+func TestSentInTheFuture(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		w.orca.gone, w.orca.reply = false, nil
+		ahead := question{N: 1, Owner: alice, At: w.server.now(), Question: mailbox.Question{ID: "msg_77", Chat: chatID, Mailbox: boxID, Sent: time.Now().Add(30 * day)}}
+		late := ahead
+		late.N, late.Owner, late.ID = 2, bob, "msg_78"
+		w.save(state{Last: 2, Mailbox: boxID, Open: &ahead, Late: []question{late}})
+		w.ready()
+		w.server.write(alice, "next")
+		time.Sleep(15 * time.Minute)
+		w.untilAsked("next")
+		time.Sleep(25 * time.Hour)
+		if got := strings.Join(w.server.got(), "|"); !strings.Contains(got, "bob: "+sayTooLate) {
+			t.Errorf("the owners have %q", got)
+		}
+	})
+}
+
 func TestLateForTooLong(t *testing.T) {
 	real := time.Now()
 	old := func(n int, ago time.Duration) question {

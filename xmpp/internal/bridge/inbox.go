@@ -42,7 +42,9 @@ const (
 	againWait = 2 * time.Second
 	pingTime  = 30 * time.Second
 	lookTime  = 2 * time.Minute
-	pageSize  = 50
+	// A page counts only when all of it came. So a small one gets through on a slow line,
+	// also when the connection ends again and again.
+	pageSize = 10
 	// So much comes into the state with one write. The rest follows at once.
 	maxBatch      = 200
 	maxBatchBytes = 1 << 20
