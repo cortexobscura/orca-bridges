@@ -45,7 +45,7 @@ access_rules:
 api_permissions:
   probe:
     from: mod_http_api
-    who: {ip: 172.31.78.9/32}
+    who: {ip: [172.31.78.9/32, 172.31.79.9/32]}
     what: "*"
   start:
     from: ejabberd_ctl

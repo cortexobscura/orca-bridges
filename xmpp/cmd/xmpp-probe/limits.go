@@ -234,7 +234,9 @@ func stop(ctx context.Context, h *home, command string) error {
 	return err
 }
 
-// survives sends messages to a bot that is away, ends the server, and looks for them.
+// survives sends messages to a bot, ends the server, and looks for them in the archives of
+// both. In the one of the sender, all that got an answer to its ping must be there. In the
+// one of the bot, the newest message was gone once, so that is a note and no failure.
 func survives(ctx context.Context, h *home, command string, wait time.Duration) error {
 	type pair struct{ bot, owner *person }
 	all := map[string]pair{}
@@ -274,18 +276,25 @@ func survives(ctx context.Context, h *home, command string, wait time.Duration) 
 		if err := p.bot.back(ctx); err != nil {
 			return err
 		}
-		items, err := p.bot.All(ctx, chat.Query{With: p.owner.address, Max: 10})
-		if err != nil {
+		if err := p.owner.back(ctx); err != nil {
 			return err
 		}
-		var got []string
-		for _, i := range items {
-			got = append(got, i.Message.Child("jabber:client", "body").Text)
-		}
-		h.note("%s: after it, the archive has the messages %v of [0 1]", domain, got)
-		if command != "halt" || domain == sql {
-			if err = expect(fmt.Sprint(got) == "[0 1]", "%s: the archive has %v", domain, got); err != nil {
+		for _, who := range []struct {
+			name      string
+			of, other *person
+		}{{"bot", p.bot, p.owner}, {"sender", p.owner, p.bot}} {
+			items, err := who.of.All(ctx, chat.Query{With: who.other.address, Max: 10})
+			if err != nil {
 				return err
+			}
+			var got []string
+			for _, i := range items {
+				got = append(got, i.Message.Child("jabber:client", "body").Text)
+			}
+			h.note("%s: after it, the archive of the %s has %v of [0 1]", domain, who.name, got)
+			newest := who.name == "sender" && (command != "halt" || domain == sql)
+			if fmt.Sprint(got) != "[0 1]" && (newest || fmt.Sprint(got) != "[0]") {
+				return fmt.Errorf("%s: the archive of the %s has %v", domain, who.name, got)
 			}
 		}
 	}

@@ -1,4 +1,4 @@
-.PHONY: check build test lint gosec vuln live
+.PHONY: check build test lint gosec vuln live live-probe live-bridge
 
 check: build test lint gosec vuln
 
@@ -26,7 +26,14 @@ gosec:
 vuln:
 	govulncheck ./...
 
-# all proofs of docs/facts.md, on a real ejabberd in docker that no other computer can
-# reach, and that can reach no other one.
+# all proofs of docs/facts.md, and the built bridge with a fake orca, each on a real ejabberd
+# in docker that no other computer can reach, and that can reach no other one. the two parts
+# run at the same time, and need about a minute. EJABBERD=26.12 takes the newer server.
 live:
+	$(MAKE) -j2 live-probe live-bridge
+
+live-probe:
 	./lab/live.sh
+
+live-bridge:
+	./lab/live.sh bridge
