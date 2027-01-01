@@ -132,6 +132,29 @@ func TestKilledInASend(t *testing.T) {
 	}
 }
 
+// The server is still at work on the old session, so the part appears in the archive only
+// before the last look. It is not sent again.
+func TestPartThatAppearsLater(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		since := w.server.now()
+		w.save(state{Outbox: []answer{{N: 1, Owner: alice, Text: "one two", At: time.Now(), Going: true, Part: &sending{ID: "the-id", Since: since, Left: 3}}}})
+		w.start()
+		time.Sleep(1700 * time.Millisecond) // The looks are after 0, 0.5, 1, 1.5 and 2 seconds.
+		w.server.set(func() {
+			if w.server.sent != 0 {
+				t.Errorf("%d sends before the last look", w.server.sent)
+			}
+			w.server.keep(since, kali+"/"+resource, alice, "the-id", "<body>one </body>")
+		})
+		w.untilGot("alice: one ", "alice: two")
+		time.Sleep(5 * time.Minute)
+		w.untilGot("alice: one ", "alice: two")
+		if n := w.server.count(&w.server.sent); n != 1 {
+			t.Errorf("%d sends", n)
+		}
+	})
+}
+
 // The bridge dies before or after each of its saves, one time in each run, and a new one goes
 // on. The bot gets no question two times. The owner gets each part one time, or hears that
 // nobody knows.
