@@ -55,3 +55,28 @@ func TestData(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestPrint(t *testing.T) {
+	t.Parallel()
+	secrets := secret.New()
+	is := Print(secrets, "it is done")
+	if len(is) != 32 || strings.Contains(is, "done") {
+		t.Errorf("got %q", is)
+	}
+	for _, same := range []string{" it is  done\n", "it\nis\r\ndone", "it is\x07 done"} {
+		if got := Print(secrets, same); got != is {
+			t.Errorf("%q has another print", same)
+		}
+	}
+	for _, other := range []string{"", "it is done.", "It is done", "itisdone"} {
+		if Print(secrets, other) == is {
+			t.Errorf("%q has the same print", other)
+		}
+	}
+	// the print of a text with a secret says nothing about the secret.
+	for name, s := range secrettest.Secrets() {
+		if Print(secrets, "it is "+s) != Print(secrets, "it is "+secret.Removed) {
+			t.Errorf("%s: the print depends on it", name)
+		}
+	}
+}

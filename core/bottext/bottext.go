@@ -4,6 +4,8 @@
 package bottext
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"regexp"
 	"slices"
@@ -51,6 +53,14 @@ func Answer(secrets secret.Filter, answer string) string {
 		}
 	}
 	return answer
+}
+
+// Print is a short name of a text, to find out later if another one is the same. Space
+// and control characters do not count. It is made with no secret in it, so nobody can
+// find one by a guess, and it goes into the state file in place of the text.
+func Print(secrets secret.Filter, text string) string {
+	sum := sha256.Sum256([]byte(strings.Join(strings.Fields(secrets.Redact(secret.Clean(text))), " ")))
+	return hex.EncodeToString(sum[:16])
 }
 
 // Data returns the data of a question as JSON on one line. Chat text in it cannot

@@ -32,6 +32,11 @@ type Question struct {
 	// Ended is true after a turn of the bot that ended with no answer. A later
 	// answer still counts.
 	Ended bool `json:"ended,omitempty"`
+	// Noted is the print of a text that the bot left in its chat, and that went out
+	// in place of a reply by mail, see bottext.Print. Such a question has Ended too.
+	// It is late, and only the first reply by mail can still follow. It waits for
+	// nothing, so it goes first when too many questions are late.
+	Noted string `json:"noted,omitempty"`
 }
 
 // InOrca reports whether Orca has the question.
