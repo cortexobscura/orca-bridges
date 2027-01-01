@@ -803,7 +803,7 @@ func TestLateAnswer(t *testing.T) {
 // The promise of a late answer has a limit, and its end is in the log.
 func TestNoLateAnswer(t *testing.T) {
 	t.Parallel()
-	const gone = "no answer came within a day"
+	const gone = "no answer to this question is accepted any more"
 	talk(t, func(t *testing.T, x *fixture) {
 		x.orca.reply = nil
 		x.ok(t, func() {
@@ -1037,7 +1037,11 @@ func TestAnotherReply(t *testing.T) {
 					}
 					nap(time.Minute)
 				})
-				equal(t, "the phone", x.phone(), []string{"first"})
+				want := []string{"first"}
+				if first == "in the chat" {
+					want = append(want, "private second") // the first one by mail
+				}
+				equal(t, "the phone", x.phone(), want)
 				if log := x.log.String(); strings.Count(log, warning) != 1 || strings.Contains(log, "private second") {
 					t.Errorf("the log is %s", log)
 				}
@@ -1134,10 +1138,7 @@ func TestNotice(t *testing.T) {
 					x.orca.answer(q, "real")
 					nap(5 * time.Minute)
 				})
-				want := []string{c.want}
-				if c.want == sayNothing || c.want == sayLost {
-					want = append(want, "real")
-				}
+				want := []string{c.want, "real"}
 				equal(t, "the phone", x.phone(), want)
 			})
 		})

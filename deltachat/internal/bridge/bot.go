@@ -486,7 +486,9 @@ func (b *Bridge) readMail(ctx context.Context) {
 				if q.Ended {
 					// No mail can come to its mailbox any more. The text can be
 					// the rest of the turn that failed, so it is not sent.
-					b.log.Warn("a late answer is not sent, because it is only in the chat", "message", q.Reply, "question", q.ID, "chars", utf8.RuneCountInString(t.text))
+					if q.Noted != bottext.Print(secrets, t.text) {
+						b.log.Warn("a late answer is not sent, because it is only in the chat", "message", q.Reply, "question", q.ID, "chars", utf8.RuneCountInString(t.text))
+					}
 					b.state.settle(t.q.ID)
 					if err := b.commit(); err != nil {
 						return err
@@ -634,7 +636,7 @@ func (b *Bridge) repeated(m orca.Message) bool {
 func (b *Bridge) readChats(ctx context.Context) {
 	for id, l := range b.bot.noticed {
 		q := b.state.find(id)
-		if q == nil {
+		if q == nil || q.Ended {
 			delete(b.bot.noticed, id)
 			continue
 		}
@@ -649,7 +651,7 @@ func (b *Bridge) readChats(ctx context.Context) {
 			return func() error {
 				ended, retry := l.End(turns[id], err, b.now(), 5*time.Second, backoff)
 				q := b.state.find(id)
-				if q == nil {
+				if q == nil || q.Ended {
 					return nil // The answer came.
 				}
 				if err != nil {
@@ -697,22 +699,38 @@ func isAnswer(text string) bool {
 }
 
 // deliver closes a question and stores its answer in one save. mail is the id of
-// the mail that had it, or "".
+// the mail that had it, or "" when it is from the chat. The bot can work on after such
+// a text, so one reply by mail can still follow it, see Noted.
 func (b *Bridge) deliver(q question, text, mail string) error {
 	s, now := &b.state, b.now()
-	b.bot.answered.Add(q.Reply, mail, mailbox.Asked{ID: q.ID, Chat: q.Chat})
-	parts := split(text)
+	parts, print := split(text), bottext.Print(secrets, text)
+	s.settle(q.ID)
+	if mail == "" {
+		// The bot can work on after its turn, and then reply. So the question stays for
+		// the first reply by mail, and holds nothing up.
+		late := q
+		late.Ended, late.Noted = true, print
+		s.Late = append(s.Late, late)
+		delete(b.bot.noticed, q.ID)
+	} else {
+		b.bot.answered.Add(q.Reply, mail, mailbox.Asked{ID: q.ID, Chat: q.Chat})
+		if q.Noted == print {
+			b.log.Info("a late reply is not sent, because the text from the chat was the same", "message", q.Reply, "question", q.ID)
+			return b.commit()
+		}
+	}
 	if secrets.In(text) {
 		b.log.Warn("a secret was removed from an answer", "message", q.Reply, "question", q.ID)
 	}
-	b.log.Info("answer", "message", q.Reply, "question", q.ID, "chars", utf8.RuneCountInString(text), "parts", len(parts), "seconds", int(now.Sub(q.Sent).Seconds()))
-	s.settle(q.ID)
+	b.log.Info("answer", "message", q.Reply, "question", q.ID, "chars", utf8.RuneCountInString(text), "parts", len(parts), "seconds", int(now.Sub(q.Sent).Seconds()), "from_chat", mail == "")
 	switch emoji := bottext.Reaction(text); {
 	case emoji != "":
 		s.react(q.Reply, now, emoji)
 	case strings.TrimSpace(text) == silentForm:
 	case len(parts) == 0 || strings.TrimSpace(text) == "NO_REPLY":
-		s.enqueue(q.Reply, now, sayNothing)
+		if q.Noted == "" { // Else the owner has a text already.
+			s.enqueue(q.Reply, now, sayNothing)
+		}
 	default:
 		s.enqueue(q.Reply, now, parts...)
 	}
@@ -777,13 +795,15 @@ func (b *Bridge) expireQuestions(now time.Time) (changed bool) {
 	s.Late = slices.DeleteFunc(s.Late, func(q question) bool {
 		tooOld := now.Sub(q.Sent) > lateAge && b.lookedSince(q.Sent.Add(lateAge), now)
 		if tooOld {
-			b.log.Info("no answer came within a day, and none is accepted any more", "message", q.Reply, "question", q.ID)
+			b.log.Info("a day is over, and no answer to this question is accepted any more", "message", q.Reply, "question", q.ID)
 		}
 		return tooOld
 	})
 	for len(s.Late) > maxLate {
-		b.log.Warn("too many questions wait for a late answer, so none is accepted for the oldest", "message", s.Late[0].Reply, "question", s.Late[0].ID)
-		s.Late = slices.Delete(s.Late, 0, 1)
+		// One that has a text from the chat waits for nothing, so it goes first.
+		i := max(0, slices.IndexFunc(s.Late, func(q question) bool { return q.Noted != "" }))
+		b.log.Warn("too many questions wait for a late answer, so none is accepted for this one", "message", s.Late[i].Reply, "question", s.Late[i].ID)
+		s.Late = slices.Delete(s.Late, i, i+1)
 	}
 	changed = changed || len(s.Late) != n
 	if len(s.sent()) == 0 {
