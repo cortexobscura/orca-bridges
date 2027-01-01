@@ -10,7 +10,8 @@ import (
 	"time"
 )
 
-// testQuiet is long enough for an edit that follows a message at once.
+// testQuiet decides nothing by the real clock: w.typing holds its end until the messages
+// and the edits are there.
 const testQuiet = 500 * time.Millisecond
 
 // change edits a message at a time of the server, in milliseconds. The bridge
@@ -46,14 +47,25 @@ func (w *world) collecting() (stop func() error) {
 }
 
 // write says some texts as messages from 20 on, 10 milliseconds apart, and
-// returns the end of their quiet time.
+// returns the end of their quiet time by the clock of the server. For the bridge it does
+// not end before wrote.
 func (w *world) write(texts ...string) (end int64) {
+	w.typing.Store(true)
 	at := time.Now().UnixMilli()
 	for i, text := range texts {
 		end = at + int64(10*i)
 		w.server.say(with(message(int64(20+i), owner, text), "at", end))
 	}
 	return end + testQuiet.Milliseconds()
+}
+
+// wrote lets the quiet time end when the bridge has accepted n messages in this test.
+// It is over for all of them at the same moment, also on a busy computer.
+func (w *world) wrote(n int) {
+	w.t.Helper()
+	w.logs(n, "question accepted")
+	time.Sleep(testQuiet)
+	w.typing.Store(false)
 }
 
 func TestEditInTheQuietTime(t *testing.T) {
@@ -113,7 +125,7 @@ func TestEditInTheQuietTime(t *testing.T) {
 			w.cfg.Limits.QuestionChars = 28
 			w.collecting()
 			c.change(w.server, w.write(c.texts...))
-			w.logs(len(c.texts), "question accepted")
+			w.wrote(len(c.texts))
 			w.eventually("the end", w.settled)
 			var posts []string
 			questions := 0
@@ -135,6 +147,26 @@ func TestEditInTheQuietTime(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The event of a message comes late, with the first text. By the clock of the server the
+// quiet time is over, and the edit was in it.
+func TestEditBeforeALateEvent(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "answer")
+	w.collecting()
+	at := time.Now().Add(-10 * time.Second).UnixMilli()
+	first := with(message(20, owner, "@kali deploy"), "at", at)
+	now := with(message(20, owner, "@kali do NOT deploy"), "at", at)
+	w.server.mu.Lock()
+	w.server.messages = append(w.server.messages, with(now, "edited", at+testQuiet.Milliseconds()-1))
+	w.server.sendLocked("message", first)
+	w.server.mu.Unlock()
+	w.expect("answer 1")
+	if a := w.asked(1); a.Text != "do NOT deploy" {
+		t.Errorf("got %+v", a)
+	}
+	w.stays(1, "answer 1")
 }
 
 // The quiet time ends 15 seconds after the first message, also for an edit.
@@ -212,6 +244,7 @@ func TestEditOfTheAddress(t *testing.T) {
 			end := w.write(c.old)
 			w.eventually("it waits", func() bool { return len(w.saved().Queue) == 1 })
 			w.server.change(20, end-1, text(c.new))
+			w.wrote(1)
 			w.eventually("the end", w.settled)
 			w.expect(c.posts...)
 			if len(c.posts) == 1 && c.posts[0] == "answer 1" {
@@ -240,10 +273,12 @@ func TestEditOfTheFiles(t *testing.T) {
 	at := time.Now().UnixMilli()
 	bad := upload("bad.png")
 	bad["url"] = "https://example.com/bad.png"
+	w.typing.Store(true)
 	w.server.say(with(withFiles(message(20, owner, "@kali look"), upload("wrong.png"), upload("right.png")), "at", at))
 	w.server.change(20, at+1, func(m map[string]any) {
 		m["text"], m["uploads"] = "@kali look here", []map[string]any{upload("right.png"), bad}
 	})
+	w.wrote(1)
 	w.expect("answer 1")
 	got := w.sentFiles(1)
 	if got.Text != "look here" || len(got.Files) != 1 || got.Files[0].Name != "right.png" || strings.Contains(w.questions()[0], "example.com") {
@@ -267,6 +302,7 @@ func TestEditInTheQuietTimeBeforeAnOtherWait(t *testing.T) {
 			stop := w.collecting()
 			end := w.write("@kali deploy")
 			change(w, end)
+			w.wrote(1)
 			w.held(1)
 			// Another thought waits too, and a restart changes nothing.
 			w.server.say(message(30, owner, "@kali hello"))
@@ -295,8 +331,7 @@ func TestEditInTheQuietTimeBeforeAnOtherWait(t *testing.T) {
 			w.eventually("the first is open", func() bool { q := w.saved().Open; return q != nil && q.ID != "" })
 			end := w.write("@kali deploy")
 			change(w, end)
-			w.logs(2, "question accepted")
-			time.Sleep(testQuiet)
+			w.wrote(2)
 			w.mode("answer")
 			w.mail(answerMail(1, "done"))
 			if late {
@@ -325,6 +360,7 @@ func TestEditInTheQuietTimeAndTheSecondAttempt(t *testing.T) {
 			// The end does not move when the last message is left out.
 			w.server.change(20, end-1, text("@kali test"))
 			w.server.change(22, end-1, text("@bob now"))
+			w.wrote(3)
 			if a := w.asked(1); a.Text != "test\nto production" {
 				t.Errorf("got %+v", a)
 			}
@@ -370,6 +406,7 @@ func TestEditAfterTheLastLook(t *testing.T) {
 			w.collecting()
 			end.Store(w.write("@kali first"))
 			w.server.change(20, end.Load()-1, text("@kali deploy"))
+			w.wrote(1)
 			if a := w.asked(1); a.Text != "deploy" {
 				t.Errorf("got %+v", a)
 			}
@@ -404,6 +441,7 @@ func TestContextHasTheRepairedText(t *testing.T) {
 	w.server.remove(24)
 	// The clear question goes first, so the other one is not repaired yet.
 	w.server.say(message(30, friend, "@kali hello"))
+	w.wrote(7)
 	a := w.asked(1)
 	var texts []string
 	for _, m := range a.Recent {
@@ -419,6 +457,7 @@ func TestLaterContextHasTheRepairedText(t *testing.T) {
 	w := newWorld(t, "answer")
 	w.collecting()
 	w.server.change(20, w.write("@kali deploy")-1, text("@kali do NOT deploy"))
+	w.wrote(1)
 	w.expect("answer 1")
 	w.server.say(message(6000, owner, "@kali and now?"))
 	if r := w.asked(2).Recent; len(r) != 2 || r[0].Text != "@kali do NOT deploy" || r[1].Text != "answer 1" {
@@ -442,14 +481,17 @@ func TestEditOfACommandInAnOutage(t *testing.T) {
 	})
 	w.collecting()
 	w.server.change(20, w.write("@kali status")-1, text("@kali stop the deploy"))
+	w.wrote(1)
 	w.logs(2, "could not be read again")
 	w.stays(0)
 	down.Store(false)
 	w.held(1)
 	// The outage goes on, and the next command is edited too.
+	w.typing.Store(true)
 	at := time.Now().UnixMilli()
 	w.server.say(with(message(30, owner, "@kali help"), "at", at))
 	w.server.change(30, at+1, text("@kali help me with the log"))
+	w.wrote(2)
 	w.held(2)
 	w.mode("answer")
 	if _, texts := w.caughtUp(1); !slices.Equal(texts, []string{"stop the deploy", "help me with the log"}) {

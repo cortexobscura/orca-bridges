@@ -359,17 +359,20 @@ func TestOneThoughtInSeveralMessages(t *testing.T) {
 	w.cfg.Allowed = []uint32{owner, friend}
 	w.cfg.Limits.PerMinute = 1
 	b := w.bridge(false)
-	b.quiet = 500 * time.Millisecond
+	b.quiet = testQuiet
 	stop := w.begin(b)
-	w.server.say(message(11, owner, "i look at the bridge"))
+	w.typing.Store(true)
+	at := time.Now().UnixMilli()
+	w.server.say(with(message(11, owner, "i look at the bridge"), "at", at))
 	w.server.say(message(12, friend, "@kali mine"))
-	w.server.say(message(13, owner, "@kali"))
-	w.server.say(message(14, owner, "is it ready?"))
+	w.server.say(with(message(13, owner, "@kali"), "at", at))
+	w.server.say(with(message(14, owner, "is it ready?"), "at", at))
 	w.eventually("they wait", func() bool { q := w.saved().Queue; return len(q) == 2 && q[0].Message == 14 })
 	// The question is complete on disk, so a stop here loses nothing.
 	if err := stop(); err != nil {
 		t.Fatal(err)
 	}
+	w.typing.Store(false)
 	w.begin(w.bridge(false))
 	w.expect("answer 1", "answer 2")
 	texts := []string{w.asked(1).Text, w.asked(2).Text}

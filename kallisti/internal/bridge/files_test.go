@@ -173,8 +173,11 @@ func TestJoinedMessagesKeepTheirFiles(t *testing.T) {
 	b := w.bridge(false)
 	b.quiet, b.longest = time.Second, 10*time.Second
 	w.begin(b)
-	w.server.say(withFiles(message(11, owner, ""), upload("a.png")))
-	w.server.say(withFiles(message(12, owner, "@kali compare these"), upload("b.png")))
+	w.typing.Store(true)
+	at := time.Now().UnixMilli()
+	w.server.say(withFiles(with(message(11, owner, ""), "at", at), upload("a.png")))
+	w.server.say(withFiles(with(message(12, owner, "@kali compare these"), "at", at), upload("b.png")))
+	w.wrote(2)
 	w.expect("answer 1")
 	if got := w.sentFiles(1); !got.Clear || got.Text != "compare these" || names(got.Files) != "a.png b.png" {
 		t.Errorf("got %+v", got)

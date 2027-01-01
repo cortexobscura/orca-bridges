@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -514,6 +515,8 @@ type world struct {
 	dir    string
 	cfg    Config
 	log    *syncBuffer
+	// typing keeps each quiet time from its end, see write and wrote.
+	typing atomic.Bool
 }
 
 type syncBuffer struct {
@@ -570,7 +573,7 @@ func (w *world) bridge(dry bool) *Bridge {
 	}
 	// A program built with -race sleeps for a second when it ends.
 	b.orca.Env = append(b.orca.Env, fakeDir+"="+w.dir, "GORACE=atexit_sleep_ms=0")
-	b.quiet = 0
+	b.quiet, b.typing = 0, w.typing.Load
 	b.mailWait, b.retryMin, b.retryMax, b.tick = 200*time.Millisecond, 5*time.Millisecond, 50*time.Millisecond, 10*time.Millisecond
 	b.deniedWaits = []time.Duration{5 * time.Millisecond, 10 * time.Millisecond}
 	return b

@@ -141,6 +141,9 @@ func join(old, q question) question {
 // ready reports whether a question is complete: its owner wrote nothing for a
 // moment, or for long enough. It then changes no more.
 func (b *Bridge) ready(q question, now time.Time) bool {
+	if b.typing != nil && b.typing() {
+		return false
+	}
 	return now.Sub(q.Last) >= b.quiet || now.Sub(q.At) >= b.longest
 }
 

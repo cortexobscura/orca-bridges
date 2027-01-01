@@ -85,19 +85,18 @@ func TestTakenBackInTheQueue(t *testing.T) {
 			t.Parallel()
 			w := natural(t, "silent")
 			b := w.bridge(false)
-			b.quiet = 500 * time.Millisecond
+			b.quiet = testQuiet
 			w.begin(b)
 			w.server.say(message(11, owner, "@kali long work"))
 			w.asked(1)
 			w.eventually("the first is open", func() bool { q := w.saved().Open; return q != nil && q.ID != "" })
-			for i, text := range c.texts {
-				w.server.say(message(int64(20+i), owner, text))
-			}
+			end := w.write(c.texts...)
 			w.eventually("the question", func() bool {
 				q := w.saved().Queue
 				return len(q) == 1 && len(q[0].ids()) == len(c.texts)
 			})
-			time.Sleep(b.quiet) // An edit before the end of it is a repair.
+			w.wrote(1 + len(c.texts))
+			time.Sleep(time.Until(time.UnixMilli(end + 1))) // An edit before the end of it is a repair.
 			w.server.cutStreams()
 			c.change(w.server)
 			w.mail(answerMail(1, "done"))

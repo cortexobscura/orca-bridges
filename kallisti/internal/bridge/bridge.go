@@ -84,6 +84,8 @@ type Bridge struct {
 
 	// Timing, which tests make short.
 	mailWait, lostWait, retryMin, retryMax, tick, makeWait, faultWait, quiet, longest time.Duration
+	// typing is only for tests: while it is true, no quiet time ends.
+	typing func() bool
 	// deniedWaits are the waits after each 401 or 403 but the last one.
 	deniedWaits []time.Duration
 
