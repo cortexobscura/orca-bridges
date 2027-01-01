@@ -6,7 +6,7 @@ a bridge between one person on matrix and an orca bot, in encrypted rooms. you w
 
 - macos or linux, on arm64 or x86_64.
 - go 1.27.5 or newer, and git.
-- your own homeserver. it was tested with tuwunel 2.1.1, which is the oldest version that this bridge supports.
+- your own homeserver. it was tested with tuwunel 2.1.1, which is the oldest version that this bridge supports. one setting of it makes the bridge faster, see [a faster homeserver](#a-faster-homeserver).
 - an account for the bot on it, with a password. the bridge makes no account, and it cannot use your own one.
 - [orca](https://github.com/stablyai/orca) on the same computer, with a bot, and a workspace where the bridge can open a terminal. the bridge gets its mail there.
 - a client that can show the source of a message with the key of its sender. it was tested by hand with sable v2, see [docs/hand-test.md](docs/hand-test.md). the client must itself be verified.
@@ -111,6 +111,23 @@ it works until ctrl-c, and writes its log to the terminal. the log has no text, 
 
 a reply to a message brings only its own text to the bot, and not what it answers. a client that writes the old text as a quote (`> ...`) into the new one sends the quote too, with the matrix id in it. files, pictures and reactions do not reach the bot.
 
+### a faster homeserver
+
+before a question goes to the bot, and before a part of an answer goes to you, the bridge asks the homeserver what is new, with a wait of 0. so it hears of an edit, a delete or a device that was logged out in time. tuwunel does not answer at once when nothing is new: it raises each shorter wait to its `timeout_min`, and the default is 5000 milliseconds. so in a quiet room each of these requests takes 5 seconds. a part of an answer comes 5 seconds later, and a question can wait for more than one of them.
+
+the setting is in the configuration file of tuwunel:
+
+```toml
+[global.client.sync]
+timeout_min = 0
+```
+
+as a variable of the environment it is `TUWUNEL_CLIENT__SYNC__TIMEOUT_MIN=0`. when your file has the older name `client_sync_timeout_min`, change the value there and do not add the new name: tuwunel refuses two names for one setting.
+
+**the tradeoff:** it counts for the whole server, and for each client that uses the older `/sync`, as this bridge does. sliding sync does not use it. the 5 seconds protect the server from a client that asks again and again with no wait. with 0, such a client gets each answer at once and can ask much more often. on a server for you alone, 0 is right. on a server with other users, a small value such as 500 is an option: each of these requests then takes half a second.
+
+the bridge works with each value. when such a request takes about 5 seconds, the log has one warning in each run.
+
 ### when it is not sure
 
 the bridge can end at any moment, also in the middle of a send.
@@ -166,6 +183,7 @@ the exit code is 0 when the setup, the pairing and the settings for orca are com
 | `answer`, then `sent` for each part | the answer is there, and the homeserver has it |
 | `event ignored`, `message refused` | it was not from you, not encrypted, or from a device that you have not verified. `reason` says which |
 | `a message waits for its key` | your client did not send the key yet |
+| `the homeserver waits before it says that there is nothing new` | comes one time in each run. each question and each answer takes seconds longer than it must, see [a faster homeserver](#a-faster-homeserver) |
 | `no good sync`, `the bot cannot be reached` | the homeserver or orca is away. the bridge tries again by itself |
 | a line with `level=ERROR` | something was lost or needs you |
 

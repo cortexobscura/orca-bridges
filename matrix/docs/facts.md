@@ -193,7 +193,7 @@ As a second wall, the HTTP client refuses each request while the transaction is 
 |---|---|---|
 | First cross-signing keys of an account | No password. | Checked |
 | Other keys for the same account | It asks for the password, and refuses a wrong one. | Checked |
-| Sync with a wait of 0 | It took 5 seconds. With `client_sync_timeout_min` at 0 it answers at once. The test container sets this. | Checked |
+| Sync with a wait of 0 | It took 5 seconds. Tuwunel raises each shorter wait to `timeout_min` under `[global.client.sync]`, and the default is 5000 ms. At 0 it answers at once, and at 500 after half a second. The test container sets 0. `client_sync_timeout_min` under `[global]` is the older name. Version 2 still takes it, but not both names in one file. | Checked. That both names in one file are refused: docs of Tuwunel |
 | Many logins with a password from one address | It refuses them after a while with `M_LIMIT_EXCEEDED`. The test container has a higher limit. | Checked |
 | Messages to a device after a kill of the bot | They come again until the bot uses the next token. | Checked |
 | A change of the members that ended a batch | It comes again, with the same event ID, as `state` of the next batch. The bridge must know that it had it, or it leaves out the first text after somebody has left. It keeps the IDs in the memory. When it starts again between the two batches, that text is left out, and the owner hears of it. | Checked, "9 a third person, and the bot out of the room" |

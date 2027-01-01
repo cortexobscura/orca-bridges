@@ -141,7 +141,7 @@ func startServer(ctx context.Context, image string) (*server, error) {
 		"SERVER_NAME=example.org", "DATABASE_PATH=/var/lib/tuwunel", "ADDRESS=0.0.0.0", "PORT=8008",
 		"ALLOW_REGISTRATION=true", "REGISTRATION_TOKEN=" + testToken, "ALLOW_FEDERATION=false", "TRUSTED_SERVERS=[]",
 		// a sync with no wait takes 5 seconds without this.
-		"CLIENT_SYNC_TIMEOUT_MIN=0",
+		"CLIENT__SYNC__TIMEOUT_MIN=0",
 		// all people of the proofs log in from one address.
 		"RATE_LIMITING__LOGIN__ADDRESS__BURST_COUNT=1000",
 	} {
