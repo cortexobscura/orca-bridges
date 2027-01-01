@@ -104,6 +104,12 @@ type state struct {
 	Account string `json:"account"`
 	Halt    *halt  `json:"halt,omitempty"`
 	Link    link   `json:"link"`
+	// ArchiveOff is true from the moment when the bridge saw that the server keeps no
+	// messages, until it turned that on.
+	ArchiveOff bool `json:"archive_off,omitempty"`
+	// Seen is until when the bridge has read the archive, by the clock of the server. It can
+	// be up to a day old.
+	Seen time.Time `json:"seen,omitzero"`
 	// Owners has the owners by their address, from their first login of the bot on.
 	Owners map[string]owner `json:"owners,omitempty"`
 	// Full is true from the first message that the queue had no room for, until the next one

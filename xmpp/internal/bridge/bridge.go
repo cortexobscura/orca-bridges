@@ -186,6 +186,9 @@ func (b *Bridge) saved(level slog.Level, text string, args ...any) {
 // save writes the state file, and then the lines that waited for it.
 func (b *Bridge) save() error {
 	b.trimAnswers()
+	if !b.in.seen.IsZero() {
+		b.store.Seen = wall(b.in.seen)
+	}
 	if err := b.store.save(); err != nil {
 		return err
 	}
@@ -211,6 +214,7 @@ func (b *Bridge) launch(ctx context.Context) error {
 			return err
 		}
 		b.show(now)
+		b.clock(ctx)
 	}
 	return b.work(ctx)
 }
@@ -220,7 +224,8 @@ func (b *Bridge) expire() error {
 	b.wake(time.Now())
 	b.countStrangers(time.Now())
 	questions, answers := b.expireQuestions(time.Now()), b.expireAnswers(time.Now())
-	if questions || answers {
+	// Nothing else writes the state when nobody writes to the bot.
+	if questions || answers || b.in.seen.Sub(b.store.Seen) > seenWait {
 		return b.save()
 	}
 	return nil

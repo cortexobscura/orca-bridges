@@ -26,6 +26,8 @@ const (
 	steady = 2 * time.Minute
 	// showWait is how long the work at a login can keep the bot from going online.
 	showWait = 20 * time.Second
+	// clockWait must be shorter than the time that a server keeps messages.
+	clockWait = 24 * time.Hour
 	// strangerWait is the time between two lines in the log about strangers.
 	strangerWait = 10 * time.Minute
 )
@@ -36,10 +38,14 @@ type network struct {
 	shown bool          // it is online
 	ears  *ears
 	busy  bool
-	fails int
-	after time.Time // of the next login
+	// clocking is true while the bridge asks for the time.
+	clocking bool
+	fails    int
+	after    time.Time // of the next login
 	// base is the time of the server at the moment at, of the newest login.
 	base, at time.Time
+	// clocked is when base was asked for. It is at, or later in a long session.
+	clocked time.Time
 	// ring says that an ear heard something.
 	ring chan struct{}
 	// last is the tick before, see wake.
@@ -91,7 +97,7 @@ func (b *Bridge) now() time.Time {
 	if b.net.base.IsZero() {
 		return wall(time.Now())
 	}
-	return b.net.base.Add(time.Since(b.net.at))
+	return b.net.base.Add(time.Since(b.net.clocked))
 }
 
 // connect logs in and checks the server.
@@ -100,9 +106,10 @@ func (b *Bridge) connect(ctx context.Context, now time.Time) {
 		return
 	}
 	b.net.busy = true
+	off := b.store.ArchiveOff
 	e := &ears{self: b.cfg.Account, owners: b.cfg.Owners, ring: b.net.ring, requests: map[string]bool{}}
 	b.start(func() func() error {
-		s, base, warning, err := b.enter(ctx, e)
+		s, base, first, warning, err := b.enter(ctx, e, off)
 		at := time.Now()
 		return func() error {
 			b.net.busy = false
@@ -110,25 +117,90 @@ func (b *Bridge) connect(ctx context.Context, now time.Time) {
 				if ctx.Err() != nil {
 					return nil
 				}
+				if errors.Is(err, chat.ErrArchiveOff) {
+					return b.archiveOff()
+				}
 				return b.down(nil, err)
 			}
-			b.net.s, b.net.shown, b.net.ears, b.net.base, b.net.at = s, false, e, base, at
+			b.net.s, b.net.shown, b.net.ears, b.net.base, b.net.at, b.net.clocked = s, false, e, base, at, at
 			b.in.next = time.Time{}
 			state := b.store
 			if state.Owners == nil {
 				state.Owners = map[string]owner{}
 			}
+			// What came while the archive was off, or what the server took away since the last
+			// look, is lost. Some servers turn the archive on by themselves when a client asks
+			// for it, and then only an empty one tells it.
+			lost := !state.Seen.IsZero() && (first.IsZero() || first.After(state.Seen))
+			if lost {
+				b.missed()
+			}
 			for _, o := range b.cfg.Owners {
 				if _, known := state.Owners[o]; !known {
 					state.Owners[o] = owner{From: base, Inbox: chat.Inbox{With: o, Time: base}}
 					b.saved(slog.LevelInfo, "a new owner. what they wrote before this moment is no question", "owner", o)
+					if off || first.IsZero() {
+						state.Last++
+						state.note(o, state.Last, sayMissed)
+					}
 				}
 			}
 			if warning != "" && warning != state.Link.Warning {
 				b.saved(slog.LevelWarn, warning)
 			}
+			state.ArchiveOff = false
 			state.Link = link{Online: true, Since: wall(time.Now()), Warning: warning}
 			return b.save()
+		}
+	})
+}
+
+// missed tells the owners that messages may be gone.
+func (b *Bridge) missed() {
+	for _, o := range b.cfg.Owners {
+		if _, known := b.store.Owners[o]; known {
+			b.saved(slog.LevelWarn, "the server may not have kept all messages since the last look, and the owner hears it", "owner", o)
+			b.store.Last++
+			b.store.note(o, b.store.Last, sayMissed)
+		}
+	}
+}
+
+// archiveOff writes down that the archive is off, and the next login turns it on. So the
+// owners hear of it also when the bridge dies between the two.
+func (b *Bridge) archiveOff() error {
+	b.saved(slog.LevelWarn, "the archive of the bot is off, so the bridge turns it on")
+	b.store.ArchiveOff = true
+	if out := b.store.Outbox; len(out) > 0 && out[0].Going {
+		b.giveUp(&out[0], sayPart) // the archive cannot say if it arrived
+	}
+	b.missed()
+	return b.save()
+}
+
+// clock asks for the time of the server again after a day. The message for that also stays in
+// the archive. So an archive that the server did not cut always has something that is older
+// than the last look, also when nobody writes for weeks.
+func (b *Bridge) clock(ctx context.Context) {
+	if b.net.clocking || time.Since(b.net.clocked) < clockWait {
+		return
+	}
+	b.net.clocking = true
+	s := b.net.s
+	b.start(func() func() error {
+		ctx, cancel := context.WithTimeout(ctx, pingTime)
+		defer cancel()
+		base, err := s.Clock(ctx)
+		at := time.Now()
+		return func() error {
+			b.net.clocking = false
+			if err != nil {
+				return b.down(s, err)
+			}
+			if s == b.net.s {
+				b.net.base, b.net.clocked = base, at
+			}
+			return nil
 		}
 	})
 }
@@ -155,12 +227,13 @@ func (b *Bridge) show(now time.Time) {
 }
 
 // enter does the steps of a login, and does not go online. Nothing of the bot goes out
-// before the last one.
-func (b *Bridge) enter(ctx context.Context, e *ears) (s *chat.Session, now time.Time, warning string, err error) {
+// before the last one. off says that the state knows of an archive that is off. first is the
+// time of the oldest message in the archive.
+func (b *Bridge) enter(ctx context.Context, e *ears, off bool) (s *chat.Session, now, first time.Time, warning string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, loginTime)
 	defer cancel()
 	if s, err = b.login(ctx, e.on); err != nil {
-		return nil, now, "", err
+		return nil, now, first, "", err
 	}
 	session := s
 	defer func() {
@@ -168,16 +241,22 @@ func (b *Bridge) enter(ctx context.Context, e *ears) (s *chat.Session, now time.
 			session.Cut()
 		}
 	}()
-	if err = s.Archive(ctx); err != nil {
-		return nil, now, "", err
+	if err = s.Archive(ctx); off && errors.Is(err, chat.ErrArchiveOff) {
+		err = s.Enable(ctx)
+	}
+	if err != nil {
+		return nil, now, first, "", err
+	}
+	if first, err = s.First(ctx); err != nil {
+		return nil, now, first, "", err
 	}
 	if warning, err = s.Guard(ctx, append(slices.Clone(b.cfg.Owners), b.cfg.Account)); err != nil {
-		return nil, now, "", err
+		return nil, now, first, "", err
 	}
 	if now, err = s.Clock(ctx); err != nil {
-		return nil, now, "", err
+		return nil, now, first, "", err
 	}
-	return s, now, warning, nil
+	return s, now, first, warning, nil
 }
 
 // final says why no new login may follow an error, or "".

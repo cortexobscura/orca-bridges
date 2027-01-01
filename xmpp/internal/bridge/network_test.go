@@ -75,11 +75,15 @@ func TestStopsForGood(t *testing.T) {
 	}
 }
 
-// Without an archive, the bridge does not work, but a repair of the server is enough.
+// Without an archive, the bridge does not work, but a repair of the server is enough. One that
+// is off is turned on, but nobody who is left out on purpose is let in.
 func TestNoArchive(t *testing.T) {
 	for name, spoil := range map[string]func(f *fakeServer){
-		"none": func(f *fakeServer) { f.deny["urn:xmpp:mam:2 prefs"] = "service-unavailable" },
-		"off":  func(f *fakeServer) { f.prefs = "roster" },
+		"none":                        func(f *fakeServer) { f.deny["urn:xmpp:mam:2 prefs"] = "service-unavailable" },
+		"off, and the server refuses": func(f *fakeServer) { f.prefs, f.deny["set prefs"] = "never", "not-allowed" },
+		"off, and it stays off":       func(f *fakeServer) { f.prefs, f.stuck = "roster", true },
+		"off, and somebody is out":    func(f *fakeServer) { f.prefs, f.never = "never", "<jid>"+alice+"</jid>" },
+		"somebody is out":             func(f *fakeServer) { f.never = "<jid>" + alice + "</jid>" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			in(t, func(t *testing.T, w *world) {

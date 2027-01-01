@@ -93,7 +93,9 @@ type fakeServer struct {
 	// refuse is an error for a login, and deny the condition for an iq with this namespace.
 	refuse error
 	deny   map[string]string
-	prefs  string // of the archive
+	prefs  string // of the archive. it keeps nothing when this is not "always"
+	never  string // who is left out
+	stuck  bool   // the archive takes an order to turn it on, and does nothing
 	quiet  bool   // no live messages come
 	stored string // what comes each time when the bot goes online
 	// noAfter makes the archive refuse each look that starts later than this, with noWhy.
@@ -104,6 +106,8 @@ type fakeServer struct {
 	// fault says what happens to a message of the bot: "" is nothing, "lost" keeps it and ends
 	// the connection, "cut" ends it before, and "mute" keeps it and says nothing more.
 	fault func(n int) string
+	// onEnable runs when the bot turned the archive on.
+	onEnable func()
 	// onSend runs when a message of the bot comes.
 	onSend func()
 }
@@ -136,6 +140,9 @@ func (f *fakeServer) now() time.Time { return time.Now().Add(f.skew) }
 // keep puts a message into the archive.
 func (f *fakeServer) keep(at time.Time, from, to, name, inner string) stored {
 	s := stored{id: at.UnixMicro(), from: from, to: to, name: name, inner: inner}
+	if f.prefs != "always" {
+		return s
+	}
 	for n := len(f.archive); n > 0 && f.archive[n-1].id >= s.id && at == f.now(); n-- {
 		s.id++ // the clock of the test can stand still
 	}
@@ -263,7 +270,19 @@ func (f *fakeServer) iq(c *serverConn, n *el) {
 	}
 	switch key {
 	case "urn:xmpp:mam:2 prefs":
-		answer = "<prefs xmlns='urn:xmpp:mam:2' default='" + f.prefs + "'/>"
+		if n.attr("type") == "set" {
+			if no := f.deny["set prefs"]; no != "" {
+				c.send(fmt.Sprintf("<iq type='error' id='%s'><error type='cancel'><%s xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></iq>", n.attr("id"), no))
+				return
+			}
+			if !f.stuck {
+				f.prefs = q.attr("default")
+			}
+			if f.onEnable != nil {
+				f.onEnable()
+			}
+		}
+		answer = "<prefs xmlns='urn:xmpp:mam:2' default='" + f.prefs + "'><always/><never>" + f.never + "</never></prefs>"
 	case "urn:xmpp:mam:2 query":
 		if answer = f.page(c, q); answer == "" {
 			c.send(fmt.Sprintf("<iq type='error' id='%s'><error type='cancel'><%s xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></iq>", n.attr("id"), f.noWhy))
@@ -322,7 +341,7 @@ func (f *fakeServer) page(c *serverConn, q *el) string {
 		if other == kali {
 			other = bare(s.to)
 		}
-		if other == fields["with"] && s.id > after && !time.UnixMicro(s.id).Before(start) {
+		if (other == fields["with"] || fields["with"] == "") && s.id > after && !time.UnixMicro(s.id).Before(start) {
 			found = append(found, s)
 		}
 	}
@@ -360,6 +379,14 @@ func (f *fakeServer) old(from, text string, ago time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.keep(f.now().Add(-ago), from+"/phone", kali, chat.ID(), "<body>"+chat.Escape(text)+"</body>")
+}
+
+// expire takes away what is older than this, as the server does each day.
+func (f *fakeServer) expire(age time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	end := f.now().Add(-age).UnixMicro()
+	f.archive = slices.DeleteFunc(f.archive, func(s stored) bool { return s.id < end })
 }
 
 // live sends xml to the session of the bot, if there is one.
@@ -580,6 +607,8 @@ func in(t *testing.T, test func(t *testing.T, w *world)) {
 			t.Fatal(err)
 		}
 		w.orca.reply = func(n int) string { return fmt.Sprint("answer ", n) }
+		// the account is not a new one.
+		w.server.old(mallory, "old", 100*24*time.Hour)
 		test(t, w)
 		_ = w.stop()
 	})

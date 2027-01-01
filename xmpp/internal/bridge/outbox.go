@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -161,6 +162,8 @@ func (b *Bridge) look(ctx context.Context, a answer) {
 				return nil
 			}
 			switch {
+			case errors.Is(err, errGone):
+				b.giveUp(a, sayPart)
 			case chat.Denied(err):
 				b.log.Warn("the archive refuses a look for a message", "message", a.N, "error", err)
 				b.out.after = time.Now().Add(b.backoff(b.out.rejects))
@@ -185,6 +188,10 @@ func (b *Bridge) look(ctx context.Context, a answer) {
 	})
 }
 
+// errGone says that the archive begins after the send. So that the part is not there shows
+// nothing.
+var errGone = errors.New("the archive does not go back to the send")
+
 // find looks until the part is there, or until there were enough looks that did not find it.
 func find(ctx context.Context, s *chat.Session, to string, p sending, noes int) (bool, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, lookTime)
@@ -195,7 +202,11 @@ func find(ctx context.Context, s *chat.Session, to string, p sending, noes int) 
 			return there, noes, err
 		}
 		if noes++; noes >= looks {
-			return false, noes, nil
+			first, err := s.First(ctx)
+			if err == nil && (first.IsZero() || first.After(p.Since)) {
+				err = errGone
+			}
+			return false, noes, err
 		}
 		select {
 		case <-ctx.Done():

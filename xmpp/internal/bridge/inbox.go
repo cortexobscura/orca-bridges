@@ -21,11 +21,14 @@ const (
 	sayBusy      = "Too many of your messages wait, so I did not take this one. I take no more until the bot has answered one. Please send it again later."
 	sayLong      = "Your message is too long for me, so I did not take it. Please send it in shorter ones."
 	sayOld       = "A message of yours is more than a day old, so I did not use it. Please send it again if you still need it."
+	sayMissed    = "I may have missed messages that you sent before now, because the server did not keep them. Please send again what got no answer."
 	sayFile      = "I cannot read files, so the bot does not get it. Please write it as text."
 	sayEncrypted = "I cannot read your message, because it is encrypted. In Monal, open the details of this chat (tap the name at the top), turn encryption off, and send the message again."
 )
 
 const (
+	// seenWait is how old state.Seen can be.
+	seenWait = 24 * time.Hour
 	// A bell brings the next look, and this is for a bell that did not come. It is also the
 	// ping that finds a dead connection.
 	lookWait = time.Minute
@@ -60,6 +63,7 @@ type inbox struct {
 	again bool // one more look soon
 	more  bool // the last look had too much for one write, and the next one goes on
 	done  time.Time
+	seen  time.Time // all that is older was read, by the clock of the server
 }
 
 // message is one of the archive that went through the gate.
@@ -85,14 +89,17 @@ func (b *Bridge) read(ctx context.Context, now time.Time) {
 		o.Inbox.Done = maps.Clone(o.Inbox.Done)
 		places[address] = o
 	}
-	s := b.net.s
+	s, begin := b.net.s, b.now()
 	b.start(func() func() error {
 		found, seen, more, err := look(ctx, s, places)
 		return func() error {
 			b.in.busy, b.in.done, b.in.more = false, time.Now(), more
 			if more {
 				b.in.next = time.Time{}
-			} else if again && b.in.next.After(b.in.done.Add(againWait)) {
+			} else if err == nil {
+				b.in.seen = begin
+			}
+			if !more && again && b.in.next.After(b.in.done.Add(againWait)) {
 				b.in.next = b.in.done.Add(againWait)
 			}
 			if seen > 0 {

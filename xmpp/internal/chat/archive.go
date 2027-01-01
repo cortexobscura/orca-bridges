@@ -156,6 +156,25 @@ func (s *Session) All(ctx context.Context, q Query) (all []Item, err error) {
 // ErrArchive is for a server that answers, and does not keep all messages of the account.
 var ErrArchive = errors.New("the archive of this account does not keep all messages")
 
+// ErrArchiveOff is the ErrArchive that Enable can repair.
+var ErrArchiveOff = fmt.Errorf("%w: it is off", ErrArchive)
+
+// Enable turns the archive of the own account on, and looks if it is on then. The question
+// has no address, so the server can take it only for the account of the login.
+func (s *Session) Enable(ctx context.Context) error {
+	_, err := s.Ask(ctx, "", "set", "<prefs xmlns='"+mam+"' default='always'><always/><never/></prefs>")
+	if Denied(err) {
+		return fmt.Errorf("%w: the server does not turn it on: %w", ErrArchive, err)
+	}
+	if err != nil {
+		return err
+	}
+	if err = s.Archive(ctx); errors.Is(err, ErrArchiveOff) {
+		return fmt.Errorf("%w: the server took the order to turn it on, and it is still off", ErrArchive)
+	}
+	return err
+}
+
 // Archive fails when the server does not keep all messages of this account.
 func (s *Session) Archive(ctx context.Context) error {
 	n, err := s.Ask(ctx, "", "get", "<prefs xmlns='"+mam+"'/>")
@@ -166,13 +185,27 @@ func (s *Session) Archive(ctx context.Context) error {
 		return err
 	}
 	p := n.Child(mam, "prefs")
-	if p == nil || p.Attr["default"] != "always" {
+	if p == nil {
 		return ErrArchive
 	}
 	if never := p.Child(mam, "never"); never != nil && len(never.Nodes) > 0 {
 		return fmt.Errorf("%w: it leaves somebody out", ErrArchive)
 	}
+	if p.Attr["default"] != "always" {
+		return ErrArchiveOff
+	}
 	return nil
+}
+
+// First gives the time of the oldest message that the archive still has, of anybody, or zero
+// when it has none. A server takes old messages away, after some days or when there are too
+// many. What is newer than this is all there.
+func (s *Session) First(ctx context.Context) (time.Time, error) {
+	items, _, err := s.Page(ctx, Query{Max: 1})
+	if err != nil || len(items) == 0 {
+		return time.Time{}, err
+	}
+	return items[0].Time, nil
 }
 
 // Sent looks in the archive for a message of the bot that was sent after a time. Ask it
