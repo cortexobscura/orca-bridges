@@ -54,6 +54,9 @@ const (
 	queueAge = 24 * time.Hour
 	// toldWait is how long one word about encryption or files is enough.
 	toldWait = 10 * time.Minute
+	// toldFull in owner.Told is there from the first message that the queue had no room for,
+	// until the next one of this owner that it has room for.
+	toldFull = "full"
 )
 
 // inbox is what the bridge remembers about the looks. A restart may forget it.
@@ -190,12 +193,12 @@ func (b *Bridge) take(m message) {
 	case len(q.Text) > maxQuestion:
 		refuse("a message is too long and is not used", sayLong)
 	case len(s.Queue) >= maxQueue || s.waiting()+len(q.Text) > maxQueueBytes:
-		if !s.Full { // One word is enough for a flood.
+		if s.Owners[q.Owner].Told[toldFull].IsZero() { // One word is enough for a flood.
 			refuse("too many questions wait, so the next ones are refused", sayBusy)
+			b.told(q.Owner, toldFull, wall(time.Now()))
 		}
-		s.Full = true
 	default:
-		s.Full = false
+		b.told(q.Owner, toldFull, time.Time{})
 		// The rest of a large look can be older than what another owner wrote.
 		i := len(s.Queue)
 		for i > 0 && s.Queue[i-1].At.After(q.At) {
@@ -208,19 +211,34 @@ func (b *Bridge) take(m message) {
 
 // tell says something to an owner, one time for a burst of messages.
 func (b *Bridge) tell(address string, why chat.Reason, say string) {
-	o, now := b.store.Owners[address], wall(time.Now())
-	if ago := now.Sub(o.Told[string(why)]); ago >= 0 && ago < toldWait {
+	now := wall(time.Now())
+	if ago := now.Sub(b.store.Owners[address].Told[string(why)]); ago >= 0 && ago < toldWait {
 		return
 	}
-	o.Told = maps.Clone(o.Told)
-	if o.Told == nil {
-		o.Told = map[string]time.Time{}
-	}
-	o.Told[string(why)] = now
-	b.store.Owners[address] = o
+	b.told(address, string(why), now)
 	b.store.Last++
 	b.saved(slog.LevelInfo, "a message is not for the bot, and its owner hears why", "message", b.store.Last, "reason", why)
 	b.store.note(address, b.store.Last, say)
+}
+
+// told notes when an owner heard a word. The zero time forgets it.
+func (b *Bridge) told(address, word string, at time.Time) {
+	o := b.store.Owners[address]
+	o.Told = with(o.Told, word, at)
+	b.store.Owners[address] = o
+}
+
+// with gives a copy of a map with one change. The zero time takes the key out.
+func with(all map[string]time.Time, key string, at time.Time) map[string]time.Time {
+	all = maps.Clone(all)
+	if all == nil {
+		all = map[string]time.Time{}
+	}
+	all[key] = at
+	if at.IsZero() {
+		delete(all, key)
+	}
+	return all
 }
 
 // waiting is the size of the questions in the queue.

@@ -320,6 +320,34 @@ func TestFloodOfAnOwner(t *testing.T) {
 	})
 }
 
+// The queue is full because of one owner. The other one hears it too.
+func TestFullQueueAndTwoOwners(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		w.orca.find = errors.New("x") // no word comes for two minutes
+		w.ready()
+		for i := range maxQueue + 1 {
+			w.server.write(alice, fmt.Sprint(i))
+		}
+		w.untilGot("alice: " + sayBusy)
+		w.server.write(bob, "one")
+		w.server.write(bob, "two")
+		w.untilGot("alice: "+sayBusy, "bob: "+sayBusy)
+	})
+}
+
+// An earlier version had one mark for all owners in the state.
+func TestStateOfAnEarlierVersion(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		w.save(state{Full: true, Seen: w.server.now()})
+		w.ready()
+		w.server.write(alice, "x")
+		w.untilGot("alice: answer 1")
+		if w.state().Full {
+			t.Error("the mark stays")
+		}
+	})
+}
+
 func TestContacts(t *testing.T) {
 	in(t, func(t *testing.T, w *world) {
 		w.ready()

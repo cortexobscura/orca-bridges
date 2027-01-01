@@ -112,8 +112,7 @@ type state struct {
 	Seen time.Time `json:"seen,omitzero"`
 	// Owners has the owners by their address, from their first login of the bot on.
 	Owners map[string]owner `json:"owners,omitempty"`
-	// Full is true from the first message that the queue had no room for, until the next one
-	// that it has room for.
+	// Full is only in files of an earlier version. Told has this now, for each owner.
 	Full    bool       `json:"full,omitempty"`
 	Bot     string     `json:"bot_id,omitempty"`
 	Chat    string     `json:"chat_id,omitempty"`
@@ -144,6 +143,7 @@ func loadState(c Config) (state, error) {
 	if old.Account != c.Account {
 		return s, errors.New("state file: belongs to another account; use another state_file")
 	}
+	old.Full = false
 	for address, o := range old.Owners {
 		// Without these, each message of the archive would be a question.
 		if o.From.IsZero() || o.Inbox.Time.Before(o.From) || o.Inbox.With != address {

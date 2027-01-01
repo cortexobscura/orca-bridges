@@ -144,7 +144,7 @@ func (f *fakeServer) keep(at time.Time, from, to, name, inner string) stored {
 	if f.prefs != "always" {
 		return s
 	}
-	for n := len(f.archive); n > 0 && f.archive[n-1].id >= s.id && at == f.now(); n-- {
+	for at == f.now() && slices.ContainsFunc(f.archive, func(o stored) bool { return o.id == s.id }) {
 		s.id++ // the clock of the test can stand still
 	}
 	f.archive = append(f.archive, s)
