@@ -390,7 +390,7 @@ func (b *Bridge) answer(m orca.Message) {
 func (b *Bridge) readChats(ctx context.Context) {
 	for id, l := range b.bot.noticed {
 		q := b.store.find(id)
-		if q == nil {
+		if q == nil || q.Ended {
 			delete(b.bot.noticed, id)
 			continue
 		}
@@ -409,7 +409,7 @@ func (b *Bridge) readChats(ctx context.Context) {
 					b.log.Warn("a chat could not be read", "question", id, "error", err, "retry_in", retry)
 				}
 				q := b.store.find(id)
-				if q == nil || !ended { // Or the answer came.
+				if q == nil || q.Ended || !ended { // Or the answer came.
 					return nil
 				}
 				delete(b.bot.noticed, id)
@@ -441,22 +441,40 @@ func (b *Bridge) unanswered(q question, say string) {
 }
 
 // deliver closes a question and puts its answer in the outbox. The caller saves both
-// in one write. mail is the id of the mail that had it, or "".
+// in one write. mail is the id of the mail that had it, or "" when it is from the chat.
+// The bot can work on after such a text, so one reply by mail can still follow it, see
+// Noted.
 func (b *Bridge) deliver(q question, text, mail string) {
 	s := b.store
-	b.bot.answered.Add(q.N, mail, mailbox.Asked{ID: q.ID, Chat: q.Chat})
+	print := bottext.Print(b.secrets, text)
 	s.settle(q.ID)
+	if mail == "" {
+		// The bot can work on after its turn, and then reply. So the question stays for
+		// the first reply by mail, and holds nothing up.
+		late := q
+		late.Ended, late.Noted = true, print
+		s.Late = append(s.Late, late)
+		delete(b.bot.noticed, q.ID)
+	} else {
+		b.bot.answered.Add(q.N, mail, mailbox.Asked{ID: q.ID, Chat: q.Chat})
+		if q.Noted == print {
+			b.saved(slog.LevelInfo, "a late reply is not sent, because the text from the chat was the same", "message", q.N, "question", q.ID)
+			return
+		}
+	}
 	if b.secrets.In(text) {
 		b.log.Warn("a secret was removed from an answer", "message", q.N, "question", q.ID)
 	}
 	clear := answerText(b.secrets, text)
-	b.saved(slog.LevelInfo, "answer", "message", q.N, "question", q.ID, "chars", utf8.RuneCountInString(text), "seconds", int(time.Since(q.Sent).Seconds()))
+	b.saved(slog.LevelInfo, "answer", "message", q.N, "question", q.ID, "chars", utf8.RuneCountInString(text), "seconds", int(time.Since(q.Sent).Seconds()), "from_chat", mail == "")
 	switch emoji := bottext.Reaction(text); {
 	case strings.TrimSpace(text) == bottext.Silent:
 	case emoji != "": // A text, because clients show reactions in different ways.
 		s.say(q.to(), q.N, emoji)
 	case clear == "" || strings.TrimSpace(text) == "NO_REPLY":
-		s.note(q.to(), q.N, sayNothing)
+		if q.Noted == "" { // Else the owner has a text already.
+			s.note(q.to(), q.N, sayNothing)
+		}
 	default:
 		s.say(q.to(), q.N, clear)
 	}
@@ -514,8 +532,10 @@ func (b *Bridge) expireQuestions(now time.Time) (changed bool) {
 		return old
 	})
 	for len(s.Late) > mailbox.MaxLate {
-		end(s.Late[0], sayPushed)
-		s.Late = slices.Delete(s.Late, 0, 1)
+		// One that has a text from the chat waits for nothing, so it goes first.
+		i := max(0, slices.IndexFunc(s.Late, func(q question) bool { return q.Noted != "" }))
+		end(s.Late[i], sayPushed)
+		s.Late = slices.Delete(s.Late, i, i+1)
 	}
 	return changed
 }
