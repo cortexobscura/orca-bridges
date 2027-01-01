@@ -1000,10 +1000,11 @@ func (b *Bridge) readMail(ctx context.Context) {
 			}
 			for _, t := range ended {
 				// An end with no text can also be a turn that just begins.
-				if q := b.store.find(t.q.ID); q == nil || q.ID != t.q.ID || t.text == "" && time.Since(t.q.Sent) < time.Minute {
+				q := b.store.find(t.q.ID)
+				if q == nil || q.ID != t.q.ID || t.text == "" && time.Since(t.q.Sent) < time.Minute {
 					continue
 				}
-				if t.q.Ended {
+				if q.Ended {
 					// No mail can come to its mailbox any more.
 					b.store.settle(t.q.ID)
 					if err := b.store.save(); err != nil {
@@ -1014,8 +1015,7 @@ func (b *Bridge) readMail(ctx context.Context) {
 				if t.q.Unsure {
 					t.text = ""
 				}
-				b.hasAnswer(t.q, "")
-				if err := b.deliver(t.q, t.text); err != nil {
+				if err := b.deliver(t.q, t.text, ""); err != nil {
 					return err
 				}
 			}
@@ -1038,7 +1038,9 @@ func (b *Bridge) giveUp(ids []string) error {
 		if !b.unread.Stays(id, time.Now(), 5*b.tick) {
 			continue
 		}
-		b.log.Warn("the answer cannot be read", "message", q.Message, "question", id)
+		if q.Noted == "" {
+			b.log.Warn("the answer cannot be read", "message", q.Message, "question", id)
+		}
 		if !q.Ended {
 			b.tell(*q, sayUnread)
 		}
@@ -1098,8 +1100,7 @@ func (b *Bridge) answer(ctx context.Context, m orca.Message) error {
 	}
 	q := b.store.find(m.ThreadID)
 	if q != nil && orca.AnswerFor(m, m.ThreadID, q.chat(m.ThreadID)) {
-		b.hasAnswer(*q, m.ID)
-		return b.deliver(*q, m.Body)
+		return b.deliver(*q, m.Body, m.ID)
 	}
 	if q == nil || !orca.NoticeFor(m, m.ThreadID, q.chat(m.ThreadID)) {
 		b.log.Debug("mail for no open question", "mail", m.ID)
@@ -1122,8 +1123,8 @@ func (b *Bridge) answer(ctx context.Context, m orca.Message) error {
 	return nil
 }
 
-// hasAnswer notes that a question has its answer, from the mail with this id, or
-// from the chat when it is "". An answer to either attempt counts.
+// hasAnswer notes that a question has its answer, from the mail with this id. An answer
+// to either attempt counts.
 func (b *Bridge) hasAnswer(q question, mail string) {
 	var asked []mailbox.Asked
 	for _, a := range q.attempts() {
@@ -1148,7 +1149,7 @@ func (b *Bridge) repeated(m orca.Message) bool {
 func (b *Bridge) readChats(ctx context.Context) {
 	for id, l := range b.noticed {
 		q := b.store.find(id)
-		if q == nil {
+		if q == nil || q.Ended {
 			delete(b.noticed, id)
 			continue
 		}
@@ -1163,7 +1164,7 @@ func (b *Bridge) readChats(ctx context.Context) {
 			return func() error {
 				ended, retry := l.End(t, err, time.Now(), 5*b.tick, b.backoff)
 				q := b.store.find(id)
-				if q == nil {
+				if q == nil || q.Ended {
 					return nil // The answer came.
 				}
 				if err != nil {
@@ -1187,8 +1188,7 @@ func (b *Bridge) readChats(ctx context.Context) {
 				if bottext.Reaction(t.Text) == "" && len(split(t.Text, b.cfg.Limits.AnswerChars)) == 0 {
 					return b.unanswered(*q, sayNothing)
 				}
-				b.hasAnswer(*q, "")
-				return b.deliver(*q, t.Text)
+				return b.deliver(*q, t.Text, "")
 			}
 		})
 	}
@@ -1229,26 +1229,57 @@ func (b *Bridge) unanswered(q question, say string) error {
 	return s.save()
 }
 
-// deliver closes a question and stores its answer in one save.
-func (b *Bridge) deliver(q question, text string) error {
+// noted closes the wait for an answer after a text from the chat of the bot went out.
+// The bot can work on after its turn, and then reply. So the question stays for the
+// first reply by mail, and holds nothing up.
+func (b *Bridge) noted(q question, print string) {
+	s := b.store
+	s.settle(q.key())
+	q.Ended, q.Noted, q.Text, q.Files, q.Missed = true, print, "", nil, nil
+	s.Late = append(s.Late, q)
+	delete(b.noticed, q.ID)
+}
+
+// deliver closes a question and stores its answer in one save. mail is the id of the
+// mail that had it, or "" when it is from the chat. Then one reply by mail can still
+// follow it, see noted.
+func (b *Bridge) deliver(q question, text, mail string) error {
 	if b.reacting[q.Message] {
-		return nil // It has its answer.
+		if mail != "" {
+			// The reaction is from the chat, or repeated would know this mail. So it is a
+			// late reply, and the next look reads it again.
+			b.recheck, b.checkAfter = true, time.Now().Add(b.tick)
+		}
+		return nil
+	}
+	print := bottext.Print(secrets, text)
+	if mail != "" {
+		b.hasAnswer(q, mail)
+		if q.Noted == print {
+			b.log.Info("a late reply is not posted, because the text from the chat was the same", "message", q.Message, "question", q.key())
+			b.store.settle(q.key())
+			return b.store.save()
+		}
 	}
 	silent := strings.Contains(strings.ToUpper(secret.Clean(text)), silentForm)
 	if emoji := bottext.Reaction(text); emoji != "" {
-		b.react(q, emoji)
+		b.react(q, emoji, mail, print)
 		return nil
 	}
 	if q.Unsure && (strings.TrimSpace(text) == "NO_REPLY" || bottext.FormWord.MatchString(secret.Clean(text))) {
+		text = ""
+	}
+	if q.Noted != "" && strings.TrimSpace(text) == "NO_REPLY" {
 		text = ""
 	}
 	parts := split(text, b.cfg.Limits.AnswerChars)
 	if secrets.In(text) {
 		b.log.Warn("a secret was removed from an answer", "message", q.Message, "question", q.ID)
 	}
-	b.log.Info("answer", "message", q.Message, "question", q.ID, "chars", utf8.RuneCountInString(text), "parts", len(parts), "seconds", int(time.Since(q.Sent).Seconds()))
-	// The bot can find that nothing from an outage needs an answer any more.
-	if len(parts) == 0 && (q.Unsure || q.CatchUp && bottext.FormWord.MatchString(secret.Clean(text))) {
+	b.log.Info("answer", "message", q.Message, "question", q.ID, "chars", utf8.RuneCountInString(text), "parts", len(parts), "seconds", int(time.Since(q.Sent).Seconds()), "from_chat", mail == "")
+	// The bot can find that nothing from an outage needs an answer any more, and the
+	// channel can have a text from its chat already.
+	if len(parts) == 0 && (q.Unsure || q.Noted != "" || q.CatchUp && bottext.FormWord.MatchString(secret.Clean(text))) {
 		what := "nothing to post"
 		if silent {
 			what = "the bot stays silent"
@@ -1257,14 +1288,18 @@ func (b *Bridge) deliver(q question, text string) error {
 	} else if len(parts) == 0 || strings.TrimSpace(text) == "NO_REPLY" {
 		parts = []string{sayNothing}
 	}
-	b.store.settle(q.key())
+	if mail == "" {
+		b.noted(q, print)
+	} else {
+		b.store.settle(q.key())
+	}
 	b.store.enqueue(q.Message, time.Now(), parts...)
 	return b.store.save()
 }
 
 // react closes a question with a reaction. A stop before the end of the call
 // repeats it, which changes nothing in the channel.
-func (b *Bridge) react(q question, emoji string) {
+func (b *Bridge) react(q question, emoji, mail, print string) {
 	b.reacting[q.Message] = true
 	id := q.key()
 	b.start(func() func() error {
@@ -1279,7 +1314,11 @@ func (b *Bridge) react(q question, emoji string) {
 				b.log.Warn("reaction failed", "message", q.Message, "error", err)
 				b.tell(q, emoji) // A clear question always gets an answer.
 			}
-			b.store.settle(id)
+			if mail == "" {
+				b.noted(q, print)
+			} else {
+				b.store.settle(id)
+			}
 			return b.store.save()
 		}
 	})
@@ -1316,7 +1355,11 @@ func (b *Bridge) expire() error {
 	n := len(s.Late)
 	s.Late = slices.DeleteFunc(s.Late, func(q question) bool { return b.tooOld(q, lateAge, now) })
 	for len(s.Late) > maxLate {
-		i := max(0, slices.IndexFunc(s.Late, func(q question) bool { return q.Unsure }))
+		// One that has a text from the chat waits for nothing, so it goes first.
+		i := slices.IndexFunc(s.Late, func(q question) bool { return q.Noted != "" })
+		if i < 0 {
+			i = max(0, slices.IndexFunc(s.Late, func(q question) bool { return q.Unsure }))
+		}
 		s.Late = slices.Delete(s.Late, i, i+1)
 	}
 	if s.Outage != nil && s.Outage.trim(b.cfg.Limits, now) {

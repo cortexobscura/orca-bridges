@@ -81,6 +81,8 @@ type orcaWorld struct {
 	Truncated bool `json:"truncated"`
 	// State is what a chat says about its newest turn.
 	State string `json:"state"`
+	// Text replaces the text of the bot in the chat.
+	Text string `json:"text"`
 	// NoText leaves the text of the bot out of the chat.
 	NoText bool `json:"no_text"`
 	// Tools is how many tool calls follow the question in the chat. Approval
@@ -192,7 +194,7 @@ func fakeOrca(dir string, args []string) int {
 				entries = append(entries, map[string]any{"kind": "tool", "name": "Bash", "state": "completed"})
 			}
 			if !w.NoText {
-				entries = append(entries, map[string]any{"kind": "message", "role": "assistant", "text": "from the transcript"})
+				entries = append(entries, map[string]any{"kind": "message", "role": "assistant", "text": cmp.Or(w.Text, "from the transcript")})
 			}
 			state := w.State
 			if w.Approval {

@@ -214,9 +214,11 @@ a stop waits for a send to orca that has begun, for a minute at most.
 
 for a new version, wait until `kali status` says that no question waits. then: `kali stop`, build to the same path, `kali start`. an older version cannot read a state file with the new mailbox fields or `own_messages`.
 
-to go back to a version from before `unaddressed_messages`, remove that field and the two `unaddressed_*` limits from the configuration. also remove `offline_message` and the two `offline_*` limits. the state file needs a change only when a question is in it, or `outage`: then remove `outage`, and remove `first_message_id`, `message_ids`, `unaddressed`, `last`, `said`, `ended`, `missed`, `lost`, `catch_up`, `failed`, `files` and `files_left_out` from each entry in `queue`, `open` and `late`.
+to go back to a version from before `unaddressed_messages`, remove that field and the two `unaddressed_*` limits from the configuration. also remove `offline_message` and the two `offline_*` limits. the state file needs a change only when a question is in it, or `outage`: then remove `outage`, and remove `first_message_id`, `message_ids`, `unaddressed`, `last`, `said`, `ended`, `missed`, `lost`, `catch_up`, `failed`, `noted`, `files` and `files_left_out` from each entry in `queue`, `open` and `late`.
 
 an older version also refuses `unlinked` in the state file. it is there only while an answer without its reply link waits to be posted: remove it from each entry in `outbox`.
+
+it also cannot read a state file with `noted`. the bridge writes this field when the channel got a text from the chat of the bot and a reply can still come, for a day at most. the older version then stops with an error and changes nothing. to go back at such a time, stop the bridge and remove `noted` from each entry in `late` of the state file. nothing is lost: the reply still comes.
 
 the log is `~/Library/Logs/kali/kali.log`. at 1 mib it moves to `kali.log.1`, and three old files stay. the report of a program crash goes to `kali.log.crash`.
 
@@ -341,6 +343,7 @@ each other message of an owner goes to the bot too, marked as not clearly addres
 - a 👀 reaction: the bridge has the question.
 - the answer, as a reply, or one emoji as a reaction, for example for a "thanks". a long answer comes in more than one message, and is cut after 6000 characters.
 - "no answer yet": the bot needs longer than 10 minutes. the answer still comes if it arrives in one day.
+- a text from the chat of the bot, and later the answer: the bot can end its turn with a text such as "i started", and work on. the user gets this text at once, and the first reply that comes within a day after it. when the reply is the same text again, it is not posted. this is only for a message that is clearly for the bot.
 - "the bot ended its turn, but i cannot read its answer from here": the bot worked for so long that orca no longer shows the bridge your question. the answer can be in the chat in orca. please ask again.
 - "i do not know if the bot got your question": the bridge or orca stopped in the middle of the send. the bridge does not send it again.
 - "the bot could not answer, because its turn failed": see [when the turn of the bot fails](#when-the-turn-of-the-bot-fails).

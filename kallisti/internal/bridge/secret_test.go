@@ -96,7 +96,7 @@ func TestSecretInTheChatOfTheBot(t *testing.T) {
 	}
 	defer s.close()
 	b.store = s
-	if err = b.deliver(question{ID: "msg_q1", Message: 11}, goodPAT); err != nil {
+	if err = b.deliver(question{ID: "msg_q1", Message: 11}, goodPAT, ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(s.Outbox) != 1 || s.Outbox[0].Text != removed {
