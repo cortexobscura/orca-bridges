@@ -449,7 +449,9 @@ func (b *Bridge) endedTurn(t turn, now time.Time) {
 	if q.Ended {
 		// the text can be the rest of the turn that failed, so it is not sent. the
 		// owner knows that the turn ended.
-		b.log.Warn("a late answer is not sent, because it is only in the chat", "message", q.Reply, "question", q.ID, "chars", utf8.RuneCountInString(t.text))
+		if q.Noted != bottext.Print(b.secrets, t.text) {
+			b.log.Warn("a late answer is not sent, because it is only in the chat", "message", q.Reply, "question", q.ID, "chars", utf8.RuneCountInString(t.text))
+		}
 		b.state.done(t.q.ID)
 		b.changed = true
 		return
@@ -574,7 +576,7 @@ const lookGap = 5 * time.Second
 func (b *Bridge) readChats(ctx context.Context) {
 	for id, l := range b.bot.noticed {
 		q := b.state.find(id)
-		if q == nil {
+		if q == nil || q.Ended {
 			delete(b.bot.noticed, id)
 			continue
 		}
@@ -593,7 +595,7 @@ func (b *Bridge) readChats(ctx context.Context) {
 				if err != nil && ctx.Err() == nil {
 					b.log.Warn("a chat could not be read", "question", id, "error", err, "retry_in", retry)
 				}
-				if q == nil || !ended { // or the answer came
+				if q == nil || q.Ended || !ended { // or the answer came
 					return nil
 				}
 				delete(b.bot.noticed, id)
@@ -633,24 +635,40 @@ func (b *Bridge) isAnswer(text string) bool {
 
 // deliver closes a question and puts its answer into the outbox. The caller saves
 // both in one write, so a kill leaves the question or the answer, and never none.
-// mail is the id of the mail that had it, or "".
+// mail is the id of the mail that had it, or "" when it is from the chat. The bot can
+// work on after such a text, so one reply by mail can still follow it, see Noted.
 func (b *Bridge) deliver(q question, text, mail string) {
 	s, now := &b.state, b.now()
-	b.bot.answered.Add(q.Reply, mail, mailbox.Asked{ID: q.ID, Chat: q.Chat})
-	parts := split(b.secrets, text)
+	parts, print := split(b.secrets, text), bottext.Print(b.secrets, text)
+	s.done(q.ID)
+	b.changed = true
+	if mail == "" {
+		// The bot can work on after its turn, and then reply. So the question stays for
+		// the first reply by mail, and holds nothing up.
+		late := q
+		late.Ended, late.Noted = true, print
+		s.Late = append(s.Late, late)
+		delete(b.bot.noticed, q.ID)
+	} else {
+		b.bot.answered.Add(q.Reply, mail, mailbox.Asked{ID: q.ID, Chat: q.Chat})
+		if q.Noted == print {
+			b.log.Info("a late reply is not sent, because the text from the chat was the same", "message", q.Reply, "question", q.ID)
+			return
+		}
+	}
 	if b.secrets.In(text) {
 		b.log.Warn("a secret was removed from an answer", "message", q.Reply, "question", q.ID)
 	}
-	b.log.Info("answer", "message", q.Reply, "question", q.ID, "chars", utf8.RuneCountInString(text), "parts", len(parts), "seconds", int(now.Sub(q.Sent).Seconds()))
-	s.done(q.ID)
-	b.changed = true
+	b.log.Info("answer", "message", q.Reply, "question", q.ID, "chars", utf8.RuneCountInString(text), "parts", len(parts), "seconds", int(now.Sub(q.Sent).Seconds()), "from_chat", mail == "")
 	switch emoji := bottext.Reaction(text); {
 	case emoji != "":
 		// a text and no reaction, because the homeserver can read a reaction.
 		s.answer(q.Reply, now, emoji)
 	case strings.TrimSpace(text) == silentForm:
 	case len(parts) == 0 || strings.TrimSpace(text) == "NO_REPLY":
-		s.note(q.Reply, now, sayNothing)
+		if q.Noted == "" { // else the owner has a text already
+			s.note(q.Reply, now, sayNothing)
+		}
 	default:
 		s.answer(q.Reply, now, parts...)
 	}
@@ -702,19 +720,21 @@ func (b *Bridge) expireQuestions(now time.Time) {
 			return false
 		}
 		b.changed = true
-		b.log.Info("no answer came within a day, and none is accepted any more", "message", q.Reply, "question", q.ID)
+		b.log.Info("a day is over, and no answer to this question is accepted any more", "message", q.Reply, "question", q.ID)
 		if !q.Ended {
 			s.note(q.Reply, now, sayTooLate)
 		}
 		return true
 	})
 	for len(s.Late) > maxLate {
-		q := s.Late[0]
-		b.log.Warn("too many questions wait for a late answer, so none is accepted for the oldest", "message", q.Reply, "question", q.ID)
+		// one that has a text from the chat waits for nothing, so it goes first.
+		i := max(0, slices.IndexFunc(s.Late, func(q question) bool { return q.Noted != "" }))
+		q := s.Late[i]
+		b.log.Warn("too many questions wait for a late answer, so none is accepted for this one", "message", q.Reply, "question", q.ID)
 		if !q.Ended {
 			s.note(q.Reply, now, sayPushed)
 		}
-		s.Late, b.changed = slices.Delete(s.Late, 0, 1), true
+		s.Late, b.changed = slices.Delete(s.Late, i, i+1), true
 	}
 	if len(s.asked()) == 0 {
 		// nobody reads mail now, so nothing else ends the fault.

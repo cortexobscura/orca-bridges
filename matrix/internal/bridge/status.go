@@ -176,8 +176,17 @@ func (s *state) report(say func(name, format string, args ...any)) {
 	if s.Open != nil {
 		say("question", "the bot has one since %s", at(s.Open.Sent))
 	}
-	if len(s.Late) > 0 {
-		say("late", "%d question(s) with no answer yet", len(s.Late))
+	noted := 0
+	for _, q := range s.Late {
+		if q.Noted != "" {
+			noted++
+		}
+	}
+	if n := len(s.Late) - noted; n > 0 {
+		say("late", "%d question(s) with no answer yet", n)
+	}
+	if noted > 0 {
+		say("reply", "one can still come to %d question(s), after a text from the chat of the bot", noted)
 	}
 	if s.Outage != nil {
 		say("bot", "it cannot be reached since %s", at(s.Outage.Since))

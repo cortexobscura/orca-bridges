@@ -100,6 +100,7 @@ it works until ctrl-c, and writes its log to the terminal. the log has no text, 
 - **you edit or delete a message** before the bot has it: the bridge leaves it out, with what you wrote within seconds of it, and tells you. after that it changes nothing.
 - **the answer** is a reply to your last message, as plain text. a long one comes in up to 5 parts, and says when something is cut. an answer that is one emoji comes as a text, because the homeserver can read a reaction.
 - **no answer after 10 minutes:** the bridge says so, and the next question can go. an answer that comes within a day still reaches you.
+- **a text, and later the answer.** the bot can end its turn with a text that is only in its chat, such as "i started", and work on. you get this text at once, and the first reply that comes within a day after it. when the reply is the same text again, it is not sent. the next question does not wait for it.
 - **secrets** that have a known form are taken out of an answer, and `[removed]` is in their place. so are the token and the store key of the bot. this is against accidents, and not against a bot that wants to tell one.
 - **what the bridge itself says** starts with `[bridge]` and is a notice (`m.notice`). an answer of the bot is never one.
 - **orca is off:** you are told one time, and your messages wait for up to a day.
@@ -167,6 +168,7 @@ it also says what waits, since when a question is open, and since when orca or t
 | `owner`, `owner key` | the pairing, and if the homeserver still shows your key. **CHANGED** means that you or somebody else made a new identity |
 | `room` | if the room is encrypted and has you and the bot alone |
 | `waiting`, `question`, `late` | what is on its way in both directions |
+| `reply` | the bot gave you a text from its chat, and a reply can still come. nothing waits for it |
 | `bot`, `answers`, `network`, `silence` | something is away or in the way now. with none of these lines, all is well |
 | `bridge` | if a bridge runs, as which process, and if the service started it |
 | `service` | if the service is installed, and if it is on |
@@ -261,6 +263,7 @@ these commands need `~/.local/bin` in your `PATH`. if it is not there, run `expo
 **the way back** is the same with the old version, on the present folder. **do not put an old copy of the folder in its place**, see [below](#when-something-is-lost). two things can be in the way:
 
 - a version from before the service does not know the command that the service calls. do `uninstall` before you go back to one, and use `run`.
+- an older version cannot read a state file with `noted`. the bridge writes this field when you got a text from the chat of the bot and a reply can still come, for a day at most. the older version then stops with an error and changes nothing. to go back at such a time, stop the bridge and remove `noted` from each entry in `late` of `state.json`. nothing is lost: the reply still comes.
 - a new version can change `crypto.db` or `state.json` in a way that an old one cannot read. then the old one stops with an error about that file and changes nothing. go forward again, or begin anew with the old one: delete `login.json`, `state.json` and `crypto.db` with its `-wal` and `-shm`, then `setup` and `pair`. what waited is lost, and the bot has a new master key. log its old device out in a client.
 
 ## move to another computer
@@ -270,7 +273,7 @@ these commands need `~/.local/bin` in your `PATH`. if it is not there, run `expo
 **two computers with one folder break the encryption, and nothing stops them.** so the old one ends first.
 
 1. on the new computer, install orca with your bot, and build kali-matrix of the same version or a newer one.
-2. on the old one, wait until `kali-matrix status` has no line `waiting`, `question` or `late`.
+2. on the old one, wait until `kali-matrix status` has no line `waiting`, `question` or `late`. a line `reply` is no reason to wait, but a reply that comes after the move is only in the chat in orca.
 3. on the old one: `kali-matrix uninstall`. `status` must say that no bridge runs. then rename the folder, so that it cannot start by mistake:
 
    ```sh
