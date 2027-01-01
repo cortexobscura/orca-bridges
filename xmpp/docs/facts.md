@@ -1,6 +1,6 @@
 # XMPP facts for a bot that answers one to one chats
 
-Date: 2027-01-01. This is step 1 of a bridge between XMPP and an Orca bot: find out what a real server does, before a bridge is built on it. There is no bridge yet.
+Date: 2027-01-01. This is step 1 of a bridge between XMPP and an Orca bot: find out what a real server does, before a bridge is built on it. The bridge is in the same folder, see its [README](../README.md).
 
 **Tested with ejabberd, made for Monal. Other servers and other clients are not tested.** The app itself is not tested either: what Monal sends is from its source, and the probe sends the same.
 
@@ -82,6 +82,7 @@ Why not the others, in short: [gosrc.io/xmpp](https://github.com/FluuxIO/go-xmpp
 
 - **A privacy list** ([XEP-0016](https://xmpp.org/extensions/xep-0016.html)) that allows only the owners and the bot itself. ejabberd then drops all else of a stranger before it reaches the bot: messages, requests and questions. It is not in the archive either, and the stranger gets an error. Checked, also with the element above. The list must not allow the domain of the server, or it allows each account of it. XEP-0016 is deprecated, but ejabberd has it in the module `mod_privacy`.
 - A wait that gets longer between two logins.
+- **All work before the bot says that it is online.** ejabberd keeps what came while the bot was away, and sends it at that moment. So one such message ends each new session at once. Before it, the archive and a send work already. Seen in the run of the bridge with 26.12, which then had no more than 5 milliseconds for each session.
 
 The bridge changes only its own list. It knows it by its name and by its form, and leaves a default list of somebody else as it is. Checked, also on a server without `mod_privacy`.
 
@@ -165,7 +166,7 @@ The look starts a minute before the time of the send. This time must come from t
 | A line that is silent, as after a change of the network | nothing shows it, no error comes. Only a ping with a limit for the wait does. Checked |
 | A message that went into the dead line | it is in the archive. Checked |
 | `mod_ping` | ejabberd does not ping by itself in its default (source) |
-| A restart of ejabberd | nothing is lost. Checked with both |
+| A restart of ejabberd | the archive of the sender has all that got an answer to its ping. Checked with both. In the archive of the other person, **the newest message was gone once,** in about 20 restarts that came milliseconds after it. That was with SQLite, on a busy computer |
 | **ejabberd is killed** in the moment after a message | with Mnesia the newest message can be gone, although the ping had its answer. With SQLite it was there. Seen in each run, and no proof fails on it |
 
 So use the SQL archive when you can. ejabberd itself says at its start that Mnesia is not recommended for the archive.
@@ -181,6 +182,7 @@ So use the SQL archive when you can. ejabberd itself says at its start that Mnes
 | One message of more than 262144 bytes | `policy-violation`, and the connection ends. It counts **after escaping:** 52408 signs `&` are too much. Checked |
 | Speed | the first 20000 bytes are free, then it is 3000 bytes in a second. 40000 bytes took 9 seconds. Checked |
 | A second login with the same resource | the older one ends with `conflict`. Checked |
+| `kick_session`, with which an admin ends a session | the bot gets `conflict` too, so it looks like a second copy. Seen in the run of the bridge |
 | Sessions of one account | 10 (source) |
 
 Both limits are from the example, and the admin can change them. An answer of 64 KiB needs about 15 seconds at this speed. **The ping after an answer must wait as long as its bytes need,** or a slow answer looks like a lost one. Parts of about 8000 bytes keep each wait short. They arrive in order, because one connection sends them, so they need no numbers.

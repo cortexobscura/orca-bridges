@@ -1,28 +1,196 @@
-# xmpp
+# kali-xmpp
 
-a probe for a bridge between xmpp and an orca bot. **there is no bridge yet.**
+a go bridge between xmpp and an orca bot, for one to one chats.
 
-the probe finds out what a real server does, so that the bridge can be built on facts: who wrote a message, what must be ignored, and how no message is lost and none is handled two times. all results are in [docs/facts.md](docs/facts.md).
+an owner writes to the bot in a chat app, and the bot answers in the same chat. only messages from accounts of your own list reach the bot, and they are on the server of the bot. everybody else gets no answer.
 
-**tested with ejabberd, made for monal. other servers and clients are not tested.** the app itself is not tested either.
+status: **built, not in real use.**
 
-the bridge will be for one to one chats with the owners, on the server of the bot, over tls. rooms, files and omemo are not planned for its first version.
+- **seen to work in a lab:** the built program with a fake orca bot, against a real ejabberd 26.04 and 26.12 in a closed network. see [development](#development) for what that run does.
+- **not tested:** a real server on the internet, the app itself, the real orca bot, long use, and all of [this list](#not-tested).
+
+**tested with ejabberd, made for monal. other servers and clients are not tested.** what the server really does is in [docs/facts.md](docs/facts.md), and the probe that found it out is in this folder too.
+
+## what to know before you start it
+
+- **the bot acts as you on this machine.** an owner can order all work with a message, also a push, a merge and a deploy, with no confirmation in orca. only deletes, credentials and changes of access need one. the bridge tells the bot this rule and to share no secrets. that is a request to the model, not a control: the permission settings of the bot are the control.
+- **the messages are not encrypted from end to end.** tls protects them on the way. the admin of the server can read all of them, and so can each person who can read its files. the server keeps them. so [omemo must be off](#turn-encryption-off-for-the-bot) in the chat with the bot.
+- **who runs the server can write as you.** the bridge believes the server when it says who wrote a message. so use only a server that you trust as much as yourself, best your own.
+- **who has the password of your account is you.** the bridge cannot see the difference.
+- **an owner is an address, and nothing else.** when an account of your list is deleted and somebody else registers the same name, they are the owner. so turn open registration off, or take the address out of the list first.
+- **with more than one account in `owner_accounts`, all of them are owners in full.** they share one chat with the bot. an answer goes only to the one who asked, but the bot knows all of it. put in only accounts of one person, or of people who trust each other fully.
+- **the password of the bot is its whole account.** xmpp has no token with fewer rights. so the bot needs an account of its own.
+- questions and answers stay in orca's own history too.
+
+## setup
+
+you need go 1.27.5, a running orca on this computer with a bot and with a folder as a workspace, and an account for the bot on the server where your own account is.
+
+### the server
+
+- a certificate that this computer trusts, for the domain of the bot. there is no option to go without tls or without this check.
+- an archive that keeps all messages of the bot, `mod_mam`. in ejabberd: `mod_mam: {assume_mam_usage: true, default: always}`. use a sql database for it: with mnesia, a crash of the server can lose the newest message. without such an archive the bridge does not start.
+- `mod_privacy`, when you can. the bridge then tells the server to drop all that comes from others than the owners. without it the bridge works, and `status` has a warning: strangers then reach the bridge, which drops what they write, but they can make it busy or end its connection. no message is lost then, but an answer can need some minutes.
+- no open registration, see [above](#what-to-know-before-you-start-it).
+
+### the account of the bot
+
+make an account of its own for the bot, with a long random password that you use nowhere else. do not use your own one, and do not log in as the bot with an app: an app can publish omemo keys, and then monal encrypts with no warning. the bridge never does that.
+
+the address of each owner can have only `a` to `z`, numbers and `. _ - + = ~` in front of the `@`.
+
+### the bridge
+
+1. build it at a path that stays:
+
+   ```
+   git clone https://github.com/cortexobscura/orca-bridges
+   cd orca-bridges/xmpp
+   mkdir -p ~/.local/bin
+   go build -trimpath -o ~/.local/bin/kali-xmpp ./cmd/kali-xmpp
+   ```
+
+2. put the password in a file that only you can read. paste it after the last command, and end with enter and ctrl-d, so that it is not in the history of your shell:
+
+   ```
+   mkdir -p ~/.config/kali-xmpp && chmod 700 ~/.config/kali-xmpp
+   (umask 077 && cat > ~/.config/kali-xmpp/password)
+   ```
+
+3. copy [config.example.json](config.example.json) to `~/.config/kali-xmpp/config.json` and fill it in:
+
+   | field | value |
+   |---|---|
+   | `account` | the address of the bot, such as `kali@example.org` |
+   | `password_file` | from step 2. the mode must be 0600 or less |
+   | `owner_accounts` | 1 to 5 addresses on the domain of the bot, and not the one of the bot. each one can order all work, see [above](#what-to-know-before-you-start-it) |
+   | `tls` | `direct`, which is tls from the first byte, or `starttls`. without the field it is `direct` |
+   | `host` | optional: the name or the ip address of the server, when it is not the domain of the bot. the certificate must be for the domain all the same. the bridge does not look for srv records |
+   | `port` | optional: without it, 5223 for `direct` and 5222 for `starttls` |
+   | `bot_id` | the bot's id, without `bot:`. `orca bot list` prints it |
+   | `chat_id` | `new`: the bridge starts its own chat and remembers it. or the id of an open chat, but not the home chat |
+   | `mailbox_workspace` | a folder that orca has as a workspace. the bridge opens a terminal there for the answers of the bot. keep it open and type nothing in it |
+   | `state_file` | where the bridge keeps its state |
+   | `orca_bin` | optional: the path of the orca cli |
+
+   all paths are absolute.
+
+4. check it. this calls neither orca nor the server:
+
+   ```
+   ~/.local/bin/kali-xmpp -config ~/.config/kali-xmpp/config.json -check-config
+   ```
+
+5. start it, and stop it with ctrl-c. `-v` logs more, with no text of messages:
+
+   ```
+   ~/.local/bin/kali-xmpp -config ~/.config/kali-xmpp/config.json -v
+   ```
+
+   the log must say `online`. messages from before this first login are no questions. neither are messages of a new owner from before the login that first had them in the list. the clock of the server counts.
+
+### turn encryption off for the bot
+
+monal turns omemo on for each new chat, and the bot cannot read omemo. so do this one time on each device:
+
+1. add the bot as a contact. the bridge accepts the request of an owner, and then you see when the bot is online.
+2. open the chat. when monal says "No OMEMO keys found", tap "Disable Encryption". or tap the name at the top, and turn encryption off in the details.
+
+this is from the source of monal, and was not tried on a phone. when you forget it, the bot answers one time with what to do, and your message must be sent again.
+
+## start at login
+
+this uses launchd, so it works only on macos.
+
+| command | what it does |
+|---|---|
+| `kali-xmpp install` | starts the bridge now and at each login |
+| `kali-xmpp status` | says what runs, if the server is connected, what is not good and what waits, and shows the last log lines. the exit code is 1 when no bridge runs |
+| `kali-xmpp stop` | stops the bridge until the next login |
+| `kali-xmpp start` | starts it again |
+| `kali-xmpp resume` | lets the bridge start again after it [stopped for good](#when-it-stops-for-good). it starts nothing by itself |
+| `kali-xmpp uninstall` | ends the automatic start. the configuration, the password, the state and the log stay |
+| `kali-xmpp plist` | prints the launchd file and changes nothing |
+
+the log is `~/Library/Logs/kali-xmpp/kali-xmpp.log`. it has no text of messages, no password and no address of a stranger. it can have the addresses of your own list.
+
+## what the owner sees
+
+- the answer, as plain text in the same chat. a long one comes in parts of about 8000 bytes, in order. it is cut after 64 KiB.
+- `No answer yet`: the bot needs longer than 10 minutes. the answer still comes within a day.
+- `The bot is offline right now`: orca is closed. your messages wait, and the bot gets them when it is back.
+- `I do not know if the bot got your question`: something ended in the middle of the send. it is not sent again, because the bot can have it. ask again when no answer comes.
+- `I do not know if my last answer arrived in full`: the connection ended ten times in the middle of the same part, so the bridge gave it up. all of it is in the chat in orca.
+- `I cannot read your message, because it is encrypted`: with what to do in monal. it comes one time in 10 minutes, not for each message.
+- `I cannot read files`: the same for a picture or another file. the bot gets only text.
+- `The server did not take my last answer`: it is in the chat in orca.
+- a short word when a message is more than a day old or longer than 32 KiB, or when more than 100 or more than 1 MiB of them wait. those are not used.
+
+each message is a question of its own. there is one at a time with the bot, and the others wait in the order in which they came.
+
+## what it does to be safe
+
+- **who wrote a message.** the server writes the sender, and nobody can forge it. the bridge cuts the device off and compares the rest byte for byte with your list.
+- **what it takes.** only the plain text of a one to one chat. corrections, retractions, reactions, forwarded messages, copies from other devices, rooms, receipts and typing signs are dropped with no word.
+- **strangers.** the server drops them when it has privacy lists. the bridge changes only the list that it made itself, and leaves another one as it is. the bridge drops them too, in any case: a line in the log each 10 minutes at most, with a number and no address.
+- **no question is lost, and none is handled two times.** the orders come only from the archive of the server. a live message only says that it is time to look. the bridge looks at each login, at each live message and each minute. a message and its place go into the state file in one write.
+- **an answer is sent one time.** its id is in the state file before it goes out. when the connection ends before the server said that it has it, the bridge logs in again with the same resource, which ends the old connection, and looks into the archive. it sends again only when the message is really not there. an error of this look is no "not there".
+- **to whom it answers.** only the address of the owner who asked. the answer is text: xml in it does nothing. signs that turn the direction of the text around are taken out.
+- **the password** is read from its file and is used only for the login, over tls, with a method that does not send it. it is in no log, no error, no process argument and not in the state file.
+- **it does not hammer the server.** the wait between two logins grows to about a minute, with some chance in it.
+- **secrets.** the bridge takes known forms of tokens and keys, and its own password, out of an answer. this is against accidents only.
+- **one copy.** a second bridge with the same state file does not start. one with another state file and the same account ends the first one, which then stops for good.
+
+### when it stops for good
+
+two things need you, and a new try would only make them worse:
+
+- **the server does not take the login,** most of the time because of a wrong password. more tries can get your address shut out.
+- **`conflict`:** something logged in as the bot with the same resource, such as a second bridge. an admin who ends the session of the bot looks the same.
+
+the bridge then stops, and does not start again, also not at a login. `kali-xmpp status` says why. repair it, run `kali-xmpp resume`, and start the bridge. nothing that you wrote in the meantime is lost, when it is less than a day old.
+
+when the archive is missing or leaves somebody out, the bridge stops too, but needs no `resume`: repair the server and start it.
+
+## what it cannot do
+
+- omemo, rooms, files, corrections and typing signs, and owners on other servers. a correction of a message that was handled changes nothing.
+- when a server restarts within milliseconds after your message, the message can be missing in the archive of the bot. this was seen one time, see [docs/facts.md](docs/facts.md). no answer comes then: send it again.
+- when a crash comes in the middle of a send to orca, nobody knows if the bot has the question. the owner gets a word, and it is not sent again.
+- two messages with the same time in the archive, the same sender and the same id of the app count as one.
+- an owner who is taken out of the list can still see when the bot is online. remove the contact on the server.
+- a login adds one empty message to the chat of the bot with itself. the bridge reads the clock of the server from it.
+- the bot cannot write by itself. it can only answer.
+
+### not tested
+
+- the service with the real launchd. a job of ci does this on a pull request.
+- monal on a phone: the way to turn encryption off, how a long answer looks, and its push.
+- other servers and clients, federation, and a real certificate authority.
+- a mac that really sleeps for hours. the tests have a clock that jumps, and a line that is silent.
+- a server whose clock jumps back, a loss of power, a full disk, and a connection that is open for days.
 
 ## development
 
-`make check` runs what ci runs. the tests use a small server of their own, and need no container.
+`make check` runs what ci runs. the tests use a small server with the faults that a real one does not make, and a fake orca. it needs no container.
 
-`make live` needs docker with compose, and openssl. it takes less than a minute, and is not in ci:
+`make live` needs docker with compose, and openssl. it takes about a minute, and is not in ci:
 
 ```
 make live
 ```
 
-it starts one ejabberd with throwaway accounts and a certificate that it makes, runs all proofs, and removes all at the end. the network has no way out and no open port. the probe does not start on a network with a way out, so it cannot reach a real server. to see one group only: `lab/live.sh -only tls`. the server is ejabberd 26.04, and `EJABBERD=26.12 make live` takes the newer one.
+it starts two ejabberd, each in a network of its own with no way out and no open port, with throwaway accounts and a certificate that it makes, and removes all at the end. the servers are ejabberd 26.04, and `EJABBERD=26.12 make live` takes the newer one. two things run there at the same time:
 
-- `internal/chat` is a small client for one account: the login, the messages, the archive with the place of the bot in it, and the gate that says what is an order.
-- `internal/lab` makes the accounts, and has a proxy that breaks a connection at the right moment.
-- `cmd/xmpp-probe` has the proofs.
+- **the built bridge** with a fake orca: a first start, strangers with and without a privacy list, encrypted messages, an answer full of xml, a long answer, a kill with an open question and one in the middle of an answer, connections that end before and after the server took an answer, a restart of the server, a second bridge, and a wrong password. to run only this: `lab/live.sh bridge`
+- **the probe,** `cmd/xmpp-probe`: a program that finds out what a real server does. the results are in [docs/facts.md](docs/facts.md). it does not start on a network with a way out, so it cannot reach a real server. to see one group only: `lab/live.sh -only tls`
+
+`make service` tests the service with the real launchd of this user. it is made for the runner of ci.
+
+- `internal/chat` is a small client for one account: the login, the messages, the archive with the place of the bot in it, the privacy list, and the gate that says what is an order.
+- `internal/bridge` has the state and all rules of the bridge. `orca.go` there is nearly the same as in the irc and fediverse bridges.
+- `internal/service` is the work with launchd.
+- `internal/lab` makes the accounts of the lab, and has a proxy that breaks a connection at the right moment.
 
 ## dependencies
 
