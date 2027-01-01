@@ -13,8 +13,8 @@ import (
 )
 
 // TestOnlyThisPackageHasTheLibrary keeps the dependencies of this bridge, the ssh
-// client of sshchat, the irc library of the irc part and the html parser of the
-// fediverse part out of the rest of the repository, which has the standard library alone. A folder of the list can import
+// client of sshchat, the irc library of the irc part, the html parser of the
+// fediverse part and the xmpp library of the xmpp part out of the rest of the repository, which has the standard library alone. A folder of the list can import
 // only what stands there, and what is below that. The test reads each go file, so no build tag and no name of a system
 // hides an import, and a saved result of the test does not count after a change of any
 // of them.
@@ -30,6 +30,8 @@ func TestOnlyThisPackageHasTheLibrary(t *testing.T) {
 		"matrix/internal/matrix":            {"go.mau.fi/util", "maunium.net/go/mautrix", "modernc.org/sqlite"},
 		"matrix/internal/matrix/matrixtest": {"maunium.net/go/mautrix"},
 		"sshchat/internal/room":             {"golang.org/x/crypto/ssh"},
+		"xmpp/cmd/xmpp-probe":               {"mellium.im/xmpp"},
+		"xmpp/internal/chat":                {"mellium.im/sasl", "mellium.im/xmpp"},
 	}
 	root := filepath.Join("..", "..", "..")
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
