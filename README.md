@@ -9,7 +9,7 @@ bridges between chat networks and an [orca](https://github.com/stablyai/orca) bo
 | [matrix/](matrix/README.md) | matrix: one person, in an encrypted room | in its test week: it runs as a service, in real use since 2026-12-28. not stable yet |
 | [sshchat/](sshchat/README.md) | ssh-chat: one room of an ssh-chat-v2 server, for its owners | in real use since 2026-12-29: it runs as a service, against a server on the same computer. not stable yet |
 | [irc/](irc/README.md) | irc: direct messages and channels on an ergo server, for its owners | in real use since 2026-12-30, as a service since 2026-12-31. not stable yet |
-| [fediverse/](fediverse/README.md) | the fediverse: direct posts, over the mastodon api, for its owners | built, not in real use yet. tested against two gotosocial servers in a closed lab |
+| [fediverse/](fediverse/README.md) | the fediverse: direct posts, over the mastodon api, for its owners | in real use since 2026-12-31, as a service since 2027-01-01. not stable yet |
 | | xmpp | planned |
 
 there is no imessage bridge here, because orca is getting its own imessage support.

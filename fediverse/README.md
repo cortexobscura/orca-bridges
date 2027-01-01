@@ -4,10 +4,11 @@ a go bridge between the fediverse and an orca bot, for direct posts. it uses the
 
 an owner writes a direct post to the bot, from the same server or from another one, and the bot answers with a direct post. only posts from accounts of your own list reach the bot. everybody else gets no answer.
 
-status: **built, not in real use yet.**
+status: **in real use since 2026-12-31, not stable yet.** it runs as the launchd service of [start at login](#start-at-login) since 2027-01-01.
 
+- **seen to work live:** with four server programs: gotosocial, mastodon, pleroma, and a second mastodon-compatible server.
 - **seen to work in a lab:** the built program with a fake orca bot, against two real gotosocial 0.22.6 servers that federate with each other in a closed network. see [development](#development) for what that run does.
-- **not tested:** a real orca bot, a real network, a server on the internet, long use, the service with the real launchd, and all of [this list](#not-tested).
+- **not tested:** long use, and all of [this list](#not-tested).
 
 what the servers really do is in [docs/facts.md](docs/facts.md), and the probe that found it out is in this folder too.
 
@@ -147,7 +148,7 @@ look at the account of the bot and at the settings of its server first. then run
 
 ### not tested
 
-- other servers than gotosocial 0.22.6, and addresses with letters outside of a to z.
+- other server programs than the four [seen to work live](#kali-fedi), and addresses with letters outside of a to z.
 - a server that is away for a long time, a restart of a server, and a loss of power.
 - a real wrong answer: gotosocial made none in the lab. the tests make one with a small server.
 - how apps show a long answer and escaped text.
