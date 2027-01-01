@@ -73,6 +73,9 @@ type Batch struct {
 	RoomAt              int
 	// Replaced says that somebody has upgraded the paired room, see Room.
 	Replaced bool
+	// Idle is how long the homeserver took to say that there is nothing, although it was
+	// asked not to wait. It is 0 when there was something, or when it was asked to wait.
+	Idle time.Duration
 
 	changes []id.EventID
 }
@@ -110,7 +113,9 @@ func (c *Client) Listen(ctx context.Context, wait time.Duration, wake <-chan str
 	if !c.synced {
 		wait = 0
 	}
+	start := time.Now()
 	resp, err := c.poll(ctx, wait, wake)
+	took := time.Since(start)
 	if err != nil {
 		return err
 	}
@@ -153,6 +158,9 @@ func (c *Client) Listen(ctx context.Context, wait time.Duration, wake <-chan str
 		return err
 	}
 	batch.Lost = lost
+	if wait == 0 && len(resp.ToDevice.Events) == 0 && resp.DeviceLists.IsZero() && resp.Rooms.IsZero() {
+		batch.Idle = took
+	}
 	if err = take(batch); err != nil {
 		return err
 	}

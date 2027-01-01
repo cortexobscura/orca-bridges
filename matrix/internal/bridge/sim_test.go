@@ -70,6 +70,7 @@ type sim struct {
 	synced  bool             // there was a good sync in this run
 	woken   time.Duration    // how long the machine slept since the last sync
 	lag     time.Duration    // of each sync
+	floor   time.Duration    // the shortest wait of a sync with no news
 
 	// orca
 	offline   bool
@@ -386,8 +387,9 @@ func (h *simHome) Listen(_ context.Context, wait time.Duration, _ <-chan struct{
 	if w.away != nil {
 		return w.away
 	}
+	start := w.clock
 	if len(w.batches) == 0 {
-		w.wait(wait)
+		w.wait(max(wait, w.floor))
 	}
 	w.clock = w.clock.Add(w.lag)
 	w.happens()
@@ -395,6 +397,8 @@ func (h *simHome) Listen(_ context.Context, wait time.Duration, _ <-chan struct{
 	n := len(w.batches)
 	if n > 0 {
 		b = w.batches[0]
+	} else if wait == 0 {
+		b.Idle = w.clock.Sub(start)
 	}
 	if err := take(b); err != nil {
 		return err

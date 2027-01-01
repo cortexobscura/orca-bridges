@@ -35,6 +35,12 @@ const (
 	lookEach = 5 * time.Minute
 	// awayAfter is how long the homeserver must be away for the status to say it.
 	awayAfter = time.Minute
+	// Tuwunel makes each wait for news at least 5 seconds long, when its settings do not
+	// say another time. An answer with nothing in it that takes between these two times,
+	// although the bridge asked for no wait, is a sign of that. One that takes longer is
+	// the sign of another problem.
+	idleMin = 4500 * time.Millisecond
+	idleMax = 8 * time.Second
 )
 
 // tokenWaits are the pauses after a homeserver has refused the login of the bot. One
@@ -94,6 +100,8 @@ type Bridge struct {
 	// refusals counts how often the homeserver refused the login since the last good
 	// sync. See tokenWaits.
 	refusals int
+	// idled says that the log has the warning about idleMin.
+	idled bool
 	// wakeAt is when the bridge has something to do, also with no news. See at.
 	wakeAt  time.Time
 	leaving bool
@@ -415,6 +423,7 @@ func (b *Bridge) listen(ctx context.Context, result bool) error {
 	}
 	err := b.home.Listen(ctx, wait, wake, func(batch matrix.Batch) error {
 		news = len(batch.Messages)+len(batch.Refused)+len(batch.Deleted)+len(batch.Invites) > 0 || batch.Room
+		b.noteIdle(batch.Idle)
 		return b.take(ctx, batch)
 	})
 	took := b.now().Sub(start)
@@ -462,6 +471,17 @@ func (b *Bridge) listen(ctx context.Context, result bool) error {
 		b.pause(ctx, pollMin, b.wake)
 	}
 	return nil
+}
+
+// noteIdle warns one time in each run when the homeserver waits although it was asked
+// not to. There is such a sync before each question and before each part of an answer.
+func (b *Bridge) noteIdle(took time.Duration) {
+	if b.idled || took < idleMin || took >= idleMax {
+		return
+	}
+	b.idled = true
+	b.log.Warn("the homeserver waits before it says that there is nothing new, and this makes each question and each answer slower",
+		"took", took.Round(100*time.Millisecond), "setting", "timeout_min under [global.client.sync] of tuwunel, see the readme")
 }
 
 // fatal returns an error after which the bridge must end. The next start goes on

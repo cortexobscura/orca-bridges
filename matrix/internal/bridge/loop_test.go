@@ -35,6 +35,56 @@ func TestOneAnswer(t *testing.T) {
 	}
 }
 
+// A homeserver that waits when it was asked not to makes each question and each answer
+// slower. The log says it one time in each run, and only when the time fits the setting.
+func TestHomeserverThatWaits(t *testing.T) {
+	t.Parallel()
+	const warning = "the homeserver waits"
+	two := func(w *sim) {
+		w.reply = func(int) (string, bool) { return "hi", true }
+		w.says("one")
+		w.works(2 * time.Minute)
+		w.says("two")
+		w.works(2 * time.Minute)
+	}
+	for _, one := range []struct {
+		floor, lag time.Duration
+		want       int
+	}{
+		{0, 0, 0}, {500 * time.Millisecond, 0, 0}, {5 * time.Second, 0, 1}, {5 * time.Second, 800 * time.Millisecond, 1}, {0, 20 * time.Second, 0},
+	} {
+		w := newSim(t)
+		w.floor, w.lag = one.floor, one.lag
+		two(w)
+		if got := strings.Count(w.log.String(), warning); got != one.want {
+			t.Errorf("%+v: %d warnings:\n%s", one, got, w.log.String())
+		}
+		if one.want == 0 {
+			continue
+		}
+		if !strings.Contains(w.log.String(), "timeout_min under [global.client.sync]") {
+			t.Errorf("the warning does not name the setting:\n%s", w.log.String())
+		}
+		w.begins()
+		two(w)
+		if got := strings.Count(w.log.String(), warning); got != 2*one.want {
+			t.Errorf("%+v: %d warnings after a new start", one, got)
+		}
+	}
+	// the news came late, and not the answer: no sync of it was an empty one.
+	w := newSim(t)
+	w.works(time.Second)
+	w.lag = 5 * time.Second
+	w.says("one")
+	w.current = false // so the next sync has no wait
+	if err := w.round(w.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.state.Queue) != 1 || strings.Contains(w.log.String(), warning) {
+		t.Errorf("%d messages, and the log:\n%s", len(w.state.Queue), w.log.String())
+	}
+}
+
 // The process dies at each side of each effect. Each text of the owner reaches the
 // bot at most one time. Each answer reaches the owner one time, or the owner is told.
 func TestKilledAnywhere(t *testing.T) {
