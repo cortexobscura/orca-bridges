@@ -2,6 +2,8 @@ package chat
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -92,9 +94,11 @@ func (s *Session) Page(ctx context.Context, q Query) (items []Item, last bool, e
 }
 
 // key tells two messages apart that have one id. The address is the one that the server
-// wrote, with the resource.
+// wrote, with the resource. The id of the sender can be as long as a message, so the key has
+// only a hash of it.
 func (i Item) key() string {
-	return i.ID + " " + i.Message.Attr["from"] + " " + i.Message.Attr["id"]
+	h := sha256.Sum256([]byte(i.Message.Attr["from"] + " " + i.Message.Attr["id"]))
+	return i.ID + " " + hex.EncodeToString(h[:12])
 }
 
 // walk reads the archive from the start of the query to its end, and gives each message one
@@ -220,13 +224,10 @@ func (b *Inbox) Read(ctx context.Context, s *Session, size int, handle func(Item
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
 	for key, at := range b.Done {
 		if at.Before(b.Time.Add(-2 * overlap)) {
 			delete(b.Done, key)
 		}
 	}
-	return nil
+	return err
 }
