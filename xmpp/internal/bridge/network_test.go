@@ -137,7 +137,8 @@ func TestWaits(t *testing.T) {
 func TestDeadLine(t *testing.T) {
 	in(t, func(t *testing.T, w *world) {
 		w.ready()
-		time.Sleep(3 * time.Minute)
+		// not in the middle of a look: one that waits for a page has the limit lookTime.
+		time.Sleep(3*time.Minute + lookWait/2)
 		w.server.set(func() { w.server.conn.mute = true })
 		w.server.write(alice, "one")
 		begin := time.Now()
