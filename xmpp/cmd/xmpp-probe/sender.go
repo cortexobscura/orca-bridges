@@ -275,18 +275,6 @@ func (h *home) library(ctx context.Context, address string) (*xmpp.Session, erro
 	return chat.Library(ctx, h.Options(address, "one", nil))
 }
 
-// privacyList lets only some addresses write to the bot. The server drops the rest. Its
-// own domain must not be in the list: that is each account of the server.
-func privacyList(owners ...string) string {
-	var b strings.Builder
-	b.WriteString("<query xmlns='jabber:iq:privacy'><list name='owners'>")
-	for i, o := range owners {
-		fmt.Fprintf(&b, "<item type='jid' value='%s' action='allow' order='%d'/>", o, i+1)
-	}
-	b.WriteString("<item action='deny' order='99'/></list></query>")
-	return b.String()
-}
-
 func privacy(ctx context.Context, h *home) error {
 	bot, owner, err := h.people(ctx, first)
 	if err != nil {
@@ -296,10 +284,8 @@ func privacy(ctx context.Context, h *home) error {
 	if err != nil {
 		return err
 	}
-	if _, err = bot.Ask(ctx, "", "set", privacyList(owner.address, bot.address)); err != nil {
-		return err
-	}
-	if _, err = bot.Ask(ctx, "", "set", "<query xmlns='jabber:iq:privacy'><default name='owners'/></query>"); err != nil {
+	warning, err := bot.Guard(ctx, []string{owner.address, bot.address})
+	if err = errors.Join(err, expect(warning == "", "%s", warning)); err != nil {
 		return err
 	}
 	// a new session has the list from its start.
@@ -357,4 +343,90 @@ func privacy(ctx context.Context, h *home) error {
 		h.note("the stranger gets an error: %s", back.Attr["type"])
 	}
 	return nil
+}
+
+// guard has the cases in which the bot must leave a list alone, or cannot have one.
+func guard(ctx context.Context, h *home) error {
+	const list = "<query xmlns='jabber:iq:privacy'>"
+	for _, one := range []struct{ name, domain, before, warning string }{
+		{"a list of somebody else with the same name", sql, "<list name='kali-xmpp'><item action='allow' order='1'/></list>", "not from this bridge"},
+		{"another default list", sql, "<list name='mine'><item action='allow' order='1'/></list>", "works only while the bot is online"},
+		{"a server without them", open, "", "no privacy lists"},
+	} {
+		bot, err := h.person(ctx, "bot", one.domain)
+		if err != nil {
+			return err
+		}
+		read := func() (string, error) {
+			var all []string
+			for _, q := range []string{"", "<list name='mine'/>", "<list name='kali-xmpp'/>"} {
+				n, err := bot.Ask(ctx, "", "get", list+q+"</query>")
+				if e := (*chat.Error)(nil); err != nil && !errors.As(err, &e) {
+					return "", err
+				}
+				if q == "" && one.domain == sql { // what is active in this session may change
+					n = n.Child("jabber:iq:privacy", "query").Child("jabber:iq:privacy", "default")
+				}
+				if q == "" || strings.Contains(one.before, strings.Trim(q, "</>")) {
+					all = append(all, show(n))
+				}
+			}
+			return strings.Join(all, "\n"), nil
+		}
+		if one.before != "" {
+			if _, err = bot.Ask(ctx, "", "set", list+one.before+"</query>"); err != nil {
+				return err
+			}
+		}
+		if strings.Contains(one.before, "mine") {
+			if _, err = bot.Ask(ctx, "", "set", list+"<default name='mine'/></query>"); err != nil {
+				return err
+			}
+		}
+		before, err := read()
+		if err != nil {
+			return err
+		}
+		warning, err := bot.Guard(ctx, []string{"owner@" + one.domain, bot.address})
+		if err != nil {
+			return err
+		}
+		after, err := read()
+		h.note("%s: %s", one.name, warning)
+		if err = errors.Join(err, expect(strings.Contains(warning, one.warning), "the warning is %q", warning), expect(before == after, "%s: before\n%s\nafter\n%s", one.name, before, after)); err != nil {
+			return err
+		}
+	}
+	// the own list follows the owners, also when it is the default one.
+	bot, err := h.person(ctx, "bot", sql)
+	if err != nil {
+		return err
+	}
+	owner, err := h.person(ctx, "owner", sql)
+	if err != nil {
+		return err
+	}
+	for _, allowed := range [][]string{{"nobody@sql.test", bot.address}, {owner.address, bot.address}, {owner.address, bot.address}} {
+		if warning, err := bot.Guard(ctx, allowed); err != nil || warning != "" {
+			return fmt.Errorf("a list of the bot itself: %q, %w", warning, err)
+		}
+	}
+	id := chat.ID()
+	if err = owner.Send(ctx, bot.address, id, "hi"); err != nil {
+		return err
+	}
+	_, err = bot.message(ctx, id)
+	return err
+}
+
+func show(n *chat.Node) string {
+	if n == nil {
+		return "nothing"
+	}
+	var b strings.Builder
+	fmt.Fprint(&b, n.Name.Local, n.Attr["name"], n.Attr["type"], n.Attr["value"], n.Attr["action"], n.Attr["order"])
+	for _, c := range n.Nodes {
+		b.WriteString("(" + show(c) + ")")
+	}
+	return b.String()
 }

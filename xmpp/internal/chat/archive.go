@@ -149,18 +149,24 @@ func (s *Session) All(ctx context.Context, q Query) (all []Item, err error) {
 	return all, err
 }
 
+// ErrArchive is for a server that answers, and does not keep all messages of the account.
+var ErrArchive = errors.New("the archive of this account does not keep all messages")
+
 // Archive fails when the server does not keep all messages of this account.
 func (s *Session) Archive(ctx context.Context) error {
 	n, err := s.Ask(ctx, "", "get", "<prefs xmlns='"+mam+"'/>")
+	if Denied(err) {
+		return fmt.Errorf("%w: the server has none: %w", ErrArchive, err)
+	}
 	if err != nil {
-		return fmt.Errorf("the server has no archive for this account: %w", err)
+		return err
 	}
 	p := n.Child(mam, "prefs")
 	if p == nil || p.Attr["default"] != "always" {
-		return errors.New("the archive of this account does not keep all messages")
+		return ErrArchive
 	}
 	if never := p.Child(mam, "never"); never != nil && len(never.Nodes) > 0 {
-		return errors.New("the archive of this account leaves somebody out")
+		return fmt.Errorf("%w: it leaves somebody out", ErrArchive)
 	}
 	return nil
 }

@@ -12,6 +12,7 @@ const (
 	sql   = "sql.test"
 	bare  = "bare.test"
 	other = "other.test"
+	open  = "open.test"
 )
 
 var proofs = []proof{
@@ -25,6 +26,7 @@ var proofs = []proof{
 	{name: "sender: capitals and unusual letters", run: letters},
 	{name: "sender: what a stranger can do to the session", run: hostile},
 	{name: "sender: a privacy list keeps strangers out", run: privacy},
+	{name: "sender: the lists of somebody else stay", run: guard},
 	{name: "ignore: all that is no order", run: ignored},
 	{name: "ignore: carbons, forged and real", run: carbons},
 	{name: "missed: while the bot is away, mnesia", run: away(first)},
@@ -34,6 +36,8 @@ var proofs = []proof{
 	{name: "missed: the id of the server", run: ids},
 	{name: "missed: two messages with one id", run: twins},
 	{name: "missed: a server with no archive, and one that is off", run: noArchive},
+	{name: "missed: the clock of the server, mnesia", run: clock(first)},
+	{name: "missed: the clock of the server, sqlite", run: clock(sql)},
 	{name: "missed: a bot that is not online", run: notOnline},
 	{name: "send: a ping shows that it arrived", run: pinged},
 	{name: "send: the connection breaks, mnesia", run: broken(first)},

@@ -378,3 +378,53 @@ func twins(ctx context.Context, h *home) error {
 	}
 	return errors.New("no two messages got the same id, so this shows nothing")
 }
+
+// clock: the bot learns the time of the server from a message to itself. What an owner wrote
+// before has an older time, and what comes after has a newer one.
+func clock(domain string) steps {
+	return func(ctx context.Context, h *home) error {
+		owner, err := h.person(ctx, "owner", domain)
+		if err != nil {
+			return err
+		}
+		address, err := h.Account(ctx, "bot", domain)
+		if err != nil {
+			return err
+		}
+		if err = owner.Send(ctx, address, "before", "before"); err != nil {
+			return err
+		}
+		// it is not online yet, as in the bridge.
+		bot, err := h.login(ctx, address, "one", nil)
+		if err != nil {
+			return err
+		}
+		if _, err = bot.Guard(ctx, []string{owner.address, bot.address}); err != nil {
+			return err
+		}
+		now, err := bot.Clock(ctx)
+		if err != nil {
+			return err
+		}
+		if err = errors.Join(owner.Send(ctx, address, "after", "after"), bot.ready(ctx, 0)); err != nil {
+			return err
+		}
+		all, err := bot.All(ctx, chat.Query{With: owner.address, Max: 20})
+		if err != nil {
+			return err
+		}
+		if err = expect(len(all) == 2, "the archive has %d", len(all)); err != nil {
+			return err
+		}
+		h.note("the one before is %v older, and the one after %v newer. the clock of the server is %v behind the one of the bot",
+			now.Sub(all[0].Time), all[1].Time.Sub(now), time.Since(now).Round(time.Millisecond))
+		for _, n := range bot.got() {
+			if n.Name.Local == "message" && n.Attr["from"] == bot.Full {
+				if _, why := chat.Read(n, bot.address, []string{owner.address}); why != chat.Own {
+					return fmt.Errorf("the gate says %q for the message to itself", why)
+				}
+			}
+		}
+		return expect(all[0].Time.Before(now) && all[1].Time.After(now), "the times are %v, %v and %v", all[0].Time, now, all[1].Time)
+	}
+}

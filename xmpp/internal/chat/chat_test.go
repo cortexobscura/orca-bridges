@@ -223,3 +223,57 @@ func TestArchive(t *testing.T) {
 		}
 	}
 }
+
+// TestConflict: the end of the stream is no answer to a ping, or a message that was lost
+// would count as sent.
+func TestConflict(t *testing.T) {
+	s, f := start(t, nil)
+	go func() {
+		<-f.got
+		f.send("<stream:error xmlns:stream='http://etherx.jabber.org/streams'><conflict xmlns='urn:ietf:params:xml:ns:xmpp-streams'/></stream:error>")
+	}()
+	if err := s.Send(t.Context(), owner, "1", "hi"); err == nil {
+		t.Error("a message is sent, and the stream ended")
+	}
+	<-s.Done()
+	if e := (*Error)(nil); !errors.As(s.Err(), &e) || *e != (Error{StreamType, "conflict"}) || Denied(s.Err()) {
+		t.Error(s.Err())
+	}
+}
+
+// TestUnreadable: what a stranger wrote is in no error.
+func TestUnreadable(t *testing.T) {
+	s, f := start(t, nil)
+	f.send("<message from='mallory@chat.test/x'><\U00010000-secret")
+	go func() { _, _ = f.conn.Write([]byte("/></message>")) }()
+	<-s.Done()
+	if err := s.Err(); !errors.Is(err, ErrUnreadable) || strings.Contains(err.Error(), "secret") {
+		t.Error(err)
+	}
+}
+
+// TestManyQuestions: a stranger who asks again and again does not use up the speed that the
+// server gives the bot. A question of the server still gets its answer.
+func TestManyQuestions(t *testing.T) {
+	_, f := start(t, nil)
+	f.send("<iq type='get' id='" + strings.Repeat("x", 2000) + "' from='mallory@chat.test/x'/>")
+	go func() {
+		for range 500 {
+			_, _ = f.conn.Write([]byte("<iq type='get' id='1' from='mallory@chat.test/x'/>"))
+		}
+		_, _ = f.conn.Write([]byte("<iq type='get' id='2' from='chat.test'><ping xmlns='urn:xmpp:ping'/></iq>"))
+	}()
+	n := 0
+	for a := <-f.got; a.Attr["id"] != "2"; a = <-f.got {
+		n++
+	}
+	if n == 0 || n > 10 {
+		t.Errorf("%d answers", n)
+	}
+}
+
+func TestPatience(t *testing.T) {
+	if a, b := Patience(strings.Repeat("a", 8000)), Patience(strings.Repeat("&", 8000)); a < 33*time.Second || b < a+30*time.Second {
+		t.Error(a, b)
+	}
+}

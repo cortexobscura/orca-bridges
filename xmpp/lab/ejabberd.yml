@@ -1,11 +1,12 @@
 # the example config of ejabberd for the parts that a chat of two people uses. the
-# limits and the modules are its defaults. what is not: no federation, no web pages, four
+# limits and the modules are its defaults. what is not: no federation, no web pages, five
 # domains, and an api that only the probe may call.
 hosts:
   - chat.test   # as in the example: the archive in mnesia, and passwords in plain form
   - sql.test    # the archive in sqlite, and passwords in scram form
   - bare.test   # no archive
   - other.test  # not in the certificate
+  - open.test   # as sql.test, and with no privacy lists
 
 loglevel: warning
 certfiles: [/lab/cert.pem, /lab/key.pem]
@@ -85,6 +86,19 @@ host_config:
     default_db: sql
     auth_method: [sql]
     auth_password_format: scram
+  open.test:
+    sql_type: sqlite
+    sql_database: /opt/ejabberd/database/open.sqlite
+    default_db: sql
+    auth_method: [sql]
+    auth_password_format: scram
+    modules:
+      mod_disco: {}
+      mod_mam: {assume_mam_usage: true, default: always}
+      mod_offline: {access_max_user_messages: max_user_offline_messages}
+      mod_ping: {}
+      mod_roster: {versioning: true}
+      mod_stream_mgmt: {resend_on_timeout: if_offline}
   bare.test:
     modules:
       mod_disco: {}

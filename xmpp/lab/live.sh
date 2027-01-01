@@ -27,9 +27,9 @@ trap 'exit 1' INT TERM
 arch=$(docker version --format '{{.Server.Arch}}')
 (cd .. && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$LAB/" ./cmd/xmpp-probe)
 cp config.json "$LAB/"
-# one certificate for three of the four domains. the probe trusts it, and nothing else.
+# one certificate for four of the five domains. the probe trusts it, and nothing else.
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=xmpp-probe \
-	-addext 'subjectAltName=DNS:chat.test,DNS:sql.test,DNS:bare.test' -keyout "$LAB/key.pem" -out "$LAB/cert.pem" 2>/dev/null
+	-addext 'subjectAltName=DNS:chat.test,DNS:sql.test,DNS:bare.test,DNS:open.test' -keyout "$LAB/key.pem" -out "$LAB/cert.pem" 2>/dev/null
 openssl rand -hex 16 >"$LAB/password"
 # the server runs as another user. all of this ends with the script.
 chmod 755 "$LAB" "$LAB/xmpp-probe"

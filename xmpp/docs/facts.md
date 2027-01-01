@@ -83,6 +83,8 @@ Why not the others, in short: [gosrc.io/xmpp](https://github.com/FluuxIO/go-xmpp
 - **A privacy list** ([XEP-0016](https://xmpp.org/extensions/xep-0016.html)) that allows only the owners and the bot itself. ejabberd then drops all else of a stranger before it reaches the bot: messages, requests and questions. It is not in the archive either, and the stranger gets an error. Checked, also with the element above. The list must not allow the domain of the server, or it allows each account of it. XEP-0016 is deprecated, but ejabberd has it in the module `mod_privacy`.
 - A wait that gets longer between two logins.
 
+The bridge changes only its own list. It knows it by its name and by its form, and leaves a default list of somebody else as it is. Checked, also on a server without `mod_privacy`.
+
 The privacy list is a second wall. The gate must hold without it.
 
 ## 4. What must be ignored
@@ -127,7 +129,9 @@ The gate gives the same result for the live form and the one of the archive. Che
 - An empty page is not the end. Only `complete` is.
 - The place goes over no message that is not done. It must be saved in one write with the message.
 
-**The first start must handle nothing old.** An `Inbox` with no time reads the whole archive, so each old message would be an order. So the bridge must set the place to now at its first start, by the clock of the server and not its own. The same is true for an owner who is new in the list. The place alone is not enough, because `Inbox` goes back a minute behind it: the bridge must also keep the time of this start, and pass over what is older. The time of a message in the archive is from the clock of the server. The probe has no proof for this, it is work for the bridge.
+**The first start must handle nothing old.** An `Inbox` with no time reads the whole archive, so each old message would be an order. So the bridge must set the place to now at its first start, by the clock of the server and not its own. The same is true for an owner who is new in the list. The place alone is not enough, because `Inbox` goes back a minute behind it: the bridge must also keep the time of this start, and pass over what is older. The time of a message in the archive is from the clock of the server.
+
+**The clock of the server:** ejabberd has no module in its example that tells the time. So the bot sends an empty message with the hint `store` to its own address, and looks at its time in the archive. An owner sees nothing of it. What an owner wrote before has an older time, and what comes after it a newer one. Checked with Mnesia and SQLite, and also before the bot is online.
 
 **The archive is off by default.** `mod_mam` has `default: never` when the configuration does not say `always` (source). The example says `always`. So the bridge must check it at each login, and refuse to start without it. The server must also keep messages longer than the bridge can be away: ejabberd deletes none by itself, only with the command `delete_old_mam_messages` (source).
 

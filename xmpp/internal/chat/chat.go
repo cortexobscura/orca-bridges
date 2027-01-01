@@ -13,6 +13,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"mellium.im/sasl"
 	"mellium.im/xmpp"
 	"mellium.im/xmpp/jid"
+	"mellium.im/xmpp/stream"
 )
 
 const (
@@ -59,6 +61,9 @@ type Session struct {
 	waiting map[string]*question
 	done    chan struct{}
 	err     error
+	// The questions of others in this minute. Only listen uses them.
+	minute time.Time
+	others int
 }
 
 type question struct {
@@ -67,10 +72,35 @@ type question struct {
 	found  []Item // of the archive
 }
 
-// An Error is a refusal by the server.
+// An Error is a refusal by the server. Type is Login or Stream, or the one of a stanza.
 type Error struct{ Type, Condition string }
 
+// The types of the errors that are not about one stanza.
+const (
+	LoginType  = "login"
+	StreamType = "stream"
+)
+
 func (e *Error) Error() string { return "the server says " + e.Condition + " (" + e.Type + ")" }
+
+// Transient says that the same can work a moment later.
+func (e *Error) Transient() bool {
+	return e.Type == "wait" || e.Condition == "internal-server-error" || e.Condition == "temporary-auth-failure"
+}
+
+// ErrUnreadable is the end of a connection with xml that go does not take. The error of go
+// has words of the message in it, which can be from anybody.
+var ErrUnreadable = errors.New("the server passed on xml that this program cannot read")
+
+// Open makes a session of a connection that is logged in. Only tests use it.
+func Open(conn net.Conn, address, resource string, on func(*Node)) *Session {
+	_, domain, _ := strings.Cut(address, "@")
+	s := &Session{Self: address, Full: address + "/" + resource, Domain: domain, on: on, conn: conn, waiting: map[string]*question{}, done: make(chan struct{})}
+	d := xml.NewDecoder(conn)
+	d.DefaultSpace = client
+	go s.listen(d)
+	return s
+}
 
 // Login connects and logs in. It sends nothing of the password before the certificate of
 // the server is checked, and never the password itself: a server that knows only PLAIN is
@@ -117,6 +147,11 @@ func Login(ctx context.Context, o Options) (*Session, error) {
 	}
 	s.Full, s.TLS = in.LocalAddr().String(), in.ConnectionState()
 	s.conn = in.Conn()
+	if s.Full != full.String() {
+		// A new login could not end the old one then, see Sent.
+		_ = s.conn.Close()
+		return nil, &Error{Type: LoginType, Condition: "that the bot must have another resource"}
+	}
 	go s.listen(in.TokenReader())
 	return s, nil
 }
@@ -165,7 +200,7 @@ func refusal(err error) error {
 		case ok && first:
 			first = false
 		case ok && start.Name.Local != "text":
-			return &Error{Type: "login", Condition: start.Name.Local}
+			return &Error{Type: LoginType, Condition: start.Name.Local}
 		case err != nil || t == nil:
 			return nil
 		}
@@ -206,6 +241,16 @@ func (s *Session) listen(r xml.TokenReader) {
 			}
 		}
 	}()
+	var bad *xml.SyntaxError
+	var said stream.Error
+	switch {
+	case errors.As(err, &said):
+		err = &Error{Type: StreamType, Condition: said.Err}
+	case errors.As(err, &bad) && bad.Msg == "unexpected EOF":
+		err = io.ErrUnexpectedEOF
+	case errors.As(err, &bad):
+		err = ErrUnreadable
+	}
 	s.end(fmt.Errorf("the connection ended: %w", err))
 }
 
@@ -225,6 +270,8 @@ func (s *Session) take(n *Node) error {
 		return s.iq(n)
 	case s.archived(n):
 		return nil
+	case n.Name.Space == "http://etherx.jabber.org/streams" && n.Name.Local == "error" && len(n.Nodes) > 0:
+		return &Error{Type: StreamType, Condition: n.Nodes[0].Name.Local}
 	}
 	s.on(n)
 	return nil
@@ -247,10 +294,14 @@ func (s *Session) iq(n *Node) error {
 		}
 		return nil
 	}
+	ours := s.own(from) || from == s.Domain
+	if !ours && !s.polite(len(id)+len(from)) {
+		return nil
+	}
 	// the server gives the same error for a resource that is not there, so a stranger does
 	// not learn from it that the bot is online.
 	kind, inner := "error", `<error type='cancel'><service-unavailable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error>`
-	if n.Child("urn:xmpp:ping", "ping") != nil && (s.own(from) || from == s.Domain) {
+	if n.Child("urn:xmpp:ping", "ping") != nil && ours {
 		kind, inner = "result", ""
 	}
 	to := ""
@@ -258,6 +309,16 @@ func (s *Session) iq(n *Node) error {
 		to = " to='" + Escape(from) + "'"
 	}
 	return s.Raw(fmt.Sprintf("<iq type='%s' id='%s'%s>%s</iq>", kind, Escape(id), to, inner))
+}
+
+// polite says if a question of somebody else gets an answer. Many or large ones get none:
+// the answers would use up what the server takes from the bot, and its own messages wait.
+func (s *Session) polite(size int) bool {
+	if now := time.Now(); now.Sub(s.minute) > time.Minute {
+		s.minute, s.others = now, 0
+	}
+	s.others++
+	return s.others <= 10 && size <= 1000
 }
 
 // Raw writes xml to the server as it is. When it fails nobody knows what arrived, and the
@@ -270,7 +331,13 @@ func (s *Session) Raw(text string) error {
 		_, err = s.conn.Write([]byte(text))
 	}
 	if err != nil {
-		s.end(fmt.Errorf("the write failed: %w", err))
+		// The server can have said why it ended the connection, such as conflict. That
+		// counts more than the failed write.
+		select {
+		case <-s.done:
+		case <-time.After(time.Second):
+			s.end(fmt.Errorf("the write failed: %w", err))
+		}
 	}
 	return err
 }
@@ -356,11 +423,23 @@ func failure(n *Node) *Error {
 // connection one after the other, so after a ping it has all that was sent before.
 func (s *Session) Ping(ctx context.Context) error {
 	_, err := s.Ask(ctx, s.Domain, "get", "<ping xmlns='urn:xmpp:ping'/>")
-	if e := (*Error)(nil); errors.As(err, &e) {
+	if stanza(err) != nil {
 		return nil
 	}
 	return err
 }
+
+// stanza gives the error that the server gave as the answer to a question, and nil when the
+// connection or the login ended.
+func stanza(err error) *Error {
+	if e := (*Error)(nil); errors.As(err, &e) && e.Type != StreamType && e.Type != LoginType {
+		return e
+	}
+	return nil
+}
+
+// Denied says that the server understood a question and said no, for more than a moment.
+func Denied(err error) bool { e := stanza(err); return e != nil && !e.Transient() }
 
 // Online tells the server that the bot is there. Without it, messages do not come.
 func (s *Session) Online(priority int) error {
@@ -368,13 +447,20 @@ func (s *Session) Online(priority int) error {
 }
 
 // Send writes a message, and waits until the server has it. After an error nobody knows if
-// it arrived: log in again with the same resource, and ask Sent with the same id.
+// it arrived: log in again with the same resource, and ask Sent with the same id. ctx must
+// leave the time that Patience says.
 func (s *Session) Send(ctx context.Context, to, id, text string) error {
 	if err := s.Raw(fmt.Sprintf("<message type='chat' to='%s' id='%s'><body>%s</body><origin-id xmlns='urn:xmpp:sid:0' id='%s'/></message>",
 		Escape(to), Escape(id), Escape(text), Escape(id))); err != nil {
 		return err
 	}
 	return s.Ping(ctx)
+}
+
+// Patience is how long the server can need for a text. It has a limit for the speed, which is
+// 3000 bytes in a second in the example of ejabberd, and the size counts after Escape.
+func Patience(text string) time.Duration {
+	return 30*time.Second + time.Duration(len(Escape(text)))*time.Millisecond
 }
 
 // Library logs in with the library alone. Only the probe uses it, to show what its own loop
