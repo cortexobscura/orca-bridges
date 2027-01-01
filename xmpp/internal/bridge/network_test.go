@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -267,6 +268,64 @@ func TestUnreadableOldestMessage(t *testing.T) {
 		if got := strings.Join(w.server.got(), "|"); got != "alice: answer 2" {
 			t.Errorf("the owners have %q", got)
 		}
+	})
+}
+
+// The clock of the server was two hours ahead, and is right again. Nothing is lost, and
+// nothing is asked two times. A word comes only when the bridge had believed the wrong time. At a
+// first start in that time nobody can tell what is new, and one is lost.
+func TestServerClockGoesBack(t *testing.T) {
+	const jump = 2 * time.Hour
+	type step func(w *world)
+	ahead := func(w *world) { w.server.set(func() { w.server.skew += jump }) }
+	back := func(w *world) { w.server.set(func() { w.server.skew -= jump }) }
+	again := func(w *world) { _ = w.stop(); w.ready() }
+	stop := func(w *world) { _ = w.stop() }
+	begin := func(w *world) { w.ready() }
+	quiet := func(w *world) { w.server.set(func() { w.server.quiet = true }) }
+	wait := func(d time.Duration) step { return func(*world) { time.Sleep(d) } }
+	ask := func(text string) step {
+		return func(w *world) { w.server.write(alice, text); time.Sleep(10 * time.Second) }
+	}
+	for name, c := range map[string]struct {
+		steps []step
+		asked string
+		told  int
+	}{
+		"in one session":        {[]step{ask("1"), ahead, ask("2"), back, ask("3"), ask("4")}, "1 / 2 / 3 / 4", 0},
+		"before a start":        {[]step{ask("1"), ahead, ask("2"), back, again, ask("3")}, "1 / 2 / 3", 0},
+		"after a login":         {[]step{ask("1"), ahead, again, ask("2"), ask("3"), back, ask("4"), ask("5")}, "1 / 2 / 3 / 4 / 5", 1},
+		"between two starts":    {[]step{ask("1"), ahead, again, ask("2"), stop, back, ask("3"), begin, ask("4")}, "1 / 2 / 3 / 4", 1},
+		"long after":            {[]step{ask("1"), ahead, again, ask("2"), stop, back, ask("3"), wait(3 * time.Hour), begin, ask("4")}, "1 / 2 / 3 / 4", 1},
+		"before the first word": {[]step{ahead, again, stop, back, ask("1"), begin, ask("2")}, "1 / 2", 1},
+		"with no live messages": {[]step{ask("1"), ahead, again, ask("2"), back, quiet, ask("3"), wait(clockWait)}, "1 / 2 / 3", 1},
+		"many logins":           {[]step{ask("1"), ahead, again, again, again, again, again, again, again, again, again, again, again, again, ask("2"), back, again, ask("3")}, "1 / 2 / 3", 1},
+		"at the first start":    {[]step{stop, func(w *world) { _ = os.Remove(w.cfg.StateFile) }, ahead, begin, ask("1"), back, wait(2 * time.Minute), ask("2"), ask("3")}, "1 / 3", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in(t, func(t *testing.T, w *world) {
+				w.ready()
+				for _, s := range c.steps {
+					s(w)
+				}
+				time.Sleep(3 * time.Hour)
+				got, told := w.orca.texts(), strings.Count(strings.Join(w.server.got(), "|"), "alice: "+sayBack)
+				if got != c.asked || told != c.told {
+					t.Errorf("the bot has %q, and alice heard it %d times", got, told)
+				}
+			})
+		})
+	}
+}
+
+// An answer may have arrived, and then the clock of the server went back. The look for it
+// begins too late, so that it finds nothing shows nothing.
+func TestLookAfterTheClockWentBack(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		w.server.keep(w.server.now(), kali+"/"+resource, alice, "the-id", "<body>one</body>")
+		w.save(state{Outbox: []answer{{N: 1, Owner: alice, Text: "one", At: time.Now(), Going: true, Part: &sending{ID: "the-id", Since: w.server.now().Add(2 * time.Hour)}}}})
+		w.ready()
+		w.untilGot("alice: one", "alice: "+sayPart)
 	})
 }
 

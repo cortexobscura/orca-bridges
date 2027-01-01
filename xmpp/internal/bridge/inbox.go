@@ -24,6 +24,7 @@ const (
 	sayLong      = "Your message is too long for me, so I did not take it. Please send it in shorter ones."
 	sayOld       = "A message of yours is more than a day old, so I did not use it. Please send it again if you still need it."
 	sayMissed    = "I may have missed messages that you sent before now, because the server did not keep them. Please send again what got no answer."
+	sayBack      = "The clock of the server went back, so I may have missed messages that you sent before now. Please send again what got no answer."
 	sayFile      = "I cannot read files, so the bot does not get it. Please write it as text."
 	sayEncrypted = "I cannot read your message, because it is encrypted. In Monal, open the details of this chat (tap the name at the top), turn encryption off, and send the message again."
 )
@@ -71,6 +72,12 @@ type inbox struct {
 	more  bool // the last look had too much for one write, and the next one goes on
 	done  time.Time
 	seen  time.Time // all that is older was read, by the clock of the server
+	// seenAt is the same moment by the clock of this computer.
+	seenAt time.Time
+	// back is the time of the server after its clock went back, until a look has handled that.
+	back time.Time
+	// rang is true after a live order, until a look finds something.
+	rang bool
 }
 
 // message is one of the archive that went through the gate.
@@ -96,23 +103,39 @@ func (b *Bridge) read(ctx context.Context, now time.Time) {
 		o.Inbox.Done = maps.Clone(o.Inbox.Done)
 		places[address] = o
 	}
-	s, begin := b.net.s, b.now()
+	s, begin, back := b.net.s, b.now(), b.in.back
 	b.start(func() func() error {
-		found, seen, more, err := look(ctx, s, places)
+		found, seen, more, err := look(ctx, s, places, begin, back)
 		return func() error {
 			b.in.busy, b.in.done, b.in.more = false, time.Now(), more
 			if more {
 				b.in.next = time.Time{}
 			} else if err == nil {
-				b.in.seen = begin
+				b.in.seen, b.in.seenAt = begin, now
 			}
 			if !more && again && b.in.next.After(b.in.done.Add(againWait)) {
 				b.in.next = b.in.done.Add(againWait)
 			}
-			if seen > 0 {
+			switch {
+			case seen > 0:
+				b.in.rang = false
+			case err == nil && !again && b.in.rang && time.Since(b.net.clocked) > lookWait:
+				// Two looks did not find what came live. The clock of the server can have gone back.
+				b.in.rang, b.net.ask = false, true
+			}
+			handled := err == nil && !back.IsZero() && back.Equal(b.in.back)
+			if handled {
+				b.in.back = time.Time{}
+				for address := range places {
+					b.saved(slog.LevelWarn, "the clock of the server went back, and the owner hears it", "owner", address)
+					b.store.Last++
+					b.store.note(address, b.store.Last, sayBack)
+				}
+			}
+			if seen > 0 || handled {
 				for address, o := range places {
 					now := b.store.Owners[address]
-					now.Inbox = o.Inbox
+					now.Inbox, now.From = o.Inbox, o.From
 					b.store.Owners[address] = now
 				}
 				for _, m := range found {
@@ -131,8 +154,9 @@ func (b *Bridge) read(ctx context.Context, now time.Time) {
 }
 
 // look reads the new messages of each owner, and moves the places over them. What was read
-// before an error counts. seen also counts what is nothing for the bridge.
-func look(ctx context.Context, s *chat.Session, places map[string]owner) (found []message, seen int, more bool, err error) {
+// before an error counts. seen also counts what is nothing for the bridge. now is the time of the
+// server, and back is not zero when its clock went back to there.
+func look(ctx context.Context, s *chat.Session, places map[string]owner, now, back time.Time) (found []message, seen int, more bool, err error) {
 	// The ping has a shorter limit than the look, which can have much to read.
 	short, cancel := context.WithTimeout(ctx, pingTime)
 	defer cancel()
@@ -142,8 +166,16 @@ func look(ctx context.Context, s *chat.Session, places map[string]owner) (found 
 	ctx, cancel = context.WithTimeout(ctx, lookTime)
 	defer cancel()
 	for address, o := range places {
+		if !back.IsZero() {
+			if err = o.Inbox.Back(ctx, s, pageSize, back); err != nil {
+				break
+			}
+			if o.From.After(back) {
+				o.From = back
+			}
+		}
 		n, size := 0, 0
-		err = o.Inbox.Read(ctx, s, pageSize, func(i chat.Item) error {
+		err = o.Inbox.Read(ctx, s, pageSize, now, func(i chat.Item) error {
 			if n == maxBatch || size > maxBatchBytes {
 				return errFull
 			}
@@ -156,10 +188,12 @@ func look(ctx context.Context, s *chat.Session, places map[string]owner) (found 
 			found = append(found, message{Mail: mail, why: why, at: i.Time})
 			return nil
 		})
-		places[address] = o
 		if errors.Is(err, errFull) {
 			more, err = true, nil
+		} else if err == nil && o.Inbox.Time.Before(back) {
+			o.Inbox.Time = back
 		}
+		places[address] = o
 		if err != nil {
 			break
 		}

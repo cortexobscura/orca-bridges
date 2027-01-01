@@ -134,7 +134,7 @@ func message(id int, name string) stored {
 func names(t *testing.T, s *Session, b *Inbox, size int) []string {
 	t.Helper()
 	var got []string
-	if err := b.Read(t.Context(), s, size, func(i Item) error { got = append(got, i.Message.Attr["id"]); return nil }); err != nil {
+	if err := b.Read(t.Context(), s, size, time.Now(), func(i Item) error { got = append(got, i.Message.Attr["id"]); return nil }); err != nil {
 		t.Fatal(err)
 	}
 	return got

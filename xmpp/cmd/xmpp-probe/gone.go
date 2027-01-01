@@ -86,7 +86,7 @@ func expired(ctx context.Context, h *home) error {
 	var got []string
 	read := func() error {
 		got = nil
-		return inbox.Read(ctx, bot.Session, 2, collect(&got, bot.address, owner.address))
+		return inbox.Read(ctx, bot.Session, 2, time.Now(), collect(&got, bot.address, owner.address))
 	}
 	for i := range 5 {
 		if err = owner.Send(ctx, bot.address, chat.ID(), fmt.Sprint("old ", i)); err != nil {

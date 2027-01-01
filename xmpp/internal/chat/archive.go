@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 )
@@ -233,7 +235,7 @@ func (s *Session) Empty(ctx context.Context) (bool, error) {
 // Sent looks in the archive for a message of the bot that was sent after a time. Ask it
 // after a new login with the same resource, which ends the old connection.
 func (s *Session) Sent(ctx context.Context, to, id string, after time.Time) (bool, error) {
-	all, err := s.All(ctx, Query{With: to, Start: after.Add(-overlap), Max: 50})
+	all, err := s.All(ctx, Query{With: to, Start: after.Add(-Overlap), Max: 50})
 	if err != nil {
 		return false, err
 	}
@@ -245,11 +247,15 @@ func (s *Session) Sent(ctx context.Context, to, id string, after time.Time) (boo
 	return false, nil
 }
 
-// overlap is how far an Inbox goes back behind its place. The server makes the id of a
+// Overlap is how far an Inbox goes back behind its place. The server makes the id of a
 // message some time before it writes it, so a message can appear below a newer one.
-const overlap = time.Minute
+const Overlap = time.Minute
+
+// keepDone is how many handled messages an Inbox remembers at least, for Back.
+const keepDone = 200
 
 // An Inbox is the place in the archive for one address. Its fields can go in a file.
+// Done has each handled message that is not older than the oldest one in it.
 type Inbox struct {
 	With string               `json:"with"`
 	Time time.Time            `json:"time"`
@@ -258,10 +264,13 @@ type Inbox struct {
 
 // Read gives each new message one time to handle, the oldest first. When handle fails it
 // stops there, and the message comes again the next time.
-func (b *Inbox) Read(ctx context.Context, s *Session, size int, handle func(Item) error) error {
+//
+// now is the time of the server. The place never goes over it: when the clock of the server is
+// ahead for a while, what comes after its repair has an older time.
+func (b *Inbox) Read(ctx context.Context, s *Session, size int, now time.Time, handle func(Item) error) error {
 	q := Query{With: b.With, Max: size}
 	if !b.Time.IsZero() {
-		q.Start = b.Time.Add(-overlap)
+		q.Start = b.Time.Add(-Overlap)
 	}
 	if b.Done == nil {
 		b.Done = map[string]time.Time{}
@@ -274,15 +283,50 @@ func (b *Inbox) Read(ctx context.Context, s *Session, size int, handle func(Item
 			return err
 		}
 		b.Done[i.key()] = i.Time
-		if i.Time.After(b.Time) {
-			b.Time = i.Time
+		at := i.Time
+		if at.After(now) {
+			at = now
+		}
+		if at.After(b.Time) {
+			b.Time = at
 		}
 		return nil
 	})
-	for key, at := range b.Done {
-		if at.Before(b.Time.Add(-2 * overlap)) {
-			delete(b.Done, key)
+	old := b.Time.Add(-2 * Overlap)
+	if all := slices.SortedFunc(maps.Values(b.Done), time.Time.Compare); len(all) > keepDone {
+		if at := all[len(all)-keepDone]; at.Before(old) {
+			old = at
 		}
+		maps.DeleteFunc(b.Done, func(_ string, at time.Time) bool { return at.Before(old) })
 	}
 	return err
+}
+
+// Back is for a clock of the server that went back to now, behind the place. What came since
+// then is older than the place. So the next Read begins at the oldest message in Done, and
+// what is not in Done is new. When Done does not go back to now, nobody can tell what is new,
+// and Back passes over all that is there. With nothing in Done, all of it is new.
+func (b *Inbox) Back(ctx context.Context, s *Session, size int, now time.Time) error {
+	if len(b.Done) == 0 {
+		if b.Time.After(now) {
+			b.Time = now
+		}
+		return nil
+	}
+	var oldest time.Time
+	for _, at := range b.Done {
+		if oldest.IsZero() || at.Before(oldest) {
+			oldest = at
+		}
+	}
+	if !oldest.After(now) {
+		b.Time = oldest.Add(Overlap)
+		return nil
+	}
+	over := Inbox{With: b.With, Time: now}
+	if err := over.Read(ctx, s, size, now, func(Item) error { return nil }); err != nil {
+		return err
+	}
+	*b = over
+	return nil
 }

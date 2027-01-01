@@ -41,17 +41,65 @@ func TestInboxLate(t *testing.T) {
 	same(t, names(t, s, b, 10), "b")
 	f.add(message(start0+10*60_000, "d"))
 	same(t, names(t, s, b, 10), "d")
-	if len(b.Done) != 1 {
-		t.Errorf("it remembers %v", b.Done)
-	}
 	same(t, names(t, s, b, 10), "")
+	// it does not remember all for ever.
+	for i := range 2 * keepDone {
+		f.add(message(start0+(20+i)*60_000, "e"))
+	}
+	if got := names(t, s, b, 50); len(got) != 2*keepDone || len(b.Done) != keepDone {
+		t.Errorf("it gives %d and remembers %d", len(got), len(b.Done))
+	}
+}
+
+// TestInboxBack: the clock of the server was ahead for an hour and is right again. What came
+// after that stands before what was handled.
+func TestInboxBack(t *testing.T) {
+	const hour = 60 * 60_000
+	for handled, want := range map[int]string{1: "c d", keepDone - 1: "c d", keepDone: ""} {
+		s, f := start(t, nil)
+		f.add(message(start0, "a"))
+		for i := range handled {
+			f.add(message(start0+hour+i, "b"))
+		}
+		b := &Inbox{With: owner}
+		if got := names(t, s, b, 50); len(got) != handled+1 {
+			t.Fatal(len(got))
+		}
+		f.add(message(start0+5*60_000, "c"), message(start0+6*60_000, "d"))
+		if err := b.Back(t.Context(), s, 50, at(start0+7*60_000)); err != nil {
+			t.Fatal(err)
+		}
+		same(t, names(t, s, b, 50), want)
+		f.add(message(start0+8*60_000, "e"))
+		same(t, names(t, s, b, 50), "e")
+	}
+}
+
+// TestInboxAhead: the clock of the server went ahead, and the bridge knows that it is not so
+// late. The place stays, so nothing is lost when the clock is right again.
+func TestInboxAhead(t *testing.T) {
+	s, f := start(t, nil)
+	f.add(message(start0, "a"), message(start0+60*60_000, "b"))
+	b, got := &Inbox{With: owner}, ""
+	read := func(now int) {
+		if err := b.Read(t.Context(), s, 10, at(now), func(i Item) error { got += i.Message.Attr["id"]; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read(start0 + 1000)
+	f.add(message(start0+5000, "c"))
+	read(start0 + 6000)
+	read(start0 + 7000)
+	if got != "abc" {
+		t.Error(got)
+	}
 }
 
 func TestInboxStops(t *testing.T) {
 	s, f := start(t, nil)
 	f.add(message(start0, "a"), message(start0+1, "b"), message(start0+2, "c"))
 	b, stop, seen := &Inbox{With: owner}, errors.New("stop"), ""
-	err := b.Read(t.Context(), s, 2, func(i Item) error {
+	err := b.Read(t.Context(), s, 2, time.Now(), func(i Item) error {
 		if i.Message.Attr["id"] == "b" {
 			return stop
 		}
@@ -79,12 +127,12 @@ func TestInboxEnds(t *testing.T) {
 	f.t = &testing.T{} // its write fails, as it must
 	b, got := &Inbox{With: owner}, ""
 	handle := func(i Item) error { got += i.Message.Attr["id"]; return nil }
-	if err := b.Read(t.Context(), s, 2, handle); err == nil {
+	if err := b.Read(t.Context(), s, 2, time.Now(), handle); err == nil {
 		t.Fatal("no error")
 	}
 	s, next := start(t, nil)
 	next.add(f.archive...)
-	if err := b.Read(t.Context(), s, 2, handle); err != nil || got != "abcdef" {
+	if err := b.Read(t.Context(), s, 2, time.Now(), handle); err != nil || got != "abcdef" {
 		t.Error(got, err)
 	}
 }
@@ -99,7 +147,7 @@ func TestInboxEmptyPage(t *testing.T) {
 	// a server that never comes to an end.
 	f.add(message(start0+1, "b"))
 	f.empty = 3
-	if err := b.Read(t.Context(), s, 10, func(Item) error { t.Error("it handles a message"); return nil }); err == nil {
+	if err := b.Read(t.Context(), s, 10, time.Now(), func(Item) error { t.Error("it handles a message"); return nil }); err == nil {
 		t.Error("three empty pages are no error")
 	}
 	same(t, names(t, s, b, 10), "b")

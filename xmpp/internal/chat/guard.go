@@ -24,10 +24,17 @@ func (s *Session) Clock(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	for _, i := range items {
-		if i.Message.Attr["id"] == id && !i.Time.IsZero() {
-			return i.Time, nil
+	mine := func(i Item) bool { return i.Message.Attr["id"] == id && !i.Time.IsZero() }
+	n := slices.IndexFunc(items, mine)
+	if n < 0 {
+		// After the clock of the server went back, it stands before older ones.
+		if items, err = s.All(ctx, Query{With: s.Self, Max: 50}); err != nil {
+			return time.Time{}, err
 		}
+		n = slices.IndexFunc(items, mine)
+	}
+	if n >= 0 {
+		return items[n].Time, nil
 	}
 	return time.Time{}, errors.New("the archive does not have a message that the bot sent to itself")
 }

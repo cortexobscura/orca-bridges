@@ -40,8 +40,10 @@ type network struct {
 	busy  bool
 	// clocking is true while the bridge asks for the time.
 	clocking bool
-	fails    int
-	after    time.Time // of the next login
+	// ask is true when now can be wrong, until the server told its time again.
+	ask   bool
+	fails int
+	after time.Time // of the next login
 	// base is the time of the server at the moment at, of the newest login.
 	base, at time.Time
 	// clocked is when base was asked for. It is at, or later in a long session.
@@ -64,6 +66,7 @@ type ears struct {
 
 	lock      sync.Mutex
 	bell      bool
+	order     bool // one of them was an order
 	strangers int
 	requests  map[string]bool // the owners who want the bot as a contact
 }
@@ -82,6 +85,8 @@ func (e *ears) on(n *chat.Node) {
 			return
 		case chat.NoMessage, chat.Own, chat.Kind:
 			return
+		case chat.Order:
+			e.order = true
 		}
 		e.bell = true
 	}
@@ -98,6 +103,27 @@ func (b *Bridge) now() time.Time {
 		return wall(time.Now())
 	}
 	return b.net.base.Add(time.Since(b.net.clocked))
+}
+
+// noteClock takes the time that the server told at the moment at.
+func (b *Bridge) noteClock(base, at time.Time) {
+	// The time that the server should have now. After a start it comes from the last run.
+	s := b.store
+	should := b.net.base.Add(at.Sub(b.net.clocked))
+	if b.net.base.IsZero() {
+		if should = s.Seen; !s.SeenAt.IsZero() {
+			should = s.Seen.Add(max(0, wall(at).Sub(s.SeenAt)))
+		}
+		for _, o := range s.Owners {
+			if o.Inbox.Time.After(should) {
+				should = o.Inbox.Time
+			}
+		}
+	}
+	if base.Add(chat.Overlap).Before(should) { // a look goes back so far in any case
+		b.in.back, b.in.next = base, time.Time{}
+	}
+	b.net.base, b.net.clocked, b.net.ask = base, at, false
 }
 
 // connect logs in and checks the server.
@@ -122,7 +148,8 @@ func (b *Bridge) connect(ctx context.Context, now time.Time) {
 				}
 				return b.down(nil, err)
 			}
-			b.net.s, b.net.shown, b.net.ears, b.net.base, b.net.at, b.net.clocked = s, false, e, base, at, at
+			b.net.s, b.net.shown, b.net.ears, b.net.at = s, false, e, at
+			b.noteClock(base, at)
 			b.in.next = time.Time{}
 			state := b.store
 			if state.Owners == nil {
@@ -182,7 +209,7 @@ func (b *Bridge) archiveOff() error {
 // the archive. So an archive that the server did not cut always has something that is older
 // than the last look, also when nobody writes for weeks.
 func (b *Bridge) clock(ctx context.Context) {
-	if b.net.clocking || time.Since(b.net.clocked) < clockWait {
+	if b.net.clocking || !b.net.ask && time.Since(b.net.clocked) < clockWait {
 		return
 	}
 	b.net.clocking = true
@@ -198,7 +225,7 @@ func (b *Bridge) clock(ctx context.Context) {
 				return b.down(s, err)
 			}
 			if s == b.net.s {
-				b.net.base, b.net.clocked = base, at
+				b.noteClock(base, at)
 			}
 			return nil
 		}
@@ -371,8 +398,8 @@ func (b *Bridge) heard() {
 	e.lock.Lock()
 	defer e.lock.Unlock()
 	if e.bell {
-		e.bell = false
-		b.in.next, b.in.again = time.Time{}, true
+		b.in.next, b.in.again, b.in.rang = time.Time{}, true, b.in.rang || e.order
+		e.bell, e.order = false, false
 	}
 }
 
@@ -397,10 +424,15 @@ func (b *Bridge) accept() {
 // look that it starts finds that out.
 func (b *Bridge) wake(now time.Time) {
 	if last := b.net.last; !last.IsZero() && slept(now.Sub(last), wall(now).Sub(wall(last))) {
-		b.log.Info("the computer slept, so the bridge looks at the connection")
-		b.in.next, b.net.after = time.Time{}, time.Time{}
+		b.woke()
 	}
 	b.net.last = now
+}
+
+// woke also asks the server for its time, because the clock behind now stops in a sleep.
+func (b *Bridge) woke() {
+	b.log.Info("the computer slept, so the bridge looks at the connection")
+	b.in.next, b.net.after, b.net.ask = time.Time{}, time.Time{}, !b.net.base.IsZero()
 }
 
 // slept compares two clocks: awake stops while the computer sleeps, and the one on the wall

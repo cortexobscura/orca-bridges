@@ -148,13 +148,13 @@ func (b *Bridge) giveUp(a *answer, say string) {
 // lead to a second try. An error never does.
 func (b *Bridge) look(ctx context.Context, a answer) {
 	b.out.busy = true
-	session, sent := b.net.s, *a.Part
+	session, sent, now := b.net.s, *a.Part, b.now()
 	if b.out.sought != sent.ID {
 		b.out.sought, b.out.noes = sent.ID, 0
 	}
 	noes := b.out.noes
 	b.start(func() func() error {
-		there, noes, err := find(ctx, session, a.Owner, sent, noes)
+		there, noes, err := find(ctx, session, a.Owner, sent, noes, now)
 		return func() error {
 			b.out.busy, b.out.noes = false, noes
 			a := b.going(sent.ID)
@@ -188,12 +188,12 @@ func (b *Bridge) look(ctx context.Context, a answer) {
 	})
 }
 
-// errGone says that the archive begins after the send. So that the part is not there shows
-// nothing.
+// errGone says that the archive begins after the send, or that the clock of the server went
+// back. So that the part is not there shows nothing.
 var errGone = errors.New("the archive does not go back to the send")
 
 // find looks until the part is there, or until there were enough looks that did not find it.
-func find(ctx context.Context, s *chat.Session, to string, p sending, noes int) (bool, int, error) {
+func find(ctx context.Context, s *chat.Session, to string, p sending, noes int, now time.Time) (bool, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, lookTime)
 	defer cancel()
 	for {
@@ -203,7 +203,7 @@ func find(ctx context.Context, s *chat.Session, to string, p sending, noes int) 
 		}
 		if noes++; noes >= looks {
 			first, err := s.First(ctx)
-			if err == nil && (first.IsZero() || first.After(p.Since)) {
+			if err == nil && (first.IsZero() || first.After(p.Since) || p.Since.After(now.Add(chat.Overlap))) {
 				err = errGone
 			}
 			return false, noes, err

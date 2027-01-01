@@ -238,7 +238,7 @@ func TestManyMissed(t *testing.T) {
 		time.Sleep(5 * time.Minute)
 		w.server.write(alice, "last")
 		w.untilAsked(strings.Join(want, " / ") + " / last")
-		if n := len(w.state().Owners[alice].Inbox.Done); n > 10 {
+		if n := len(w.state().Owners[alice].Inbox.Done); n > 210 {
 			t.Errorf("the state keeps %d messages in mind", n)
 		}
 	})
@@ -398,6 +398,25 @@ func TestRefusedMessageAgain(t *testing.T) {
 		w.until("an empty queue", func() bool { return len(w.state().Queue) == 0 })
 		again()
 		w.until("the question", func() bool { return strings.HasSuffix(w.orca.texts(), " / deploy") })
+	})
+}
+
+// The computer sleeps, and the connection lives on. The time of the server is not known then
+// until it tells it again, and an old order is not sent.
+func TestOldAfterASleep(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		w.orca.find = offline()
+		var b *Bridge
+		w.ready(func(made *Bridge) { b = made })
+		w.server.write(alice, "deploy now")
+		w.untilGot("alice: " + sayOffline)
+		// the clock that stops in a sleep makes the one of the server jump.
+		w.server.set(func() { w.server.skew += 30 * time.Hour })
+		w.orca.set(func() { w.orca.find = nil })
+		b.results <- func() error { b.pending++; b.bot.askAfter = time.Time{}; b.woke(); return nil }
+		w.untilGot("alice: "+sayOffline, "alice: "+sayOld)
+		w.server.write(alice, "new")
+		w.untilAsked("new")
 	})
 }
 

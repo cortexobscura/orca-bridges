@@ -187,7 +187,7 @@ func (b *Bridge) saved(level slog.Level, text string, args ...any) {
 func (b *Bridge) save() error {
 	b.trimAnswers()
 	if !b.in.seen.IsZero() {
-		b.store.Seen = wall(b.in.seen)
+		b.store.Seen, b.store.SeenAt = wall(b.in.seen), wall(b.in.seenAt)
 	}
 	if err := b.store.save(); err != nil {
 		return err

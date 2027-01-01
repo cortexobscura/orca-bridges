@@ -62,7 +62,7 @@ func away(domain string) steps {
 		var got []string
 		keep := collect(&got, bot.address, owner.address)
 		stop := errors.New("stop")
-		err = inbox.Read(ctx, bot.Session, 4, func(i chat.Item) error {
+		err = inbox.Read(ctx, bot.Session, 4, time.Now(), func(i chat.Item) error {
 			if len(got) == 6 {
 				return stop
 			}
@@ -72,7 +72,7 @@ func away(domain string) steps {
 			return fmt.Errorf("the first read does not stop: %w", err)
 		}
 		for range 2 {
-			if err = inbox.Read(ctx, bot.Session, 4, keep); err != nil {
+			if err = inbox.Read(ctx, bot.Session, 4, time.Now(), keep); err != nil {
 				return err
 			}
 		}
@@ -130,7 +130,7 @@ func busy(domain string) steps {
 					return err
 				}
 			}
-			if err = inbox.Read(ctx, bot.Session, 7, keep); err != nil {
+			if err = inbox.Read(ctx, bot.Session, 7, time.Now(), keep); err != nil {
 				return err
 			}
 		}
@@ -148,7 +148,7 @@ func busy(domain string) steps {
 			if err = lab.Pause(ctx, 200*time.Millisecond); err != nil {
 				return err
 			}
-			if err = inbox.Read(ctx, bot.Session, 7, keep); err != nil {
+			if err = inbox.Read(ctx, bot.Session, 7, time.Now(), keep); err != nil {
 				return err
 			}
 		}
@@ -368,7 +368,7 @@ func twins(ctx context.Context, h *home) error {
 		ids, got, once := map[string]bool{}, []string{}, map[string]bool{}
 		keep := collect(&got, bot.address, owner.address)
 		inbox := chat.Inbox{With: owner.address}
-		if err = inbox.Read(ctx, bot.Session, 50, func(i chat.Item) error { ids[i.ID] = true; return keep(i) }); err != nil {
+		if err = inbox.Read(ctx, bot.Session, 50, time.Now(), func(i chat.Item) error { ids[i.ID] = true; return keep(i) }); err != nil {
 			return err
 		}
 		for _, t := range got {

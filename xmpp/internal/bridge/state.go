@@ -112,6 +112,8 @@ type state struct {
 	// Seen is until when the bridge has read the archive, by the clock of the server. It can
 	// be up to a day old.
 	Seen time.Time `json:"seen,omitzero"`
+	// SeenAt is the same moment by the clock of this computer.
+	SeenAt time.Time `json:"seen_at,omitzero"`
 	// Owners has the owners by their address, from their first login of the bot on.
 	Owners map[string]owner `json:"owners,omitempty"`
 	// Full is only in files of an earlier version. Told has this now, for each owner.
