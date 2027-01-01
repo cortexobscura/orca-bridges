@@ -83,6 +83,7 @@ Why not the others, in short: [gosrc.io/xmpp](https://github.com/FluuxIO/go-xmpp
 
 - **A privacy list** ([XEP-0016](https://xmpp.org/extensions/xep-0016.html)) that allows only the owners and the bot itself. ejabberd then drops all else of a stranger before it reaches the bot: messages, requests and questions. It is not in the archive either, and the stranger gets an error. Checked, also with the element above. The list must not allow the domain of the server, or it allows each account of it. XEP-0016 is deprecated, but ejabberd has it in the module `mod_privacy`.
 - A wait that gets longer between two logins.
+- **No question to the archive that gives back a message of a stranger.** The element can also be in the oldest message of the archive, from before the first start, or later when the server took older ones away. A bridge that asks for the oldest message of anybody then ends at each login. So it asks for the oldest message of the bot to itself, and only for the number of all messages. Checked in the run of the bridge with 26.12, with and without a privacy list. Each page for an owner has only messages with this owner. A message of an owner that Go cannot read would still stop it.
 - **All work before the bot says that it is online.** ejabberd keeps what came while the bot was away, and sends it at that moment. So one such message ends each new session at once. Before it, the archive and a send work already. Seen in the run of the bridge with 26.12, which then had no more than 5 milliseconds for each session.
 
 The bridge changes only its own list. It knows it by its name and by its form, and leaves a default list of somebody else as it is. Checked, also on a server without `mod_privacy`.
@@ -120,7 +121,8 @@ The gate gives the same result for the live form and the one of the archive. Che
 | **Two messages can have the same id** | the id is the clock of ejabberd in microseconds. 801 messages at the same time had 800 ids. Checked with Mnesia, where it happens often. I did not see it with SQLite |
 | The order of live messages | not always the one of the ids, when more than one session writes at the same time. Seen in the lab, no proof of its own |
 | A message with the hint `no-store` | it is not in the archive, and has no id. Checked. Monal writes the hint `store` |
-| The same id of the sender two times | two messages. Checked. The id of the sender proves nothing |
+| The same id of the sender two times | two messages. Checked. The id of the sender alone proves nothing. An app that sends a message again after a lost connection uses the same id and text, so the bridge counts that as one question for 5 minutes. Checked in the run of the bridge |
+| The number of messages (`max` 0, and the `count` of the answer) | all servers of the lab tell it, and send no message with it. Checked |
 | The archive of an account that is off, that leaves somebody out, or a server with none | `Archive` refuses each. Checked |
 
 **The way that holds:** take the orders only from the archive ([XEP-0313](https://xmpp.org/extensions/xep-0313.html)). A live message only says that it is time to look. `Inbox` in `internal/chat` does it:
@@ -128,6 +130,7 @@ The gate gives the same result for the live form and the one of the archive. Che
 - It asks for one owner at a time, from a minute before its place on, and remembers what it has done in that time.
 - It tells two messages apart by the id of the server, the address, and the id of the sender together.
 - Each page starts again at the last id of the page before. With only `after` and the last id, the second message with that id is lost.
+- The place never goes over the time that the server has now. When its clock was ahead and is right again, the place goes back to the oldest message that `Inbox` remembers, and that is at least the last 200. When this is not enough, it passes over all that is there, and the owner hears that something may be gone. Unit test, with a small server.
 - An empty page is not the end. Only `complete` is.
 - The place goes over no message that is not done. It must be saved in one write with the message.
 
@@ -241,7 +244,7 @@ The lab has the flat files of Prosody (`internal`), an archive that is off until
 | The time of a message | 0.12 writes whole seconds. Checked |
 | A page | 50 messages at most (source) |
 
-**What the bridge does:** it turns the archive on for its own account, with a question that has no address, so the server can take it for no other account. It reads the setting back, and stops when it is not `always`. It writes down until when it has read all. When the archive is empty, was off, or its oldest message is newer than that, messages can be gone, and each owner gets a word. Nothing old is asked again. A message to itself each day keeps the archive from being empty after a month with no chat, which would look the same as a loss.
+**What the bridge does:** it turns the archive on for its own account, with a question that has no address, so the server can take it for no other account. It reads the setting back, and stops when it is not `always`. It writes down until when it has read all. When the archive has no message of the bot to itself, was off, or the oldest one of them is newer than that, messages can be gone, and each owner gets a word. Nothing old is asked again. A message to itself each day keeps the archive from being empty after a month with no chat, which would look the same as a loss.
 
 ### The rest
 
