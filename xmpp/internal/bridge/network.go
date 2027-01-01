@@ -1,0 +1,332 @@
+package bridge
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/cortexobscura/orca-bridges/xmpp/internal/chat"
+)
+
+// The one connection to the server. Each login does the same steps, and only after all of
+// them the session counts.
+
+const (
+	// resource is fixed. A new login with it ends the old session, so nothing that the old
+	// one sent can arrive later. And a second bridge on the same account shows itself.
+	resource = "kali-xmpp"
+	// loginTime is for all steps of a login.
+	loginTime = time.Minute
+	// steady is how long a session must live so that the next login can come soon again.
+	steady = 2 * time.Minute
+	// showWait is how long the work at a login can keep the bot from going online.
+	showWait = 20 * time.Second
+	// strangerWait is the time between two lines in the log about strangers.
+	strangerWait = 10 * time.Minute
+)
+
+// network is what the bridge remembers about the connection. A restart may forget it.
+type network struct {
+	s     *chat.Session // nil without a good session
+	shown bool          // it is online
+	ears  *ears
+	busy  bool
+	fails int
+	after time.Time // of the next login
+	// base is the time of the server at the moment at, of the newest login.
+	base, at time.Time
+	// ring says that an ear heard something.
+	ring chan struct{}
+	// last is the tick before, see wake.
+	last time.Time
+
+	strangers int
+	counted   time.Time
+}
+
+// ears hear what comes live in one session. Nothing of it is an order: it only says when to
+// look.
+type ears struct {
+	self   string
+	owners []string
+	ring   chan struct{}
+
+	lock      sync.Mutex
+	bell      bool
+	strangers int
+	requests  map[string]bool // the owners who want the bot as a contact
+}
+
+// on must not wait, because the session reads nothing more until it returns.
+func (e *ears) on(n *chat.Node) {
+	e.lock.Lock()
+	defer e.lock.Unlock()
+	if chat.Request(n, e.owners) {
+		from, _, _ := strings.Cut(n.Attr["from"], "/")
+		e.requests[from] = true
+	} else {
+		switch _, why := chat.Read(n, e.self, e.owners); why {
+		case chat.Stranger:
+			e.strangers++
+			return
+		case chat.NoMessage, chat.Own, chat.Kind:
+			return
+		}
+		e.bell = true
+	}
+	select {
+	case e.ring <- struct{}{}:
+	default:
+	}
+}
+
+// now is the time of the server, or a little before it. Before the first login it is the
+// one of this computer.
+func (b *Bridge) now() time.Time {
+	if b.net.base.IsZero() {
+		return wall(time.Now())
+	}
+	return b.net.base.Add(time.Since(b.net.at))
+}
+
+// connect logs in and checks the server.
+func (b *Bridge) connect(ctx context.Context, now time.Time) {
+	if b.net.busy || now.Before(b.net.after) {
+		return
+	}
+	b.net.busy = true
+	e := &ears{self: b.cfg.Account, owners: b.cfg.Owners, ring: b.net.ring, requests: map[string]bool{}}
+	b.start(func() func() error {
+		s, base, warning, err := b.enter(ctx, e)
+		at := time.Now()
+		return func() error {
+			b.net.busy = false
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return b.down(nil, err)
+			}
+			b.net.s, b.net.shown, b.net.ears, b.net.base, b.net.at = s, false, e, base, at
+			b.in.next = time.Time{}
+			state := b.store
+			if state.Owners == nil {
+				state.Owners = map[string]owner{}
+			}
+			for _, o := range b.cfg.Owners {
+				if _, known := state.Owners[o]; !known {
+					state.Owners[o] = owner{From: base, Inbox: chat.Inbox{With: o, Time: base}}
+					b.saved(slog.LevelInfo, "a new owner. what they wrote before this moment is no question", "owner", o)
+				}
+			}
+			if warning != "" && warning != state.Link.Warning {
+				b.saved(slog.LevelWarn, warning)
+			}
+			state.Link = link{Online: true, Since: wall(time.Now()), Warning: warning}
+			return b.save()
+		}
+	})
+}
+
+// show goes online after the first look and the answers that wait. The server keeps what came
+// for the bot while it was away, and sends it at this moment. When a stranger wrote
+// something that ends the session, each login does its work before that.
+func (b *Bridge) show(now time.Time) {
+	worked := b.in.done.After(b.net.at) && !b.in.more && len(b.store.Outbox) == 0
+	if b.net.shown || !worked && now.Sub(b.net.at) < showWait {
+		return
+	}
+	b.net.shown = true
+	s := b.net.s
+	b.start(func() func() error {
+		err := s.Online(0) // a failed write ends the session
+		return func() error {
+			if err == nil {
+				b.log.Info("online")
+			}
+			return nil
+		}
+	})
+}
+
+// enter does the steps of a login, and does not go online. Nothing of the bot goes out
+// before the last one.
+func (b *Bridge) enter(ctx context.Context, e *ears) (s *chat.Session, now time.Time, warning string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, loginTime)
+	defer cancel()
+	if s, err = b.login(ctx, e.on); err != nil {
+		return nil, now, "", err
+	}
+	session := s
+	defer func() {
+		if err != nil {
+			session.Cut()
+		}
+	}()
+	if err = s.Archive(ctx); err != nil {
+		return nil, now, "", err
+	}
+	if warning, err = s.Guard(ctx, append(slices.Clone(b.cfg.Owners), b.cfg.Account)); err != nil {
+		return nil, now, "", err
+	}
+	if now, err = s.Clock(ctx); err != nil {
+		return nil, now, "", err
+	}
+	return s, now, warning, nil
+}
+
+// final says why no new login may follow an error, or "".
+func final(err error) string {
+	e := (*chat.Error)(nil)
+	if !errors.As(err, &e) {
+		return ""
+	}
+	switch {
+	case e.Type == chat.LoginType && e.Condition == "not-authorized":
+		return "the server does not accept the password (not-authorized). put the right one into password_file"
+	case e.Type == chat.LoginType && !e.Transient():
+		return "the server refuses the login: " + e.Error()
+	case e.Type == chat.StreamType && e.Condition == "conflict":
+		return "another program logged in as the bot with the same resource (conflict). find the second bridge and end it. an admin who ended the session looks the same"
+	}
+	return ""
+}
+
+// down is for a session that ended or is of no more use, and for a login that failed. s is
+// nil for a login. What belongs to an older session changes nothing.
+func (b *Bridge) down(s *chat.Session, err error) error {
+	if s != b.net.s {
+		return nil
+	}
+	now := time.Now()
+	if s != nil {
+		s.Cut()
+		if e := s.Err(); final(e) != "" {
+			err = e // why the server ended it counts more than what failed because of that
+		}
+		b.addStrangers()
+		b.net.s, b.net.ears = nil, nil
+		if now.Sub(b.net.at) >= steady {
+			b.net.fails = 0
+		}
+	}
+	if why := final(err); why != "" {
+		// A new login would fail too, or end the other program, which then does the same.
+		b.store.Halt = &halt{At: wall(now), Why: why}
+		return Stop{errors.Join(errors.New(b.store.Halt.String()), b.save())}
+	}
+	if errors.Is(err, chat.ErrArchive) {
+		return Stop{err}
+	}
+	wait := chance(b.backoff(b.net.fails))
+	level := slog.LevelDebug // one warning for each outage
+	if b.net.fails == 0 {
+		level = slog.LevelWarn
+	}
+	b.net.fails++
+	b.net.after = now.Add(wait)
+	b.log.Log(context.Background(), level, "no connection to the server", "error", err, "retry_in", wait.Round(time.Millisecond))
+	if b.gone(err) {
+		return b.save()
+	}
+	return nil
+}
+
+// gone notes a server that is away. It reports if that is new.
+func (b *Bridge) gone(why error) bool {
+	l := &b.store.Link
+	fault := strings.ToValidUTF8(why.Error(), "")
+	if !l.Online && l.Fault == fault {
+		return false
+	}
+	if l.Online || l.Since.IsZero() {
+		l.Since = wall(time.Now())
+	}
+	l.Online, l.Fault = false, fault
+	return true
+}
+
+// offline is for the end of the bridge.
+func (b *Bridge) offline(why error) error {
+	if why == nil {
+		why = errors.New("the bridge was stopped")
+	}
+	b.gone(why)
+	return b.save()
+}
+
+// leave ends the session in the normal way.
+func (b *Bridge) leave() {
+	if b.net.s != nil {
+		b.net.s.Close()
+	}
+}
+
+// heard takes what the ears have: a bell, and how many strangers there were.
+func (b *Bridge) heard() {
+	e := b.net.ears
+	if e == nil {
+		return
+	}
+	e.lock.Lock()
+	defer e.lock.Unlock()
+	if e.bell {
+		e.bell = false
+		b.in.next, b.in.again = time.Time{}, true
+	}
+}
+
+// accept lets the owners see the bot online who asked for it. Nobody else gets an answer.
+// A request that gets lost here comes again at the next login.
+func (b *Bridge) accept() {
+	e, s := b.net.ears, b.net.s
+	e.lock.Lock()
+	all := slices.Sorted(maps.Keys(e.requests))
+	clear(e.requests)
+	e.lock.Unlock()
+	for _, o := range all {
+		b.log.Info("accepted the contact request of an owner", "owner", o)
+		b.start(func() func() error {
+			_ = s.Accept(o) // a failed write ends the session
+			return func() error { return nil }
+		})
+	}
+}
+
+// wake sees that the computer slept. The connection is dead then most of the time, and the
+// look that it starts finds that out.
+func (b *Bridge) wake(now time.Time) {
+	if last := b.net.last; !last.IsZero() && slept(now.Sub(last), wall(now).Sub(wall(last))) {
+		b.log.Info("the computer slept, so the bridge looks at the connection")
+		b.in.next, b.net.after = time.Time{}, time.Time{}
+	}
+	b.net.last = now
+}
+
+// slept compares two clocks: awake stops while the computer sleeps, and the one on the wall
+// does not.
+func slept(awake, onTheWall time.Duration) bool { return onTheWall-awake > 10*time.Second }
+
+func (b *Bridge) addStrangers() {
+	if e := b.net.ears; e != nil {
+		e.lock.Lock()
+		defer e.lock.Unlock()
+		b.net.strangers += e.strangers
+		e.strangers = 0
+	}
+}
+
+// countStrangers writes one line for all strangers of some time, with a number and no
+// address.
+func (b *Bridge) countStrangers(now time.Time) {
+	b.addStrangers()
+	if b.net.strangers > 0 && (b.net.counted.IsZero() || now.Sub(b.net.counted) >= strangerWait) {
+		b.log.Info("dropped messages of strangers", "count", b.net.strangers)
+		b.net.strangers, b.net.counted = 0, now
+	}
+}

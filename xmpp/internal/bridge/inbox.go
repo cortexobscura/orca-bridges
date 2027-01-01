@@ -1,0 +1,225 @@
+package bridge
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/cortexobscura/orca-bridges/core/secret"
+	"github.com/cortexobscura/orca-bridges/xmpp/internal/chat"
+)
+
+// The side of the owners: which messages become questions. All of them come from the
+// archive of the server.
+
+const (
+	sayBusy      = "Too many of your messages wait, so I did not take this one. I take no more until the bot has answered one. Please send it again later."
+	sayLong      = "Your message is too long for me, so I did not take it. Please send it in shorter ones."
+	sayOld       = "A message of yours is more than a day old, so I did not use it. Please send it again if you still need it."
+	sayFile      = "I cannot read files, so the bot does not get it. Please write it as text."
+	sayEncrypted = "I cannot read your message, because it is encrypted. In Monal, open the details of this chat (tap the name at the top), turn encryption off, and send the message again."
+)
+
+const (
+	// A bell brings the next look, and this is for a bell that did not come. It is also the
+	// ping that finds a dead connection.
+	lookWait = time.Minute
+	// bellWait is the shortest time between two looks.
+	bellWait = 250 * time.Millisecond
+	// againWait is for one more look after a bell. A message can come live a moment before
+	// it is in the archive.
+	againWait = 2 * time.Second
+	pingTime  = 30 * time.Second
+	lookTime  = 2 * time.Minute
+	pageSize  = 50
+	// So much comes into the state with one write. The rest follows at once.
+	maxBatch      = 200
+	maxBatchBytes = 1 << 20
+
+	// All that waits must fit into the state file, which can have 16 MiB. A byte can
+	// need 6 there. With 1 MiB for the questions and 1 MiB for the answers, that is at
+	// most 12 MiB.
+	maxQueue      = 100
+	maxQueueBytes = 1 << 20
+	maxQuestion   = 32 << 10
+	// An older message can be an order that is no longer right.
+	queueAge = 24 * time.Hour
+	// toldWait is how long one word about encryption or files is enough.
+	toldWait = 10 * time.Minute
+)
+
+// inbox is what the bridge remembers about the looks. A restart may forget it.
+type inbox struct {
+	busy  bool
+	next  time.Time
+	again bool // one more look soon
+	more  bool // the last look had too much for one write, and the next one goes on
+	done  time.Time
+}
+
+// message is one of the archive that went through the gate.
+type message struct {
+	chat.Mail
+	why chat.Reason
+	at  time.Time
+}
+
+var errFull = errors.New("enough for one write")
+
+// read looks into the archive for new messages.
+func (b *Bridge) read(ctx context.Context, now time.Time) {
+	if b.in.busy || now.Before(b.in.next) || now.Sub(b.in.done) < bellWait {
+		return
+	}
+	b.in.busy = true
+	again := b.in.again
+	b.in.again, b.in.next = false, now.Add(lookWait)
+	// The look has copies, because the state must change in one step with its messages.
+	places := map[string]owner{}
+	for address, o := range b.store.Owners {
+		o.Inbox.Done = maps.Clone(o.Inbox.Done)
+		places[address] = o
+	}
+	s := b.net.s
+	b.start(func() func() error {
+		found, seen, more, err := look(ctx, s, places)
+		return func() error {
+			b.in.busy, b.in.done, b.in.more = false, time.Now(), more
+			if more {
+				b.in.next = time.Time{}
+			} else if again && b.in.next.After(b.in.done.Add(againWait)) {
+				b.in.next = b.in.done.Add(againWait)
+			}
+			if seen > 0 {
+				for address, o := range places {
+					now := b.store.Owners[address]
+					now.Inbox = o.Inbox
+					b.store.Owners[address] = now
+				}
+				for _, m := range found {
+					b.take(m)
+				}
+				if err := b.save(); err != nil {
+					return err
+				}
+			}
+			if err != nil && ctx.Err() == nil {
+				return b.down(s, err)
+			}
+			return nil
+		}
+	})
+}
+
+// look reads the new messages of each owner, and moves the places over them. What was read
+// before an error counts. seen also counts what is nothing for the bridge.
+func look(ctx context.Context, s *chat.Session, places map[string]owner) (found []message, seen int, more bool, err error) {
+	// The ping has a shorter limit than the look, which can have much to read.
+	short, cancel := context.WithTimeout(ctx, pingTime)
+	defer cancel()
+	if err = s.Ping(short); err != nil {
+		return nil, 0, false, err
+	}
+	ctx, cancel = context.WithTimeout(ctx, lookTime)
+	defer cancel()
+	for address, o := range places {
+		n, size := 0, 0
+		err = o.Inbox.Read(ctx, s, pageSize, func(i chat.Item) error {
+			if n == maxBatch || size > maxBatchBytes {
+				return errFull
+			}
+			n, seen = n+1, seen+1
+			if !i.Time.After(o.From) {
+				return nil // From before they were an owner. The place goes back a minute.
+			}
+			mail, why := chat.Read(i.Message, s.Self, []string{address})
+			size += len(mail.Text)
+			found = append(found, message{Mail: mail, why: why, at: i.Time})
+			return nil
+		})
+		places[address] = o
+		if errors.Is(err, errFull) {
+			more, err = true, nil
+		}
+		if err != nil {
+			break
+		}
+	}
+	// Two owners have one order, the one of the server.
+	slices.SortStableFunc(found, func(a, b message) int { return a.at.Compare(b.at) })
+	return found, seen, more, err
+}
+
+// take makes a question of a message, or says why not. The caller saves it in the same
+// write as its place in the archive, so each one is handled one time.
+func (b *Bridge) take(m message) {
+	s := b.store
+	switch m.why {
+	case chat.Order:
+	case chat.Encrypted:
+		b.tell(m.From, m.why, sayEncrypted)
+		return
+	case chat.File:
+		b.tell(m.From, m.why, sayFile)
+		return
+	default:
+		return
+	}
+	s.Last++
+	q := question{N: s.Last, Owner: m.From, At: m.at, Text: strings.TrimSpace(secret.Clean(m.Text))}
+	refuse := func(why, say string) {
+		b.saved(slog.LevelWarn, why, "message", q.N)
+		s.note(q.to(), q.N, say)
+	}
+	switch {
+	case q.Text == "":
+	case b.now().Sub(q.At) > queueAge:
+		refuse("a message is too old and is not used", sayOld)
+	case len(q.Text) > maxQuestion:
+		refuse("a message is too long and is not used", sayLong)
+	case len(s.Queue) >= maxQueue || s.waiting()+len(q.Text) > maxQueueBytes:
+		if !s.Full { // One word is enough for a flood.
+			refuse("too many questions wait, so the next ones are refused", sayBusy)
+		}
+		s.Full = true
+	default:
+		s.Full = false
+		// The rest of a large look can be older than what another owner wrote.
+		i := len(s.Queue)
+		for i > 0 && s.Queue[i-1].At.After(q.At) {
+			i--
+		}
+		s.Queue = slices.Insert(s.Queue, i, q)
+		b.saved(slog.LevelInfo, "question accepted", "message", q.N, "chars", utf8.RuneCountInString(q.Text))
+	}
+}
+
+// tell says something to an owner, one time for a burst of messages.
+func (b *Bridge) tell(address string, why chat.Reason, say string) {
+	o, now := b.store.Owners[address], wall(time.Now())
+	if ago := now.Sub(o.Told[string(why)]); ago >= 0 && ago < toldWait {
+		return
+	}
+	o.Told = maps.Clone(o.Told)
+	if o.Told == nil {
+		o.Told = map[string]time.Time{}
+	}
+	o.Told[string(why)] = now
+	b.store.Owners[address] = o
+	b.store.Last++
+	b.saved(slog.LevelInfo, "a message is not for the bot, and its owner hears why", "message", b.store.Last, "reason", why)
+	b.store.note(address, b.store.Last, say)
+}
+
+// waiting is the size of the questions in the queue.
+func (s *state) waiting() (n int) {
+	for _, q := range s.Queue {
+		n += len(q.Text)
+	}
+	return n
+}
