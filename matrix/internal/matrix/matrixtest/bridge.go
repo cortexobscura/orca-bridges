@@ -176,6 +176,25 @@ func (x *place) files() (map[string]string, error) {
 	return got, err
 }
 
+// changed names the files that are not the same in both, and nothing of their content.
+func (x *place) changed(before, after map[string]string) (names []string) {
+	all := maps.Clone(before)
+	maps.Copy(all, after)
+	for _, path := range slices.Sorted(maps.Keys(all)) {
+		old, was := before[path]
+		now, is := after[path]
+		if was == is && old == now {
+			continue
+		}
+		name, err := filepath.Rel(x.dir, path)
+		if err != nil {
+			name = filepath.Base(path)
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
 // status runs it, and checks that it tells no name. It must change nothing in the
 // folder, which this can see when no other process works there.
 func (x *place) status(ctx context.Context, ready bool, want ...string) error {
@@ -194,8 +213,12 @@ func (x *place) status(ctx context.Context, ready bool, want ...string) error {
 	var out bytes.Buffer
 	got, err := f.Status(ctx, &out)
 	text := out.String()
-	if after, err := x.files(); err != nil || !busy.Held && !maps.Equal(before, after) {
-		return fmt.Errorf("the status has changed the folder: %w", orNil(err))
+	after, filesErr := x.files()
+	if filesErr != nil {
+		return fmt.Errorf("the folder after the status: %w", filesErr)
+	}
+	if names := x.changed(before, after); !busy.Held && len(names) > 0 {
+		return fmt.Errorf("the status has changed the folder: %q", names)
 	}
 	if err != nil || got != ready {
 		return fmt.Errorf("the status: ready is %v, not %v, %w:\n%s", got, ready, orNil(err), text)
