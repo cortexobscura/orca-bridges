@@ -61,6 +61,15 @@ func (s *Session) archived(n *Node) bool {
 
 // Page reads one page of the archive. last says that nothing comes after it.
 func (s *Session) Page(ctx context.Context, q Query) (items []Item, last bool, err error) {
+	n, items, err := s.page(ctx, q)
+	if err != nil {
+		return nil, false, err
+	}
+	return items, n.Attr["complete"] == "true", nil
+}
+
+// page also gives the word of the server about the page.
+func (s *Session) page(ctx context.Context, q Query) (fin *Node, items []Item, err error) {
 	id := ID()
 	var b strings.Builder
 	field := func(name, value string) {
@@ -84,13 +93,12 @@ func (s *Session) Page(ctx context.Context, q Query) (items []Item, last bool, e
 	b.WriteString("</set></query>")
 	n, items, err := s.ask(ctx, id, "", "set", b.String())
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
-	fin := n.Child(mam, "fin")
-	if fin == nil {
-		return nil, false, errors.New("the archive gave no end")
+	if fin = n.Child(mam, "fin"); fin == nil {
+		return nil, nil, errors.New("the archive gave no end")
 	}
-	return items, fin.Attr["complete"] == "true", nil
+	return fin, items, nil
 }
 
 // key tells two messages apart that have one id. The address is the one that the server
@@ -197,15 +205,29 @@ func (s *Session) Archive(ctx context.Context) error {
 	return nil
 }
 
-// First gives the time of the oldest message that the archive still has, of anybody, or zero
-// when it has none. A server takes old messages away, after some days or when there are too
-// many. What is newer than this is all there.
+// First gives the time of the oldest message of the bot to itself that the archive still has,
+// or zero when it has none. Clock writes them. A server takes old messages away, after some
+// days or when there are too many. What is newer than this is all there.
+//
+// It must not ask for the oldest message of anybody: a stranger can write xml that go cannot
+// read, and then each login would end here.
 func (s *Session) First(ctx context.Context) (time.Time, error) {
-	items, _, err := s.Page(ctx, Query{Max: 1})
+	items, _, err := s.Page(ctx, Query{With: s.Self, Max: 1})
 	if err != nil || len(items) == 0 {
 		return time.Time{}, err
 	}
 	return items[0].Time, nil
+}
+
+// Empty says if the archive has nothing at all, of nobody. It asks only for the number of the
+// messages, see First. A server that does not tell it gives false.
+func (s *Session) Empty(ctx context.Context) (bool, error) {
+	fin, _, err := s.page(ctx, Query{})
+	if err != nil {
+		return false, err
+	}
+	count := fin.Child(rsm, "set").Child(rsm, "count")
+	return count != nil && strings.TrimSpace(count.Text) == "0", nil
 }
 
 // Sent looks in the archive for a message of the bot that was sent after a time. Ask it

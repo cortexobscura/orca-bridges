@@ -243,6 +243,33 @@ func TestStrangerEndsEachLook(t *testing.T) {
 	})
 }
 
+// A stranger wrote xml that go cannot read, and it is the oldest message of the archive: from
+// before the first start, or later, when the server took the older ones away.
+func TestUnreadableOldestMessage(t *testing.T) {
+	const bad = "<body>zebra</body><\U00010000/>"
+	in(t, func(t *testing.T, w *world) {
+		w.server.deny["jabber:iq:privacy query"] = "feature-not-implemented"
+		w.server.archive = nil
+		w.server.stanza(mallory, bad)
+		w.server.stored = "<message from='" + mallory + "/x'>" + bad + "</message>"
+		w.start()
+		w.untilLog("online")
+		w.server.write(alice, "one")
+		w.untilGot("alice: answer 1") // and nobody hears that something was missed
+		time.Sleep(2 * time.Minute)
+		w.server.stanza(mallory, bad)
+		time.Sleep(day)
+		_ = w.stop()
+		w.server.expire(day + time.Minute)
+		w.start()
+		w.server.write(alice, "two")
+		time.Sleep(5 * time.Minute)
+		if got := strings.Join(w.server.got(), "|"); got != "alice: answer 2" {
+			t.Errorf("the owners have %q", got)
+		}
+	})
+}
+
 // The server keeps what a stranger wrote while the bot was away, so each session ends at the
 // moment when it goes online. The work is done before that.
 func TestStrangerEndsEachLogin(t *testing.T) {

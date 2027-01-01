@@ -359,7 +359,11 @@ func (f *fakeServer) page(c *serverConn, q *el) string {
 			"<message xmlns='jabber:client' type='chat' from='%s' to='%s' id='%s'>%s</message></forwarded></result></message>",
 			kali, kali, resource, q.attr("queryid"), s.id, time.UnixMicro(s.id).UTC().Format(time.RFC3339Nano), s.from, s.to, chat.Escape(s.name), s.inner))
 	}
-	return fmt.Sprintf("<fin xmlns='urn:xmpp:mam:2' complete='%v'/>", complete)
+	count := 0
+	if fields["with"] == "" {
+		count = len(f.archive)
+	}
+	return fmt.Sprintf("<fin xmlns='urn:xmpp:mam:2' complete='%v'><set xmlns='http://jabber.org/protocol/rsm'><count>%d</count></set></fin>", complete, count)
 }
 
 // write is a message to the bot from now.
@@ -698,6 +702,7 @@ func (w *world) state() state {
 func (w *world) save(s state) {
 	w.t.Helper()
 	s.Version, s.Account = stateVersion, kali
+	w.server.old(kali, "", 48*time.Hour) // each login leaves one
 	if s.Owners == nil {
 		from := w.server.now().Add(-48 * time.Hour)
 		s.Owners = map[string]owner{}

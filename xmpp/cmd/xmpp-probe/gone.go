@@ -54,8 +54,8 @@ func archiveOff(ctx context.Context, h *home) error {
 				return err
 			}
 		}
-		oldest, err := bot.First(ctx)
-		if err = errors.Join(err, expect(oldest.IsZero(), "the archive has something from %v", oldest)); err != nil {
+		empty, err := bot.Empty(ctx)
+		if err = errors.Join(err, expect(empty, "the archive has something")); err != nil {
 			return err
 		}
 		if err = errors.Join(bot.ready(ctx, 0), owner.Send(ctx, address, "after", "after")); err != nil {
@@ -107,8 +107,8 @@ func expired(ctx context.Context, h *home) error {
 	if _, err = h.Call(ctx, "expire", map[string]any{"user": name, "host": first, "age": 1}); err != nil {
 		return err
 	}
-	oldest, err := bot.First(ctx)
-	if err = errors.Join(err, expect(oldest.IsZero(), "the archive still has something")); err != nil {
+	empty, err := bot.Empty(ctx)
+	if err = errors.Join(err, expect(empty, "the archive still has something")); err != nil {
 		return err
 	}
 	for i := range 5 {
@@ -141,8 +141,7 @@ func full(ctx context.Context, h *home) error {
 	if err = owner.Send(ctx, bot.address, "first", "first"); err != nil {
 		return err
 	}
-	begin, err := bot.First(ctx)
-	if err != nil {
+	if _, err = bot.Clock(ctx); err != nil {
 		return err
 	}
 	for range 150 {
@@ -157,7 +156,7 @@ func full(ctx context.Context, h *home) error {
 	if err != nil {
 		return err
 	}
-	end, err := bot.First(ctx)
+	oldest, err := bot.First(ctx)
 	h.note("after 150 messages of a stranger, an archive with room for 100 has %d of the 1 of the owner", len(all))
-	return errors.Join(err, expect(len(all) == 0 && (h.whole() || end.After(begin)), "the archive keeps more than its limit, or does not show it"))
+	return errors.Join(err, expect(len(all) == 0 && oldest.IsZero(), "the archive keeps more than its limit, or does not show it"))
 }

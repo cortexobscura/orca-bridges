@@ -380,6 +380,11 @@ func TestLive(t *testing.T) {
 	t.Run("with privacy lists", func(t *testing.T) { t.Parallel(); withLists(t, l, path) })
 	t.Run("long answers", func(t *testing.T) { t.Parallel(); long(t, l, path) })
 	t.Run("without privacy lists", func(t *testing.T) { t.Parallel(); alone(t, l, path) })
+	t.Run("a stranger before the first start", func(t *testing.T) {
+		for _, domain := range []string{"sql.test", "open.test"} {
+			t.Run(domain, func(t *testing.T) { t.Parallel(); unreadable(t, l, path, domain) })
+		}
+	})
 	t.Run("many at once", func(t *testing.T) { t.Parallel(); burst(t, l, path) })
 	t.Run("cuts", func(t *testing.T) {
 		t.Parallel()
@@ -485,6 +490,31 @@ func withLists(t *testing.T, l *lab.Lab, path string) {
 	}
 	w.quiet()
 	w.done("the status, the log and the state")
+}
+
+// unreadable has a message that go cannot read, and it is the oldest of the archive. Only
+// ejabberd 26.12 takes it from the stranger.
+func unreadable(t *testing.T, l *lab.Lab, path, domain string) {
+	w := newWorld(t, l, path, domain, lab.DirectTLS, "direct")
+	if w.prosody { // its archive is off for a new account
+		bot := w.login(w.bot, "x", nil)
+		w.must(bot.Enable(t.Context()))
+		bot.Close()
+	}
+	s := w.login(w.mallory, "x", nil)
+	_ = s.Raw("<message type='chat' to='" + w.bot + "' id='x'><body>psst</body><\U00010000/></message>")
+	took := s.Ping(t.Context()) == nil
+	s = w.login(w.mallory, "x", nil) // one that go can read, so the archive is not empty
+	w.must(s.Send(t.Context(), w.bot, chat.ID(), "psst"))
+	w.must(s.Ping(t.Context()))
+	w.start()
+	w.ask("one")
+	w.untilGot(0, "answer to one")
+	if w.missed() != 0 {
+		t.Error("the owner heard that messages may be gone")
+	}
+	w.quiet()
+	w.done(fmt.Sprintf("a stranger wrote xml that go cannot read before the first start, and the server took it: %t", took))
 }
 
 // burst has more questions than answers can wait, and a bot that is faster than the server

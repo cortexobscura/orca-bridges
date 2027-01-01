@@ -388,7 +388,8 @@ func twins(ctx context.Context, h *home) error {
 }
 
 // clock: the bot learns the time of the server from a message to itself. What an owner wrote
-// before has an older time, and what comes after has a newer one.
+// before has an older time, and what comes after has a newer one. First sees only this
+// message, and Empty sees all of them.
 func clock(domain string) steps {
 	return func(ctx context.Context, h *home) error {
 		owner, err := h.person(ctx, "owner", domain)
@@ -399,10 +400,14 @@ func clock(domain string) steps {
 		if err != nil {
 			return err
 		}
-		if h.prosody() { // the archive must be on for the first message
-			if _, err = h.login(ctx, address, "one", nil); err != nil {
-				return err
-			}
+		// with prosody this also turns the archive on, for the first message.
+		bot, err := h.login(ctx, address, "one", nil)
+		if err != nil {
+			return err
+		}
+		empty, err := bot.Empty(ctx)
+		if err = errors.Join(err, expect(empty, "a new archive is not empty")); err != nil {
+			return err
 		}
 		if err = owner.Send(ctx, address, "before", "before"); err != nil {
 			return err
@@ -413,8 +418,15 @@ func clock(domain string) steps {
 			}
 		}
 		// it is not online yet, as in the bridge.
-		bot, err := h.login(ctx, address, "one", nil)
-		if err != nil {
+		if bot, err = h.login(ctx, address, "one", nil); err != nil {
+			return err
+		}
+		oldest, err := bot.First(ctx)
+		if err = errors.Join(err, expect(oldest.IsZero(), "the message of the owner counts as the first of the bot")); err != nil {
+			return err
+		}
+		empty, err = bot.Empty(ctx)
+		if err = errors.Join(err, expect(!empty, "the archive with a message is empty")); err != nil {
 			return err
 		}
 		if _, err = bot.Guard(ctx, []string{owner.address, bot.address}); err != nil {
@@ -422,6 +434,10 @@ func clock(domain string) steps {
 		}
 		now, err := bot.Clock(ctx)
 		if err != nil {
+			return err
+		}
+		oldest, err = bot.First(ctx)
+		if err = errors.Join(err, expect(oldest.Equal(now), "the first message of the bot is from %v, and not from %v", oldest, now)); err != nil {
 			return err
 		}
 		if h.whole() {

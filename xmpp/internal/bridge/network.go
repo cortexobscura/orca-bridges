@@ -109,7 +109,7 @@ func (b *Bridge) connect(ctx context.Context, now time.Time) {
 	off := b.store.ArchiveOff
 	e := &ears{self: b.cfg.Account, owners: b.cfg.Owners, ring: b.net.ring, requests: map[string]bool{}}
 	b.start(func() func() error {
-		s, base, first, warning, err := b.enter(ctx, e, off)
+		s, base, first, empty, warning, err := b.enter(ctx, e, off)
 		at := time.Now()
 		return func() error {
 			b.net.busy = false
@@ -139,7 +139,7 @@ func (b *Bridge) connect(ctx context.Context, now time.Time) {
 				if _, known := state.Owners[o]; !known {
 					state.Owners[o] = owner{From: base, Inbox: chat.Inbox{With: o, Time: base}}
 					b.saved(slog.LevelInfo, "a new owner. what they wrote before this moment is no question", "owner", o)
-					if off || first.IsZero() {
+					if off || empty {
 						state.Last++
 						state.note(o, state.Last, sayMissed)
 					}
@@ -240,12 +240,13 @@ func (b *Bridge) show(ctx context.Context, now time.Time) {
 
 // enter does the steps of a login, and does not go online. Nothing of the bot goes out
 // before the last one. off says that the state knows of an archive that is off. first is the
-// time of the oldest message in the archive.
-func (b *Bridge) enter(ctx context.Context, e *ears, off bool) (s *chat.Session, now, first time.Time, warning string, err error) {
+// time of the oldest message of the bot to itself in the archive, and empty says that the
+// archive has nothing of anybody.
+func (b *Bridge) enter(ctx context.Context, e *ears, off bool) (s *chat.Session, now, first time.Time, empty bool, warning string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, loginTime)
 	defer cancel()
 	if s, err = b.login(ctx, e.on); err != nil {
-		return nil, now, first, "", err
+		return nil, now, first, false, "", err
 	}
 	session := s
 	defer func() {
@@ -257,18 +258,21 @@ func (b *Bridge) enter(ctx context.Context, e *ears, off bool) (s *chat.Session,
 		err = s.Enable(ctx)
 	}
 	if err != nil {
-		return nil, now, first, "", err
+		return nil, now, first, false, "", err
 	}
-	if first, err = s.First(ctx); err != nil {
-		return nil, now, first, "", err
+	if first, err = s.First(ctx); err == nil && first.IsZero() {
+		empty, err = s.Empty(ctx)
+	}
+	if err != nil {
+		return nil, now, first, false, "", err
 	}
 	if warning, err = s.Guard(ctx, append(slices.Clone(b.cfg.Owners), b.cfg.Account)); err != nil {
-		return nil, now, first, "", err
+		return nil, now, first, false, "", err
 	}
 	if now, err = s.Clock(ctx); err != nil {
-		return nil, now, first, "", err
+		return nil, now, first, false, "", err
 	}
-	return s, now, first, warning, nil
+	return s, now, first, empty, warning, nil
 }
 
 // final says why no new login may follow an error, or "".
