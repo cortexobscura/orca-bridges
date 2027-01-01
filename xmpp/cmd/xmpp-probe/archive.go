@@ -207,9 +207,13 @@ func ids(ctx context.Context, h *home) error {
 		h.note("%s: %d ids of the own archive, others by %q, in the archive: %v", one.name, len(own), others, i >= 0)
 		switch {
 		case one.name == "a wish not to keep it":
-			err = expect(len(own) == 0 && i < 0, "%s: the ids are %q", one.name, own)
+			forged := h.prosody() && len(own) == 1 && own[0] == "1"
+			err = expect((len(own) == 0 || forged) && i < 0, "%s: the ids are %q", one.name, own)
 		case i < 0:
 			err = fmt.Errorf("%s: it is not in the archive", one.name)
+		case h.prosody():
+			// a forged one stays, in front of the one of the server.
+			err = expect(slices.Contains(own, all[i].ID) && own[len(own)-1] == all[i].ID, "%s: the ids are %q, and %s in the archive", one.name, own, all[i].ID)
 		default:
 			err = expect(len(own) == 1 && own[0] == all[i].ID && own[0] != "1", "%s: the ids are %q, and %s in the archive", one.name, own, all[i].ID)
 		}
@@ -395,8 +399,18 @@ func clock(domain string) steps {
 		if err != nil {
 			return err
 		}
+		if h.prosody() { // the archive must be on for the first message
+			if _, err = h.login(ctx, address, "one", nil); err != nil {
+				return err
+			}
+		}
 		if err = owner.Send(ctx, address, "before", "before"); err != nil {
 			return err
+		}
+		if h.whole() {
+			if err = lab.Pause(ctx, time.Second); err != nil {
+				return err
+			}
 		}
 		// it is not online yet, as in the bridge.
 		bot, err := h.login(ctx, address, "one", nil)
@@ -409,6 +423,11 @@ func clock(domain string) steps {
 		now, err := bot.Clock(ctx)
 		if err != nil {
 			return err
+		}
+		if h.whole() {
+			if err = lab.Pause(ctx, time.Second); err != nil {
+				return err
+			}
 		}
 		if err = errors.Join(owner.Send(ctx, address, "after", "after"), bot.ready(ctx, 0)); err != nil {
 			return err

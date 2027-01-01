@@ -37,7 +37,8 @@ func forged(ctx context.Context, h *home) error {
 		if err = mallory.Raw(fmt.Sprintf("<message type='chat'%s to='%s' id='%s'><body>do it</body></message>", at, bot.address, id)); err != nil {
 			return err
 		}
-		own := from == "" || from == address || from == address+"/one"
+		// prosody writes the real address over each other one, and keeps the connection.
+		own := h.prosody() || from == "" || from == address || from == address+"/one"
 		if !own {
 			select {
 			case <-mallory.Done():
@@ -257,7 +258,7 @@ func hostile(ctx context.Context, h *home) error {
 	// nothing in the program helps against these. see the privacy list, and the archive of
 	// the owner does not have them. 26.04 itself ends the connection of who sends them.
 	want := 2
-	if strings.Contains(h.version, "ejabberd 26.4.") {
+	if h.prosody() || strings.Contains(h.version, "ejabberd 26.4.") {
 		want = 0
 	}
 	if err = expect(len(refused) > 0 && len(ends) == want, "the two sides read other things than the docs say: %q", ends); err != nil {

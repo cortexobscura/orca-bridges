@@ -20,6 +20,8 @@ type proof struct {
 	run  func(ctx context.Context, h *home) error
 	// alone is for a proof that stops the server, or counts for the whole program.
 	alone bool
+	// server is the only one for this proof, or nothing for all.
+	server string
 }
 
 // A home is what one proof has.
@@ -29,7 +31,13 @@ type home struct {
 	lock    sync.Mutex
 	notes   []string
 	ends    []func()
+	asIs    bool // leave the archive of new accounts as the server makes it
 }
+
+func (h *home) prosody() bool { return strings.Contains(h.version, "Prosody") }
+
+// whole says that the times of the server are whole seconds.
+func (h *home) whole() bool { return strings.Contains(h.version, "Prosody 0.12") }
 
 func (h *home) note(format string, args ...any) {
 	h.lock.Lock()
@@ -79,13 +87,21 @@ func (h *home) login(ctx context.Context, address, resource string, change func(
 // again logs in with the same options as the last time.
 func (p *person) again(ctx context.Context) error {
 	s, err := chat.Login(ctx, p.options)
-	if err == nil {
-		p.Session = s
-		p.home.lock.Lock()
-		p.home.ends = append(p.home.ends, s.Cut)
-		p.home.lock.Unlock()
+	if err != nil {
+		return err
 	}
-	return err
+	p.Session = s
+	p.home.lock.Lock()
+	p.home.ends = append(p.home.ends, s.Cut)
+	p.home.lock.Unlock()
+	if !p.home.prosody() || p.home.asIs {
+		return nil
+	}
+	// prosody keeps nothing until the account asks for it.
+	if err = s.Archive(ctx); errors.Is(err, chat.ErrArchiveOff) {
+		return s.Enable(ctx)
+	}
+	return nil
 }
 
 // back is again, and online.
@@ -234,8 +250,11 @@ func live(ctx context.Context, out io.Writer, path, only string) error {
 		}
 		_, _ = io.WriteString(out, text)
 	}
+	wanted := func(p proof) bool {
+		return strings.HasPrefix(p.name, only) && (p.server == "" || strings.Contains(strings.ToLower(version), p.server))
+	}
 	for _, p := range proofs {
-		if !p.alone && strings.HasPrefix(p.name, only) {
+		if !p.alone && wanted(p) {
 			group.Go(func() {
 				slots <- true
 				defer func() { <-slots }()
@@ -245,7 +264,7 @@ func live(ctx context.Context, out io.Writer, path, only string) error {
 	}
 	group.Wait()
 	for _, p := range proofs {
-		if p.alone && strings.HasPrefix(p.name, only) {
+		if p.alone && wanted(p) {
 			one(p)
 		}
 	}

@@ -38,6 +38,12 @@ func logins(ctx context.Context, h *home) error {
 			}
 			// on sql.test the passwords are in the scram form of ejabberd, which is sha-1.
 			want := map[string]string{first: "SCRAM-SHA-256-PLUS", sql: "SCRAM-SHA-1-PLUS"}[domain]
+			if h.prosody() {
+				want = "SCRAM-SHA-1-PLUS"
+			}
+			if h.whole() { // it has no channel binding for tls 1.3
+				want = "SCRAM-SHA-1"
+			}
 			if err = errors.Join(
 				expect(p.Mechanism == want, "%s has the mechanism %s", domain, p.Mechanism),
 				expect(p.TLS.Version == tls.VersionTLS13, "the tls version is %x", p.TLS.Version),
@@ -178,7 +184,11 @@ func noTLS(ctx context.Context, h *home) error {
 
 // serverNeedsTLS sends a login in the open, as a careless client does.
 func serverNeedsTLS(ctx context.Context, h *home) error {
-	for _, port := range []string{lab.StartTLS, lab.NoTLS} {
+	ports := []string{lab.StartTLS, lab.NoTLS}
+	if h.prosody() {
+		ports = ports[:1] // the port with no tls is only in the lab of ejabberd
+	}
+	for _, port := range ports {
 		var d net.Dialer
 		c, err := d.DialContext(ctx, "tcp", h.at(port))
 		if err != nil {

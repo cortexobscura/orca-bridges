@@ -140,6 +140,7 @@ func (o *output) String() string { o.mu.Lock(); defer o.mu.Unlock(); return o.te
 // world is a bridge with its bot, an owner and a stranger.
 type world struct {
 	*testing.T
+	prosody bool
 	lab     *lab.Lab
 	proxy   *lab.Proxy
 	dir     string
@@ -181,7 +182,7 @@ func (w *world) login(address, resource string, on func(*chat.Node)) *chat.Sessi
 
 // newWorld makes the accounts on a domain of the lab, and a config.
 func newWorld(t *testing.T, l *lab.Lab, path, domain, port, tls string) *world {
-	w := &world{T: t, lab: l, dir: t.TempDir(), log: &output{}, program: filepath.Join(filepath.Dir(path), "kali-xmpp"), begin: time.Now()}
+	w := &world{T: t, lab: l, dir: t.TempDir(), log: &output{}, prosody: os.Getenv("KALI_XMPP_LIVE_KIND") == "prosody", program: filepath.Join(filepath.Dir(path), "kali-xmpp"), begin: time.Now()}
 	var err error
 	w.proxy, err = lab.NewProxy(t.Context(), net.JoinHostPort(l.Host, port))
 	w.must(err)
@@ -194,6 +195,11 @@ func newWorld(t *testing.T, l *lab.Lab, path, domain, port, tls string) *world {
 	w.mallory, err = l.Account(t.Context(), "mallory", domain)
 	w.must(err)
 	w.owner = w.login(owner, "phone", nil)
+	// prosody keeps nothing until an account asks for it. The one of the bot stays as it is.
+	if err = w.owner.Archive(t.Context()); errors.Is(err, chat.ErrArchiveOff) {
+		err = w.owner.Enable(t.Context())
+	}
+	w.must(err)
 	self, err := os.Executable()
 	w.must(err)
 	w.must(os.Mkdir(filepath.Join(w.dir, "orca"), 0o700))
@@ -236,6 +242,9 @@ func (w *world) start() {
 	n := w.count("msg=online")
 	w.run()
 	w.until("the bridge is online", func() bool { return w.count("msg=online") > n })
+	if n == 0 && w.prosody {
+		time.Sleep(time.Second) // 0.12 writes whole seconds, and nothing from before the login counts
+	}
 }
 
 // ends waits until the bridge ends by itself.
@@ -288,8 +297,17 @@ func (w *world) ask(words string) {
 	w.must(w.owner.Send(w.Context(), w.bot, chat.ID(), words))
 }
 
-// got gives what the bot wrote to the owner, from the archive of the owner.
-func (w *world) got() (all []string) {
+// missed says how often the owner heard that messages may be gone.
+func (w *world) missed() int { w.Helper(); return len(w.wrote()) - len(w.got()) }
+
+// got gives what the bot wrote to the owner, but not that messages may be gone.
+func (w *world) got() []string {
+	w.Helper()
+	return slices.DeleteFunc(w.wrote(), func(s string) bool { return strings.HasPrefix(s, "I may have missed messages") })
+}
+
+// wrote gives all that the bot wrote to the owner, from the archive of the owner.
+func (w *world) wrote() (all []string) {
 	w.Helper()
 	items, err := w.owner.All(w.Context(), chat.Query{With: w.bot, Max: 50})
 	w.must(err)
@@ -335,7 +353,7 @@ func (w *world) quiet() {
 	}
 }
 
-// TestLive runs the built program against a real ejabberd, with a fake orca. lab/live.sh
+// TestLive runs the built program against a real server, with a fake orca. lab/live.sh
 // starts it in the container of the lab.
 func TestLive(t *testing.T) {
 	path := os.Getenv("KALI_XMPP_LIVE")
@@ -379,6 +397,10 @@ func TestLive(t *testing.T) {
 			})
 		}
 	})
+	if os.Getenv("KALI_XMPP_LIVE_KIND") == "prosody" {
+		t.Run("expired", func(t *testing.T) { t.Parallel(); forgets(t, l, path, "sql.test", expire) })
+		t.Run("full", func(t *testing.T) { t.Parallel(); forgets(t, l, path, "small.test", fill) })
+	}
 	t.Run("stops for good", func(t *testing.T) { t.Parallel(); stops(t, l, path) })
 }
 
@@ -388,6 +410,10 @@ func withLists(t *testing.T, l *lab.Lab, path string) {
 	w.start()
 	w.ask("one")
 	n := w.untilGot(0, "answer to one")
+	// ejabberd kept the early one, and the owner sees no answer. prosody did not keep it.
+	if want := map[bool]int{true: 1}[w.prosody]; w.missed() != want {
+		t.Errorf("the owner heard %d times that messages may be gone", w.missed())
+	}
 	w.done("what came right before the first start is no question, and the next one is")
 
 	stranger := w.login(w.mallory, "x", func(n *chat.Node) {
@@ -445,7 +471,7 @@ func withLists(t *testing.T, l *lab.Lab, path string) {
 	w.done("the connection ends after the server took an answer, and it is not sent again")
 
 	status, err := w.command("status", "-config", w.config).CombinedOutput()
-	if w.must(err); !strings.Contains(string(status), "server: connected since") || !strings.Contains(string(status), "0 waiting, 0 with the bot. answers not sent yet: 0") || strings.Contains(string(status), "warning") {
+	if w.must(err); !strings.Contains(string(status), "server: connected since") || !strings.Contains(string(status), "0 waiting, 0 with the bot. answers not sent yet: 0") || strings.Contains(string(status), "warning") != w.prosody {
 		t.Errorf("the status is %s", status)
 	}
 	w.quiet()
@@ -542,24 +568,37 @@ func alone(t *testing.T, l *lab.Lab, path string) {
 func stops(t *testing.T, l *lab.Lab, path string) {
 	w := newWorld(t, l, path, "sql.test", lab.StartTLS, "starttls")
 	n := 0
-	for what, c := range map[string]struct {
+	kick := func() {
+		w.start()
+		_, err := l.Call(t.Context(), "kick_session", map[string]any{"user": strings.Split(w.bot, "@")[0], "host": "sql.test", "resource": "kali-xmpp", "reason": "test"})
+		w.must(err)
+	}
+	type stop struct {
 		spoil, repair func()
 		want          string
-	}{
+	}
+	all := map[string]stop{
 		"a second bridge": {func() {
 			w.start()
 			w.login(w.bot, "kali-xmpp", nil).Close()
-		}, func() {}, "conflict"},
-		"an admin who ends the session": {func() {
-			w.start()
-			_, err := l.Call(t.Context(), "kick_session", map[string]any{"user": strings.Split(w.bot, "@")[0], "host": "sql.test", "resource": "kali-xmpp", "reason": "test"})
-			w.must(err)
 		}, func() {}, "conflict"},
 		"a wrong password": {func() {
 			w.write("password", "wrong", 0o600)
 			w.run()
 		}, func() { w.write("password", w.password(), 0o600) }, "not-authorized"},
-	} {
+	}
+	if w.prosody {
+		// it gives another reason than for a second login, so the bridge comes back.
+		kick()
+		w.until("the bridge is online again", func() bool { return w.count("msg=online") == 2 })
+		w.ask("after the admin")
+		n = w.untilGot(n, "answer to after the admin")
+		w.must(w.process.Process.Signal(syscall.SIGTERM))
+		w.must(w.process.Wait())
+	} else {
+		all["an admin who ends the session"] = stop{kick, func() {}, "conflict"}
+	}
+	for what, c := range all {
 		c.spoil()
 		w.ends(c.want)
 		sent := len(w.proxy.Sent())
@@ -583,6 +622,45 @@ func stops(t *testing.T, l *lab.Lab, path string) {
 	w.done("a second bridge, an admin and a wrong password stop it, until resume")
 }
 
+// forgets has a server that takes old messages away while the bridge is off: all of them
+// because of their age, or the oldest because the archive is full.
+func forgets(t *testing.T, l *lab.Lab, path, domain string, lose func(w *world)) {
+	w := newWorld(t, l, path, domain, lab.DirectTLS, "direct")
+	w.start()
+	w.ask("one")
+	n := w.untilGot(0, "answer to one")
+	before := w.missed()
+	w.must(w.process.Process.Signal(syscall.SIGTERM))
+	w.must(w.process.Wait())
+	w.ask("lost")
+	lose(w)
+	w.start()
+	w.ask("two")
+	w.untilGot(n, "answer to two")
+	if got := w.asked(); !slices.Equal(got, []string{"one", "two"}) || w.missed() != before+1 {
+		t.Errorf("the bot has %q, and the owner heard %d times that messages may be gone", got, w.missed()-before)
+	}
+	w.quiet()
+	w.done("the server forgot a message, the owner hears it, and nothing old is asked again")
+}
+
+func expire(w *world) {
+	w.Helper()
+	time.Sleep(2 * time.Second) // it counts in seconds
+	user, host, _ := strings.Cut(w.bot, "@")
+	_, err := w.lab.Call(w.Context(), "expire", map[string]any{"user": user, "host": host, "age": 0})
+	w.must(err)
+}
+
+func fill(w *world) {
+	w.Helper()
+	s := w.login(w.mallory, "x", nil)
+	for range 120 { // small.test keeps 100
+		w.must(s.Send(w.Context(), w.bot, chat.ID(), "psst"))
+	}
+	w.must(s.Ping(w.Context()))
+}
+
 // TestLiveRestart stops and starts the server, so it runs alone.
 func TestLiveRestart(t *testing.T) {
 	path := os.Getenv("KALI_XMPP_LIVE")
@@ -598,6 +676,10 @@ func TestLiveRestart(t *testing.T) {
 	if err == nil {
 		err = l.Closed(t.Context())
 	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = l.Ready(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

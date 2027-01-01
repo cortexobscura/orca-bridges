@@ -30,13 +30,21 @@ func size(ctx context.Context, h *home) error {
 	if err = bot.Raw(text(owner.address, id, words)); err != nil {
 		h.note("the write fails: %v", err)
 	}
+	if h.whole() { // it counts only the last piece of a long text
+		if err = lab.Pause(ctx, 25*time.Second); err != nil { // the limit for the speed
+			return err
+		}
+		_, err = owner.message(ctx, id)
+		h.note("%d bytes arrive, which is more than the limit", frame+5*len(words))
+		return err
+	}
 	select {
 	case <-bot.Done():
 		h.note("%d characters, %d bytes: %v", len(words), frame+5*len(words), bot.Err())
-	case <-time.After(20 * time.Second):
+	case <-time.After(40 * time.Second): // prosody has a limit for the speed here too
 		return errors.New("the server takes a stanza over its limit")
 	}
-	if err = expect(strings.Contains(bot.Err().Error(), "policy-violation"), "another end: %w", bot.Err()); err != nil {
+	if err = expect(h.prosody() || strings.Contains(bot.Err().Error(), "policy-violation"), "another end: %w", bot.Err()); err != nil {
 		return err
 	}
 	if err = bot.back(ctx); err != nil {

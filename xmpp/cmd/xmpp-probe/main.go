@@ -1,4 +1,4 @@
-// Command xmpp-probe finds out what a real ejabberd does for a bot that answers the
+// Command xmpp-probe finds out what a real server does for a bot that answers the
 // messages of its owner. It has no Orca bot and no service.
 package main
 

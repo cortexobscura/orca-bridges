@@ -17,17 +17,26 @@ func pinged(ctx context.Context, h *home) error {
 	if err != nil {
 		return err
 	}
-	start := time.Now()
+	start, later := time.Now(), 0
 	for range 20 {
 		id := chat.ID()
 		if err = bot.Send(ctx, owner.address, id, "an answer"); err != nil {
 			return err
 		}
 		there, err := bot.Sent(ctx, owner.address, id, start)
+		// on a busy computer, mnesia did not show it to the first look one time. the bridge
+		// looks five times too.
+		for n := 1; n < 5 && err == nil && !there; n++ {
+			later++
+			if err = lab.Pause(ctx, 500*time.Millisecond); err == nil {
+				there, err = bot.Sent(ctx, owner.address, id, start)
+			}
+		}
 		if err = errors.Join(err, expect(there, "the archive does not have it after the ping")); err != nil {
 			return err
 		}
 	}
+	h.note("20 messages, and %d looks found nothing at first", later)
 	there, err := bot.Sent(ctx, owner.address, "never-sent", start)
 	return errors.Join(err, expect(!there, "the archive has what was never sent"))
 }
@@ -146,7 +155,11 @@ func unread(ctx context.Context, h *home, back bool) error {
 		return err
 	}
 	start := time.Now()
-	if err = bot.Raw(text(owner.address, "big", strings.Repeat("a", 40000))); err != nil {
+	big := 40000
+	if h.prosody() {
+		big = 130000 // it takes more at once
+	}
+	if err = bot.Raw(text(owner.address, "big", strings.Repeat("a", big))); err != nil {
 		return err
 	}
 	id := chat.ID()
@@ -154,10 +167,12 @@ func unread(ctx context.Context, h *home, back bool) error {
 		return err
 	}
 	bot.Cut()
+	var login time.Time
 	if back {
-		if err = bot.back(ctx); err != nil {
+		if err = bot.again(ctx); err != nil {
 			return err
 		}
+		login = time.Now() // the server has the clock of the same computer
 	}
 	// without the cut, the server has all of it after 9 seconds.
 	if err = lab.Pause(ctx, 14*time.Second); err != nil {
@@ -172,9 +187,16 @@ func unread(ctx context.Context, h *home, back bool) error {
 	if err != nil {
 		return err
 	}
-	h.note("the message behind 40000 bytes, after a cut. the bot is back at once: %v. it arrived: %v", back, there)
-	if back {
-		return expect(!there, "a message arrives after the new login")
+	h.note("the message behind %d bytes, after a cut. the bot is back at once: %v. it arrived: %v", big, back, there)
+	if back && there {
+		items, err := bot.All(ctx, chat.Query{With: owner.address, Max: 50})
+		if err != nil {
+			return err
+		}
+		// prosody can take all of it before the login. then it is there for the first look.
+		at := items[len(items)-1].Time
+		h.note("it arrived %.3fs before the end of the new login", login.Sub(at).Seconds())
+		return expect(h.prosody() && at.Before(login), "a message arrives after the new login")
 	}
 	return nil
 }

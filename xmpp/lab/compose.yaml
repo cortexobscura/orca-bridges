@@ -1,9 +1,10 @@
-# one ejabberd, and the probe. the network is internal: it has no way out, so nothing here
-# can reach the internet, and no port is open on the computer. LAB is a temporary folder of
-# live.sh with the certificate, the password, the config and the program. IMAGE is the
-# ejabberd of this run, and NET the start of its addresses. both come from live.sh.
+# one server, ejabberd or prosody, and the probe. the network is internal: it has no way
+# out, so nothing here can reach the internet, and no port is open on the computer. LAB is a
+# temporary folder of live.sh with the certificate, the password, the config and the program. IMAGE is the
+# server of this run, and NET the start of its addresses. both come from live.sh.
 services:
   ejabberd:
+    profiles: [ejabberd]
     image: ${IMAGE:?set by live.sh}
     # a proof stops the server, and another one kills it.
     restart: always
@@ -16,7 +17,21 @@ services:
     volumes:
       - ${LAB:?set by live.sh}:/lab:ro
       - ./ejabberd.yml:/opt/ejabberd/conf/ejabberd.yml:ro
-    networks: {lab: {ipv4_address: "${NET:?set by live.sh}.11", aliases: [ejabberd]}}
+    networks: {lab: {ipv4_address: "${NET:?set by live.sh}.11", aliases: [server]}}
+  prosody:
+    profiles: [prosody]
+    image: ${IMAGE}
+    restart: always
+    cap_drop: [ALL]
+    # its start script begins as root, and the server runs as a user of its own.
+    cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
+    mem_limit: 768m
+    cpus: 2
+    volumes:
+      - ${LAB}:/lab:ro
+      - ./prosody.cfg.lua:/etc/prosody/prosody.cfg.lua:ro
+      - ./mod_lab.lua:/etc/prosody/modules/mod_lab.lua:ro
+    networks: {lab: {ipv4_address: "${NET}.11", aliases: [server]}}
   probe:
     image: alpine:3.23
     profiles: [probe]

@@ -13,6 +13,7 @@ const (
 	bare  = "bare.test"
 	other = "other.test"
 	open  = "open.test"
+	small = "small.test" // only with prosody
 )
 
 var proofs = []proof{
@@ -25,23 +26,26 @@ var proofs = []proof{
 	{name: "sender: two devices, a stranger, the same name elsewhere", run: senders},
 	{name: "sender: capitals and unusual letters", run: letters},
 	{name: "sender: what a stranger can do to the session", run: hostile},
-	{name: "sender: a privacy list keeps strangers out", run: privacy},
-	{name: "sender: the lists of somebody else stay", run: guard},
+	{name: "sender: a privacy list keeps strangers out", run: privacy, server: "ejabberd"},
+	{name: "sender: the lists of somebody else stay", run: guard, server: "ejabberd"},
 	{name: "ignore: all that is no order", run: ignored},
 	{name: "ignore: carbons, forged and real", run: carbons},
-	{name: "missed: while the bot is away, mnesia", run: away(first)},
-	{name: "missed: while the bot is away, sqlite", run: away(sql)},
-	{name: "missed: each one time while they come in, mnesia", run: busy(first)},
-	{name: "missed: each one time while they come in, sqlite", run: busy(sql)},
+	{name: "missed: while the bot is away, chat.test", run: away(first)},
+	{name: "missed: while the bot is away, sql.test", run: away(sql)},
+	{name: "missed: each one time while they come in, chat.test", run: busy(first)},
+	{name: "missed: each one time while they come in, sql.test", run: busy(sql)},
 	{name: "missed: the id of the server", run: ids},
-	{name: "missed: two messages with one id", run: twins},
+	{name: "missed: two messages with one id", run: twins, server: "ejabberd"},
 	{name: "missed: a server with no archive, and one that is off", run: noArchive},
-	{name: "missed: the clock of the server, mnesia", run: clock(first)},
-	{name: "missed: the clock of the server, sqlite", run: clock(sql)},
+	{name: "missed: the clock of the server, chat.test", run: clock(first)},
+	{name: "missed: the clock of the server, sql.test", run: clock(sql)},
+	{name: "missed: an archive that is off", run: archiveOff, server: "prosody"},
+	{name: "missed: a place older than the archive", run: expired, server: "prosody"},
+	{name: "missed: an archive that is full", run: full, server: "prosody"},
 	{name: "missed: a bot that is not online", run: notOnline},
 	{name: "send: a ping shows that it arrived", run: pinged},
-	{name: "send: the connection breaks, mnesia", run: broken(first)},
-	{name: "send: the connection breaks, sqlite", run: broken(sql)},
+	{name: "send: the connection breaks, chat.test", run: broken(first)},
+	{name: "send: the connection breaks, sql.test", run: broken(sql)},
 	{name: "send: the server still reads when the bot is back", run: slow},
 	{name: "send: to an owner who is away", run: ownerAway},
 	{name: "send: the text comes back as it was", run: texts},

@@ -475,5 +475,5 @@ func Library(ctx context.Context, o Options) (*xmpp.Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	return xmpp.NewClientSession(ctx, address, conn, xmpp.SASL("", o.Password, sasl.ScramSha256), xmpp.BindResource())
+	return xmpp.NewClientSession(ctx, address, conn, xmpp.SASL("", o.Password, sasl.ScramSha256, sasl.ScramSha1), xmpp.BindResource())
 }

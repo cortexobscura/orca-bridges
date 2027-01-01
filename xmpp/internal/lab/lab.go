@@ -125,7 +125,7 @@ func wayOut(table string, column int) bool {
 	return false
 }
 
-// Call runs a command of the api of ejabberd.
+// Call runs a command of the api of the server.
 func (l *Lab) Call(ctx context.Context, command string, args map[string]any) (string, error) {
 	if args == nil {
 		args = map[string]any{}

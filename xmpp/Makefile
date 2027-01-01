@@ -26,9 +26,10 @@ gosec:
 vuln:
 	govulncheck ./...
 
-# all proofs of docs/facts.md, and the built bridge with a fake orca, each on a real ejabberd
+# all proofs of docs/facts.md, and the built bridge with a fake orca, each on a real server
 # in docker that no other computer can reach, and that can reach no other one. the two parts
-# run at the same time, and need about a minute. EJABBERD=26.12 takes the newer server.
+# run at the same time, and need about a minute. the server is ejabberd 26.04, and
+# SERVER=prosody-13.0 takes another one. lab/live.sh has the list.
 live:
 	$(MAKE) -j2 live-probe live-bridge
 
