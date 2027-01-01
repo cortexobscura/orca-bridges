@@ -110,10 +110,13 @@ the first word of the line is the name, with a space, a comma or a colon after i
 - each line is a question of its own. there is one at a time with the bot, and 4 can wait.
 - **a private message to the bridge is ignored,** also from an owner. the log says that one came. the room never hears of it.
 
+**an older version:** it cannot read a state file with `noted`. the bridge writes this field when the room got a text from the chat of the bot and a reply can still come, for a day at most. the older version then stops with an error and changes nothing. to go back at such a time, stop the bridge and remove `noted` from each entry in `late` of the file `state_file`. nothing is lost: the reply still comes.
+
 ## what the owner sees
 
 - the answer, as plain text. a line has at most 1024 bytes, so a long answer comes in up to 6 lines, a few seconds apart, and is cut after that. a line break of the bot becomes ` ⏎ `, because each line of the room is a message.
 - `No answer yet`: the bot needs longer than 10 minutes. the answer still comes within a day.
+- a text, and later the answer: the bot can end its turn with a text that is only in its chat, such as "i started", and work on. the room gets this text at once, and the first reply that comes within a day after it. when the reply is the same text again, it is not sent. the next question does not wait for it.
 - `I am offline`: orca is closed. the question is not kept, so ask again.
 - `I do not know if the bot got your question`, or `... if my last answer arrived in full`: something ended in the middle of a send. nothing is sent a second time. the whole answer is in the chat in orca.
 - a short word when the bot fails, ends with no answer, or has too much to do.

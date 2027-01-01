@@ -517,7 +517,9 @@ func (b *Bridge) lostTurns(lost []question, turns map[string]orca.Turn) {
 			continue
 		}
 		q := *b.store.find(id)
-		b.log.Warn("the answer cannot be read", "message", q.N, "question", id)
+		if q.Noted == "" {
+			b.log.Warn("the answer cannot be read", "message", q.N, "question", id)
+		}
 		b.store.settle(id)
 		if !q.Ended {
 			b.store.say(q.N, sayUnread)
@@ -551,7 +553,7 @@ func (b *Bridge) answer(m orca.Message) {
 func (b *Bridge) readChats(ctx context.Context) {
 	for id, l := range b.noticed {
 		q := b.store.find(id)
-		if q == nil {
+		if q == nil || q.Ended {
 			delete(b.noticed, id)
 			continue
 		}
@@ -570,7 +572,7 @@ func (b *Bridge) readChats(ctx context.Context) {
 					b.log.Warn("a chat could not be read", "question", id, "error", err, "retry_in", retry)
 				}
 				q := b.store.find(id)
-				if q == nil || !ended { // Or the answer came.
+				if q == nil || q.Ended || !ended { // Or the answer came.
 					return nil
 				}
 				delete(b.noticed, id)
@@ -602,22 +604,40 @@ func (b *Bridge) unanswered(q question, say string) {
 }
 
 // deliver closes a question and puts its answer in the outbox. The caller saves both
-// in one write. mail is the id of the mail that had it, or "".
+// in one write. mail is the id of the mail that had it, or "" when it is from the chat.
+// The bot can work on after such a text, so one reply by mail can still follow it, see
+// Noted.
 func (b *Bridge) deliver(q question, text, mail string) {
 	s := b.store
-	b.answered.Add(q.N, mail, mailbox.Asked{ID: q.ID, Chat: q.Chat})
+	print := bottext.Print(secrets, text)
 	s.settle(q.ID)
+	if mail == "" {
+		// The bot can work on after its turn, and then reply. So the question stays for
+		// the first reply by mail, and holds nothing up.
+		late := q
+		late.Ended, late.Noted = true, print
+		s.Late = append(s.Late, late)
+		delete(b.noticed, q.ID)
+	} else {
+		b.answered.Add(q.N, mail, mailbox.Asked{ID: q.ID, Chat: q.Chat})
+		if q.Noted == print {
+			b.log.Info("a late reply is not posted, because the text from the chat was the same", "message", q.N, "question", q.ID)
+			return
+		}
+	}
 	if secrets.In(text) {
 		b.log.Warn("a secret was removed from an answer", "message", q.N, "question", q.ID)
 	}
 	parts := split(text)
-	b.log.Info("answer", "message", q.N, "question", q.ID, "chars", utf8.RuneCountInString(text), "lines", len(parts), "seconds", int(time.Since(q.Sent).Seconds()))
+	b.log.Info("answer", "message", q.N, "question", q.ID, "chars", utf8.RuneCountInString(text), "lines", len(parts), "seconds", int(time.Since(q.Sent).Seconds()), "from_chat", mail == "")
 	switch emoji := bottext.Reaction(text); {
 	case strings.TrimSpace(text) == bottext.Silent:
 	case emoji != "": // The network has no reactions.
 		s.say(q.N, room.Split(emoji)...)
 	case len(parts) == 0 || strings.TrimSpace(text) == "NO_REPLY":
-		s.say(q.N, sayNothing)
+		if q.Noted == "" { // Else the room has a text already.
+			s.say(q.N, sayNothing)
+		}
 	default:
 		s.say(q.N, parts...)
 	}
@@ -652,7 +672,11 @@ func (b *Bridge) expire() error {
 	}
 	n := len(s.Late)
 	s.Late = slices.DeleteFunc(s.Late, func(q question) bool { return b.tooOld(q, mailbox.LateAge, now) })
-	s.Late = s.Late[max(0, len(s.Late)-mailbox.MaxLate):]
+	for len(s.Late) > mailbox.MaxLate {
+		// One that has a text from the chat waits for nothing, so it goes first.
+		i := max(0, slices.IndexFunc(s.Late, func(q question) bool { return q.Noted != "" }))
+		s.Late = slices.Delete(s.Late, i, i+1)
+	}
 	if len(s.Outbox) > 0 && !b.posting && now.Sub(s.Outbox[0].At) > answerAge {
 		b.log.Error("an answer waited for the room for a day and is dropped", "message", s.Outbox[0].N)
 		s.Outbox, changed = s.Outbox[1:], true
