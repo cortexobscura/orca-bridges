@@ -107,6 +107,7 @@ func (b *Bridge) work(ctx context.Context) error {
 		}
 	case s.Open != nil || b.bot.asking || now.Before(b.bot.askAfter):
 	case b.in.more && b.net.s != nil: // An older question can still come.
+	case b.crowded(): // Its answer could push out another one.
 	default:
 		b.ask(ctx)
 	}

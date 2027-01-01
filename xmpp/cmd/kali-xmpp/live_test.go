@@ -380,6 +380,7 @@ func TestLive(t *testing.T) {
 	t.Run("with privacy lists", func(t *testing.T) { t.Parallel(); withLists(t, l, path) })
 	t.Run("long answers", func(t *testing.T) { t.Parallel(); long(t, l, path) })
 	t.Run("without privacy lists", func(t *testing.T) { t.Parallel(); alone(t, l, path) })
+	t.Run("many at once", func(t *testing.T) { t.Parallel(); burst(t, l, path) })
 	t.Run("cuts", func(t *testing.T) {
 		t.Parallel()
 		var again atomic.Int32
@@ -476,6 +477,26 @@ func withLists(t *testing.T, l *lab.Lab, path string) {
 	}
 	w.quiet()
 	w.done("the status, the log and the state")
+}
+
+// burst has more questions than answers can wait, and a bot that is faster than the server
+// lets the bridge write.
+func burst(t *testing.T, l *lab.Lab, path string) {
+	w := newWorld(t, l, path, "sql.test", lab.DirectTLS, "direct")
+	w.start()
+	w.must(w.process.Process.Signal(syscall.SIGTERM))
+	w.must(w.process.Wait())
+	var want []string
+	for i := range 80 {
+		w.ask(fmt.Sprint(i))
+		want = append(want, fmt.Sprint("answer to ", i))
+	}
+	w.must(w.owner.Ping(t.Context()))
+	w.start()
+	w.until("the bot has all", func() bool { return len(w.asked()) == len(want) })
+	w.untilGot(0, want...)
+	w.quiet()
+	w.done("80 questions at once, and each one has its answer")
 }
 
 // cut ends the connection when the server got so many bytes of an answer. It says whether the

@@ -15,8 +15,9 @@ import (
 // session also at the server, the archive says if the part is there.
 
 const (
-	sayPart   = "I do not know if my last answer arrived in full, and I will not send it again. All of it is in the chat in Orca."
-	sayNoPost = "The server did not take my last answer. It is in the chat in Orca."
+	sayPart    = "I do not know if my last answer arrived in full, and I will not send it again. All of it is in the chat in Orca."
+	sayDropped = "Too many of my answers waited for the server, or for too long, so I dropped the oldest ones. All of them are in the chat in Orca."
+	sayNoPost  = "The server did not take my last answer. It is in the chat in Orca."
 )
 
 const (
@@ -218,37 +219,64 @@ func find(ctx context.Context, s *chat.Session, to string, p sending, noes int) 
 // expireAnswers drops what waited too long, and reports if there was any.
 func (b *Bridge) expireAnswers(now time.Time) bool {
 	s := b.store
-	n := len(s.Outbox)
 	if b.out.busy {
 		return false
 	}
-	s.Outbox = slices.DeleteFunc(s.Outbox, func(a answer) bool { return wall(now).Sub(a.At) > answerAge })
-	if len(s.Outbox) == n {
+	dropped := 0
+	for i := 0; i < len(s.Outbox); {
+		if a := s.Outbox[i]; a.Text == sayDropped || wall(now).Sub(a.At) <= answerAge {
+			i++
+			continue
+		}
+		b.drop(i)
+		dropped++
+	}
+	if dropped == 0 {
 		return false
 	}
-	b.saved(slog.LevelError, "answers waited too long and are dropped; they are in the chat in orca", "count", n-len(s.Outbox))
+	b.saved(slog.LevelError, "answers waited too long and are dropped; they are in the chat in orca", "count", dropped)
 	return true
+}
+
+// drop takes an answer out. Its owner gets a word in its place, one for all that are dropped
+// while it waits.
+func (b *Bridge) drop(i int) {
+	s, a := b.store, b.store.Outbox[i]
+	told := slices.ContainsFunc(s.Outbox, func(o answer) bool { return o.Owner == a.Owner && o.Text == sayDropped })
+	if a.Note || told {
+		s.Outbox = slices.Delete(s.Outbox, i, i+1)
+		return
+	}
+	s.Outbox[i] = answer{N: a.N, Owner: a.Owner, Text: sayDropped, At: wall(time.Now()), Note: true}
+}
+
+// unsent is how many bytes wait.
+func (s *state) unsent() (size int) {
+	for _, a := range s.Outbox {
+		size += len(a.Text)
+	}
+	return size
+}
+
+// crowded says that the bot gets no new question for now, because half of the outbox is full.
+// The rest is for late answers and for the words of the bridge.
+func (b *Bridge) crowded() bool {
+	return len(b.store.Outbox) >= maxOutbox/2 || b.store.unsent() >= maxOutboxBytes/2
 }
 
 // trimAnswers drops the oldest of what waits when it is too much for the state file: first
 // the words of the bridge, then answers. The one on its way stays, because the bridge must
-// know what became of it.
+// know what became of it, and so does sayDropped.
 func (b *Bridge) trimAnswers() {
 	s, dropped := b.store, 0
-	tooMuch := func() bool {
-		size := 0
-		for _, a := range s.Outbox {
-			size += len(a.Text)
-		}
-		return len(s.Outbox) > maxOutbox || size > maxOutboxBytes
-	}
+	tooMuch := func() bool { return len(s.Outbox) > maxOutbox || s.unsent() > maxOutboxBytes }
 	for _, notes := range []bool{true, false} {
 		for i := 0; i < len(s.Outbox) && tooMuch(); {
-			if a := s.Outbox[i]; a.Part != nil || a.Note != notes {
+			if a := s.Outbox[i]; a.Part != nil || a.Note != notes || a.Text == sayDropped {
 				i++
 				continue
 			}
-			s.Outbox = slices.Delete(s.Outbox, i, i+1)
+			b.drop(i)
 			dropped++
 		}
 	}

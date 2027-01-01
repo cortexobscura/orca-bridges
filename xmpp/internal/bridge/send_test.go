@@ -381,8 +381,74 @@ func TestFullOutbox(t *testing.T) {
 		w.start()
 		w.untilLog("the oldest are dropped")
 		w.untilLog("waited too long and are dropped")
-		if got := w.state().Outbox; len(got) != maxOutbox || got[len(got)-1].Text != "59" {
+		if got := w.state().Outbox; len(got) != maxOutbox || got[len(got)-2].Text != "59" || got[len(got)-1].Text != sayDropped {
 			t.Errorf("%d wait", len(got))
+		}
+	})
+}
+
+// The server goes away while many questions wait. The bot gets only some of them, so that no
+// answer is dropped, and the others when the server is back.
+func TestManyQuestionsAndNoServer(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		const n = maxOutbox + 20
+		w.orca.find = offline()
+		w.ready()
+		want := []string{"alice: " + sayOffline}
+		for i := range n {
+			w.server.write(alice, fmt.Sprint(i))
+			want = append(want, fmt.Sprint("alice: answer ", i+1))
+		}
+		w.until("all wait", func() bool { return len(w.state().Queue) == n })
+		w.server.set(func() { w.server.refuse = errors.New("away"); w.server.drop("") })
+		w.orca.set(func() { w.orca.find = nil })
+		time.Sleep(time.Hour)
+		w.server.set(func() { w.server.refuse = nil })
+		w.untilGot(want...)
+	})
+}
+
+// The answers are so large that half of the outbox is full after a few.
+func TestLargeAnswersAndNoServer(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		const n = 20
+		w.orca.reply = func(int) string { return strings.Repeat("x", maxAnswer) }
+		w.orca.find = offline()
+		w.ready()
+		for i := range n {
+			w.server.write(alice, fmt.Sprint(i))
+		}
+		w.until("all wait", func() bool { return len(w.state().Queue) == n })
+		w.server.set(func() { w.server.refuse = errors.New("away"); w.server.drop("") })
+		w.orca.set(func() { w.orca.find = nil })
+		time.Sleep(time.Hour)
+		w.server.set(func() { w.server.refuse = nil })
+		time.Sleep(time.Minute)
+		w.until("all answers", func() bool { return strings.Count(strings.Join(w.server.got(), ""), "x") == n*maxAnswer })
+	})
+}
+
+// Each owner who loses an answer hears it one time, and no word of the bridge pushes that out.
+func TestDroppedAnswers(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		s := state{}
+		for i := range maxOutbox + 10 {
+			s.Outbox = append(s.Outbox, answer{N: int64(i), Owner: []string{alice, bob}[i%2], Text: fmt.Sprint(i), At: time.Now()})
+		}
+		w.save(s)
+		w.server.refuse = errors.New("away")
+		w.start()
+		time.Sleep(time.Minute)
+		w.server.set(func() { w.server.refuse = nil })
+		w.until("an empty outbox", func() bool { return len(w.state().Outbox) == 0 })
+		got := w.server.got()
+		for _, o := range []string{"alice: ", "bob: "} {
+			if n := strings.Count(strings.Join(got, "|"), o+sayDropped); n != 1 {
+				t.Errorf("%s hears it %d times", o, n)
+			}
+		}
+		if len(got) != maxOutbox || got[len(got)-1] != "bob: 59" {
+			t.Errorf("the owners have %q", got)
 		}
 	})
 }
