@@ -114,10 +114,13 @@ this uses launchd, so it works only on macos.
 
 the log is `~/Library/Logs/kali-xmpp/kali-xmpp.log`. it has no text of messages, no password and no address of a stranger. it can have the addresses of your own list.
 
+**an older version:** it cannot read a state file with `noted`. the bridge writes this field when the owner got a text from the chat of the bot and a reply can still come, for a day at most. the older version then stops with an error and changes nothing. to go back at such a time, stop the bridge and remove `noted` from each entry in `late` of the file `state_file`. nothing is lost: the reply still comes.
+
 ## what the owner sees
 
 - the answer, as plain text in the same chat. a long one comes in parts of about 8000 bytes, in order. it is cut after 64 KiB.
 - `No answer yet`: the bot needs longer than 10 minutes. the answer still comes within a day.
+- a text, and later the answer: the bot can end its turn with a text that is only in its chat, such as "i started", and work on. the owner gets this text at once, and the first reply that comes within a day after it. when the reply is the same text again, it is not sent. the next question does not wait for it.
 - `The bot is offline right now`: orca is closed. your messages wait, and the bot gets them when it is back.
 - `I do not know if the bot got your question`: something ended in the middle of the send. it is not sent again, because the bot can have it. ask again when no answer comes.
 - `I do not know if my last answer arrived in full`: the connection ended ten times in the middle of the same part, so the bridge gave it up. all of it is in the chat in orca.
