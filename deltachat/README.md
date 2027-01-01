@@ -2,7 +2,7 @@
 
 a bridge between delta chat and an orca bot, in go. one person writes to a bot in delta chat, and an orca bot answers.
 
-**it is new.** it works in a terminal and as a service that starts at login. nobody has used the service for a long time yet. `docs/plan.md` says how it works and what can go wrong.
+**it is new.** it works in a terminal and as a service that starts at login, and is in normal daily use, as a service since 2026-12-26. `docs/plan.md` says how it works and what can go wrong.
 
 ## what you need
 
