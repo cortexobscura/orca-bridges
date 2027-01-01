@@ -2,6 +2,8 @@ package bridge
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"maps"
@@ -57,6 +59,8 @@ const (
 	// toldFull in owner.Told is there from the first message that the queue had no room for,
 	// until the next one of this owner that it has room for.
 	toldFull = "full"
+	// repeatWait is how long the same message with the same id counts as sent again by the app.
+	repeatWait = 5 * time.Minute
 )
 
 // inbox is what the bridge remembers about the looks. A restart may forget it.
@@ -181,6 +185,11 @@ func (b *Bridge) take(m message) {
 		return
 	}
 	s.Last++
+	key := repeatKey(m)
+	if at, known := s.Owners[m.From].Recent[key]; known && m.at.Sub(at).Abs() <= repeatWait {
+		b.saved(slog.LevelInfo, "a message came again with the same id and text, and is not used", "message", s.Last)
+		return
+	}
 	q := question{N: s.Last, Owner: m.From, At: m.at, Text: strings.TrimSpace(secret.Clean(m.Text))}
 	refuse := func(why, say string) {
 		b.saved(slog.LevelWarn, why, "message", q.N)
@@ -199,6 +208,7 @@ func (b *Bridge) take(m message) {
 		}
 	default:
 		b.told(q.Owner, toldFull, time.Time{})
+		b.remember(m, key)
 		// The rest of a large look can be older than what another owner wrote.
 		i := len(s.Queue)
 		for i > 0 && s.Queue[i-1].At.After(q.At) {
@@ -239,6 +249,28 @@ func with(all map[string]time.Time, key string, at time.Time) map[string]time.Ti
 		delete(all, key)
 	}
 	return all
+}
+
+// repeatKey is the same when an app sends a message again, as after a connection that ended
+// before the server confirmed it: the id and the text are the same. It is empty with no id.
+func repeatKey(m message) string {
+	if m.ID == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(m.ID + "\x00" + m.Text))
+	return hex.EncodeToString(sum[:12])
+}
+
+// remember notes a question for the next minutes, so that the same one counts one time. What
+// was refused is not noted, because the owner can send it again.
+func (b *Bridge) remember(m message, key string) {
+	if key == "" {
+		return
+	}
+	o := b.store.Owners[m.From]
+	o.Recent = with(o.Recent, key, m.at)
+	maps.DeleteFunc(o.Recent, func(_ string, at time.Time) bool { return m.at.Sub(at).Abs() > repeatWait })
+	b.store.Owners[m.From] = o
 }
 
 // waiting is the size of the questions in the queue.

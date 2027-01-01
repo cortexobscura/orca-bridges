@@ -448,9 +448,17 @@ func withLists(t *testing.T, l *lab.Lab, path string) {
 	w.lock.Unlock()
 	w.done("a stranger gets nothing, an encrypted burst one word, and xml in an answer is text")
 
+	id := chat.ID()
+	w.must(w.owner.Send(t.Context(), w.bot, id, "deploy"))
+	n = w.untilGot(n, "answer to deploy")
+	w.must(w.owner.Send(t.Context(), w.bot, id, "deploy"))
+	w.must(w.owner.Send(t.Context(), w.bot, id, "deploy it"))
+	n = w.untilGot(n, "answer to deploy it")
+	w.done("a message that comes again is one question, and another text with its id is a new one")
+
 	w.hold(true)
 	w.ask("three")
-	w.until("the bot has it", func() bool { return len(w.asked()) == 3 })
+	w.until("the bot has it", func() bool { return len(w.asked()) == 5 })
 	w.kill()
 	w.ask("four")
 	w.ask("five")
@@ -461,7 +469,7 @@ func withLists(t *testing.T, l *lab.Lab, path string) {
 
 	w.hold(true)
 	w.ask("six")
-	w.until("the bot has it", func() bool { return len(w.asked()) == 6 })
+	w.until("the bot has it", func() bool { return len(w.asked()) == 8 })
 	time.Sleep(3 * time.Second) // the look after the bell is over
 	w.proxy.Deaf(true)
 	w.hold(false)

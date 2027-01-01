@@ -348,6 +348,59 @@ func TestStateOfAnEarlierVersion(t *testing.T) {
 	})
 }
 
+// An app sends a message again after its connection ended, with the same id. The bot gets it
+// one time, also when the bridge starts again in between. All else is a message of its own.
+func TestSameMessageAgain(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		write := func(from, id, text string) {
+			w.server.set(func() {
+				w.server.keep(w.server.now(), from, kali, id, "<body>"+text+"</body>")
+			})
+			time.Sleep(lookWait + 5*time.Second)
+		}
+		w.ready()
+		write(alice+"/phone", "1", "deploy")
+		_ = w.stop()
+		w.ready()
+		write(alice+"/phone2", "1", "deploy")
+		w.untilAsked("deploy")
+		write(alice+"/phone", "1", "stop")
+		write(alice+"/phone", "2", "deploy")
+		write(bob+"/phone", "1", "deploy")
+		w.untilAsked("deploy / stop / deploy / deploy")
+		time.Sleep(repeatWait)
+		write(alice+"/phone", "1", "deploy")
+		w.untilAsked("deploy / stop / deploy / deploy / deploy")
+		write(alice+"/phone", "", "no id")
+		write(alice+"/phone", "", "no id")
+		w.untilAsked("deploy / stop / deploy / deploy / deploy / no id / no id")
+		if n := len(w.state().Owners[alice].Recent); n > 2 {
+			t.Errorf("the state keeps %d", n)
+		}
+	})
+}
+
+// A message that the queue had no room for is not used, so the same one can come again.
+func TestRefusedMessageAgain(t *testing.T) {
+	in(t, func(t *testing.T, w *world) {
+		w.orca.find = errors.New("x")
+		w.ready()
+		for i := range maxQueue {
+			w.server.write(alice, fmt.Sprint(i))
+		}
+		w.until("a full queue", func() bool { return len(w.state().Queue) == maxQueue })
+		again := func() {
+			w.server.set(func() { w.server.keep(w.server.now(), bob+"/phone", kali, "1", "<body>deploy</body>") })
+		}
+		again()
+		w.untilGot("bob: " + sayBusy)
+		w.orca.set(func() { w.orca.find = nil })
+		w.until("an empty queue", func() bool { return len(w.state().Queue) == 0 })
+		again()
+		w.until("the question", func() bool { return strings.HasSuffix(w.orca.texts(), " / deploy") })
+	})
+}
+
 func TestContacts(t *testing.T) {
 	in(t, func(t *testing.T, w *world) {
 		w.ready()

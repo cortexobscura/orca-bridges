@@ -69,6 +69,8 @@ type owner struct {
 	Inbox chat.Inbox `json:"inbox"`
 	// Told has the last time of each word that must not come for each message of many.
 	Told map[string]time.Time `json:"told,omitempty"`
+	// Recent has the messages of the last minutes, see remember.
+	Recent map[string]time.Time `json:"recent,omitempty"`
 }
 
 // halt is there after the server said something that a new login can only make worse. Only
