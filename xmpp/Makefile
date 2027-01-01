@@ -1,4 +1,4 @@
-.PHONY: check build test lint gosec vuln live live-probe live-bridge
+.PHONY: check build test lint gosec vuln live live-probe live-bridge service
 
 check: build test lint gosec vuln
 
@@ -37,3 +37,8 @@ live-probe:
 
 live-bridge:
 	./lab/live.sh bridge
+
+# the service with the real launchd of this user. it adds an agent with a name of its own
+# for about a minute, and removes it. it touches no other one.
+service:
+	KALI_XMPP_REAL_SERVICE=1 go test -count=1 -timeout 4m -v -run TestRealService ./cmd/kali-xmpp

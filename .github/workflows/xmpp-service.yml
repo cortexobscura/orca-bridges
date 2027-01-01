@@ -1,0 +1,35 @@
+# runs the service of xmpp/ with the real launchd, on a runner that is thrown away. no
+# server answers the bridge there. the service works only on macos.
+name: xmpp-service
+
+on:
+  pull_request:
+    paths:
+      - 'xmpp/**'
+      - 'core/**'
+      - go.mod
+      - go.sum
+      - .github/workflows/xmpp-service.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xmpp-service-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  service:
+    name: xmpp service launchd
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: make service
+        working-directory: xmpp
