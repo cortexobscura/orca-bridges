@@ -1,7 +1,14 @@
 #!/bin/sh
 # starts a throwaway ejabberd, runs the probe against it, and removes both. arguments go to
 # the probe, such as: lab/live.sh -only tls
+# EJABBERD is the version of the server, and only the ones of this list can run.
 set -eu
+case "${EJABBERD:=26.04}" in
+26.04) digest=sha256:68482e33ff11934e73ef2881cf455ccefc1e03b31203f3ab651f4b2b1152b4a8 ;;
+26.12) digest=sha256:b7186d22578f7fd0590995ffcf79a29cd543eb346c37d5fa6513c0d4edd3a170 ;;
+*) echo "the lab has no ejabberd $EJABBERD, only 26.04 and 26.12" >&2 && exit 1 ;;
+esac
+export IMAGE="ghcr.io/processone/ejabberd:$EJABBERD@$digest"
 cd "$(dirname "$0")"
 LAB=$(mktemp -d "${TMPDIR:-/tmp}/xmpp-lab.XXXXXX")
 export LAB

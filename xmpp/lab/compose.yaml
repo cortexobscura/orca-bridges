@@ -1,9 +1,10 @@
 # one ejabberd, and the probe. the network is internal: it has no way out, so nothing here
 # can reach the internet, and no port is open on the computer. LAB is a temporary folder of
-# live.sh with the certificate, the password, the config and the program.
+# live.sh with the certificate, the password, the config and the program. IMAGE is the
+# ejabberd of this run, which live.sh takes from its list.
 services:
   ejabberd:
-    image: ghcr.io/processone/ejabberd:26.12@sha256:b7186d22578f7fd0590995ffcf79a29cd543eb346c37d5fa6513c0d4edd3a170
+    image: ${IMAGE:?set by live.sh}
     # a proof stops the server, and another one kills it.
     restart: always
     cap_drop: [ALL]

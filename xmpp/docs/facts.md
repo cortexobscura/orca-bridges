@@ -8,7 +8,7 @@ The bot is a normal account. An owner writes to it from an account of the same s
 
 | Part | Version |
 |---|---|
-| Server | ejabberd 26.12, the container image with the digest `sha256:b7186d22…3a170` |
+| Server | ejabberd 26.04 and 26.12, the container images with the digests `sha256:68482e33…152b4a8` and `sha256:b7186d22…3a170`. `make live` takes 26.04, and `EJABBERD=26.12 make live` the other one |
 | Library | [mellium.im/xmpp](https://codeberg.org/mellium/xmpp) v0.24.0 with mellium.im/sasl v0.3.2 |
 | App | the source of [Monal](https://github.com/monal-im/Monal) at commit `9cc401b9`, of 2026-12-29 |
 | Network | an internal one of docker, with no way out and no open port |
@@ -18,6 +18,8 @@ The bot is a normal account. An owner writes to it from an account of the same s
 - **Source** means that I read it in the code or in a document, but did not run that case.
 - **Not tested** means neither.
 - The limits and modules of the lab are the ones of the example configuration of ejabberd. One domain keeps its data in Mnesia, as in the example, and one in SQLite. Federation is off.
+
+**26.04 and 26.12 gave the same result for each proof but one,** and there 26.04 is better: it ends the connection of a stranger who sends an element name that Go cannot read, see 3.
 
 ## The short answers
 
@@ -76,7 +78,7 @@ Why not the others, in short: [gosrc.io/xmpp](https://github.com/FluuxIO/go-xmpp
 
 **There is no id of an account behind the address.** When the account of an owner is deleted and somebody else registers the name, they are the owner. So open registration must be off, or the list must be changed first. Source: [RFC 6120](https://www.rfc-editor.org/rfc/rfc6120) knows only the address.
 
-**A stranger can end the session of the bot.** ejabberd passes on two kinds of element names that the XML reader of Go does not take, such as `<𐀀/>`. The connection of the bot then ends. Checked. Nothing is lost by it, because the orders come from the archive, but a stranger on the same server can do it again and again. This helps:
+**A stranger can end the session of the bot, with 26.12.** It passes on two kinds of element names that the XML reader of Go does not take, such as `<𐀀/>`. The connection of the bot then ends. 26.04 refuses them, and ends the connection of the stranger. Checked with both. So an update of the server can open this way. Nothing is lost by it, because the orders come from the archive, but a stranger on the same server can do it again and again. This helps:
 
 - **A privacy list** ([XEP-0016](https://xmpp.org/extensions/xep-0016.html)) that allows only the owners and the bot itself. ejabberd then drops all else of a stranger before it reaches the bot: messages, requests and questions. It is not in the archive either, and the stranger gets an error. Checked, also with the element above. The list must not allow the domain of the server, or it allows each account of it. XEP-0016 is deprecated, but ejabberd has it in the module `mod_privacy`.
 - A wait that gets longer between two logins.
@@ -230,7 +232,7 @@ A question (`iq`) of a stranger gets `service-unavailable`. ejabberd gives the s
 ## Not tested
 
 - Monal itself, on a phone: the word about the keys, the button, how a long answer looks, and what its push does.
-- Other servers, other clients, other versions of ejabberd, and a configuration with other limits.
+- Other servers, other clients, versions of ejabberd other than the two, and a configuration with other limits.
 - Federation. It is off in the lab. One unit test shows that an address of another domain is refused.
 - Rooms, files and OMEMO. Version 1 has none of them.
 - A certificate that ends while the bot runs, and a real certificate authority.

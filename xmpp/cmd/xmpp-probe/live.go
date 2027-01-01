@@ -25,9 +25,10 @@ type proof struct {
 // A home is what one proof has.
 type home struct {
 	*lab.Lab
-	lock  sync.Mutex
-	notes []string
-	ends  []func()
+	version string // what the server says about itself
+	lock    sync.Mutex
+	notes   []string
+	ends    []func()
 }
 
 func (h *home) note(format string, args ...any) {
@@ -207,7 +208,7 @@ func live(ctx context.Context, out io.Writer, path, only string) error {
 	one := func(p proof) {
 		ctx, cancel := context.WithTimeout(ctx, 100*time.Second)
 		defer cancel()
-		h := &home{Lab: l}
+		h := &home{Lab: l, version: version}
 		start := time.Now()
 		err := safely(func() error { return p.run(ctx, h) })
 		for _, end := range h.ends {

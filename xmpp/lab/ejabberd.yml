@@ -1,4 +1,4 @@
-# the example config of ejabberd 26.12 for the parts that a chat of two people uses. the
+# the example config of ejabberd for the parts that a chat of two people uses. the
 # limits and the modules are its defaults. what is not: no federation, no web pages, four
 # domains, and an api that only the probe may call.
 hosts:

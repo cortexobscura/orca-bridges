@@ -255,8 +255,12 @@ func hostile(ctx context.Context, h *home) error {
 	h.note("the server itself ends the connection of who sends %s", strings.Join(refused, " "))
 	h.note("the server passes on, and go cannot read: %s", strings.Join(ends, " "))
 	// nothing in the program helps against these. see the privacy list, and the archive of
-	// the owner does not have them.
-	if err = expect(len(refused) > 0 && len(ends) == 2, "the two sides read other things than the docs say: %q", ends); err != nil {
+	// the owner does not have them. 26.04 itself ends the connection of who sends them.
+	want := 2
+	if strings.Contains(h.version, "ejabberd 26.4.") {
+		want = 0
+	}
+	if err = expect(len(refused) > 0 && len(ends) == want, "the two sides read other things than the docs say: %q", ends); err != nil {
 		return err
 	}
 	if err = bot.nothing(ctx, owner, "", func(*chat.Node) bool { return false }); err != nil {

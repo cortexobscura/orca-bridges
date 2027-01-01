@@ -18,7 +18,7 @@ the bridge will be for one to one chats with the owners, on the server of the bo
 make live
 ```
 
-it starts one ejabberd with throwaway accounts and a certificate that it makes, runs all proofs, and removes all at the end. the network has no way out and no open port. the probe does not start on a network with a way out, so it cannot reach a real server. to see one group only: `lab/live.sh -only tls`
+it starts one ejabberd with throwaway accounts and a certificate that it makes, runs all proofs, and removes all at the end. the network has no way out and no open port. the probe does not start on a network with a way out, so it cannot reach a real server. to see one group only: `lab/live.sh -only tls`. the server is ejabberd 26.04, and `EJABBERD=26.12 make live` takes the newer one.
 
 - `internal/chat` is a small client for one account: the login, the messages, the archive with the place of the bot in it, and the gate that says what is an order.
 - `internal/lab` makes the accounts, and has a proxy that breaks a connection at the right moment.
