@@ -278,6 +278,7 @@ func TestWhatIsNoQuestion(t *testing.T) {
 		w.server.old(alice, "old", 25*time.Hour)
 		w.server.old(alice, "old too", 25*time.Hour)
 		w.server.write(alice, strings.Repeat("x", maxQuestion+1))
+		w.server.write(alice, "\u200b\u2060")
 		w.server.write(alice, "\x01 a\x1b[31m\u202e \x00")
 		w.ready()
 		w.untilGot("alice: "+sayOld, "alice: "+sayLong, "alice: answer 1")

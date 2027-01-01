@@ -469,7 +469,7 @@ func (b *Bridge) deliver(q question, text, mail string) {
 	clear := answerText(b.secrets, text)
 	b.saved(slog.LevelInfo, "answer", "message", q.N, "question", q.ID, "chars", utf8.RuneCountInString(text), "seconds", int(time.Since(q.Sent).Seconds()), "from_chat", mail == "")
 	switch emoji := bottext.Reaction(text); {
-	case strings.TrimSpace(text) == bottext.Silent:
+	case silent(text):
 	case emoji != "": // A text, because clients show reactions in different ways.
 		s.say(q.to(), q.N, emoji)
 	case clear == "" || strings.TrimSpace(text) == "NO_REPLY":

@@ -282,6 +282,7 @@ func TestPart(t *testing.T) {
 		{"👩‍👩‍👧👩‍👩‍👧", 30, "👩‍👩‍👧|👩‍👩‍👧"},
 		{"👍🏽👍🏽", 13, "👍🏽|👍🏽"},
 		{"🇩🇪🇫🇷🇪🇸", 20, "🇩🇪🇫🇷|🇪🇸"},
+		{"🏴\U000e0067\U000e0062\U000e007f🏴\U000e0067\U000e0062\U000e007f", 24, "🏴\U000e0067\U000e0062\U000e007f|🏴\U000e0067\U000e0062\U000e007f"},
 	} {
 		if got := strings.Join(cut(c.text, c.limit), "|"); got != c.want {
 			t.Errorf("%q: %q", c.text, got)
@@ -317,7 +318,7 @@ func FuzzPart(f *testing.F) {
 func TestAnswerText(t *testing.T) {
 	f := secret.New()
 	for text, want := range map[string]string{
-		"a\r\nb\x00\x1b[1mc": "a\nb[1mc", " \n\x00 ": "", "\u202e\u2066": "",
+		"a\r\nb\x00\x1b[1mc": "a\nb[1mc", " \n\x00 ": "", "\u202e\u2066": "", "\u200b\u2060\ufeff": "",
 		"exe.\u202etxt\u202c \u200fעברית\u200e \u2067x\u2069": "exe.txt \u200fעברית\u200e x",
 		"</body></message><message to='mallory@chat.test'>":   "</body></message><message to='mallory@chat.test'>", // chat escapes it
 	} {
@@ -347,7 +348,7 @@ func TestXMLInAnAnswer(t *testing.T) {
 
 func TestFormsOfAnAnswer(t *testing.T) {
 	for text, want := range map[string]string{
-		"KALI_SILENT": "", "KALI_REACT 👍": "👍", "": sayNothing, "NO_REPLY": sayNothing, "\x1b\x00": sayNothing,
+		"KALI_SILENT": "", "KALI_SILENT.": "", "`KALI_SILENT`\n": "", "**KALI_SILENT**": "", "KALI_SILENT x": "  x", "\u200b": sayNothing, "KALI_REACT 👍": "👍", "": sayNothing, "NO_REPLY": sayNothing, "\x1b\x00": sayNothing,
 		"key ghp_" + strings.Repeat("a", 36): "key [removed]", "it is " + password: "it is [removed]",
 	} {
 		t.Run(text, func(t *testing.T) {

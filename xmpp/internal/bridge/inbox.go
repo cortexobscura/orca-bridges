@@ -184,7 +184,7 @@ func (b *Bridge) take(m message) {
 		s.note(q.to(), q.N, say)
 	}
 	switch {
-	case q.Text == "":
+	case blank(q.Text):
 	case b.now().Sub(q.At) > queueAge:
 		refuse("a message is too old and is not used", sayOld)
 	case len(q.Text) > maxQuestion:

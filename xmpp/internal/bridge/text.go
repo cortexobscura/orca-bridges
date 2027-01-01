@@ -71,7 +71,7 @@ func answerText(secrets secret.Filter, text string) string {
 		}
 		return r
 	}, text))
-	if strings.TrimSpace(text) == "" {
+	if blank(text) {
 		return ""
 	}
 	if len(text) <= maxAnswer {
@@ -82,6 +82,17 @@ func answerText(secrets secret.Filter, text string) string {
 		n--
 	}
 	return text[:n] + cutNote
+}
+
+// blank says that a text has nothing that a reader sees.
+func blank(text string) bool {
+	return !strings.ContainsFunc(text, func(r rune) bool { return !unicode.IsSpace(r) && !unicode.In(r, unicode.Cc, unicode.Cf) })
+}
+
+// silent says that the bot wants to say nothing. A model can put a dot or other signs around
+// the word.
+func silent(text string) bool {
+	return strings.TrimFunc(text, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) }) == bottext.Silent
 }
 
 // maxPart is the size of a part on the wire. It keeps each wait for the server short.
@@ -124,7 +135,7 @@ func part(text string, limit int) (first, rest string) {
 const joiner = '\u200d'
 
 // joins says if a rune belongs to the sign before it: an accent, the color of a hand, the
-// second half of a flag, or the next one of a family.
+// second half of a flag, the letters in the flag of england, or the next one of a family.
 func joins(before string, r rune) bool {
 	last, _ := utf8.DecodeLastRuneInString(before)
 	flag := func(r rune) bool { return r >= 0x1f1e6 && r <= 0x1f1ff }
@@ -139,7 +150,7 @@ func joins(before string, r rune) bool {
 		}
 		return n%2 == 1
 	}
-	return r == joiner || last == joiner || unicode.Is(unicode.M, r) || r >= 0x1f3fb && r <= 0x1f3ff
+	return r == joiner || last == joiner || unicode.Is(unicode.M, r) || r >= 0x1f3fb && r <= 0x1f3ff || r >= 0xe0020 && r <= 0xe007f
 }
 
 // escaped is the size of a rune after chat.Escape.

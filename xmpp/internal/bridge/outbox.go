@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/cortexobscura/orca-bridges/xmpp/internal/chat"
@@ -65,7 +64,7 @@ func (b *Bridge) post(ctx context.Context, now time.Time) error {
 		a.Part = &sending{ID: chat.ID(), Since: b.now(), Left: len(rest)}
 	}
 	text := a.Text[:max(0, len(a.Text)-a.Part.Left)]
-	if strings.TrimSpace(text) == "" { // an app would show an empty message
+	if blank(text) { // an app would show an empty message
 		b.next(a)
 		return b.save()
 	}
