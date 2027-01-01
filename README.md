@@ -1,5 +1,13 @@
 # orca-bridges
 
+[![ci on master: build, tests, lint, gosec and govulncheck of each folder](https://img.shields.io/github/actions/workflow/status/cortexobscura/orca-bridges/check.yml?branch=master&label=ci)][master-ci]
+[![test and deploy of the web page on master](https://img.shields.io/github/actions/workflow/status/cortexobscura/orca-bridges/pages.yml?branch=master&label=web%20page)][master-pages]
+[![go version in go.mod on master](https://img.shields.io/github/go-mod/go-version/cortexobscura/orca-bridges/master?label=go)](go.mod)
+[![license](https://img.shields.io/github/license/cortexobscura/orca-bridges?label=license)](LICENSE)
+
+[master-ci]: https://github.com/cortexobscura/orca-bridges/actions/workflows/check.yml?query=branch%3Amaster
+[master-pages]: https://github.com/cortexobscura/orca-bridges/actions/workflows/pages.yml?query=branch%3Amaster
+
 bridges between chat networks and an [orca](https://github.com/stablyai/orca) bot, in go. you write in your chat app, the bot in orca gets the message, and its answer comes back to the chat.
 
 these bridges are made for one person's own setup, not for every client and server. fork the repository, and add or remove what you want: the [license](LICENSE) allows it.
